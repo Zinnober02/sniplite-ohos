@@ -52,7 +52,6 @@ extern "c" fn OH_NativeDisplayManager_CreateAllDisplays(all: *?*DisplaysInfo) c_
 extern "c" fn OH_NativeDisplayManager_DestroyAllDisplays(all: ?*DisplaysInfo) void;
 extern "c" fn OH_NativeDisplayManager_CaptureScreenPixelmap(display_id: u32, pixelmap: *?*anyopaque) c_int;
 extern "c" fn OH_NativeDisplayManager_GetDisplayPosition(display_id: u64, x: *i32, y: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
 
 // 图像框架的 PixelMap：只用到读像素与尺寸这几件。
 extern "c" fn OH_PixelmapImageInfo_Create(info: *?*anyopaque) c_int;
@@ -108,10 +107,6 @@ pub fn bounds(index: usize) ?types.Rect {
     return frames[index].bounds;
 }
 
-pub fn overlayWindowId(index: usize) ?u32 {
-    if (index >= frame_count) return null;
-    return frames[index].overlay_window;
-}
 
 pub fn framePixels(index: usize) ?[]const u32 {
     if (index >= frame_count) return null;
@@ -271,7 +266,7 @@ pub fn begin(out_displays: *types.DisplayList) bool {
             .top = y,
             .width = display.width,
             .height = display.height,
-            .scale = if (display.density_pixels > 0.0) display.density_pixels else 1.0,
+            .scale = state.uiScale(),
         };
         candidate_count += 1;
     }
@@ -280,16 +275,15 @@ pub fn begin(out_displays: *types.DisplayList) bool {
         return false;
     }
     // 主屏排在最前（核心默认把第 0 个当活动屏幕），其余按位置排序。
-    var default_id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&default_id) != display_manager_ok) default_id = 0;
+    const primary = state.defaultDisplay();
     var k: usize = 1;
     while (k < candidate_count) : (k += 1) {
         var m: usize = k;
         while (m > 0) : (m -= 1) {
             const a = candidates[m - 1];
             const b = candidates[m];
-            const a_primary = a.id == @as(u32, @intCast(default_id));
-            const b_primary = b.id == @as(u32, @intCast(default_id));
+            const a_primary = a.id == primary.id;
+            const b_primary = b.id == primary.id;
             const ordered = if (a_primary != b_primary)
                 a_primary
             else if (a.top != b.top)
@@ -374,7 +368,6 @@ pub fn begin(out_displays: *types.DisplayList) bool {
         if (captured == 0) std.log.err("所有屏幕都抓屏失败", .{}) else std.log.err("抓屏缺少核心需要的屏幕，放弃本次会话", .{});
         var index: usize = 0;
         while (index < captured) : (index += 1) gpa.free(frames[index].pixels);
-        state.clearDisplayInfo();
         return false;
     }
     frame_count = captured;
@@ -440,7 +433,10 @@ pub fn end() void {
         frames[index] = undefined;
     }
     frame_count = 0;
-    state.clearDisplayInfo();
+    // 显示登记表留着：长截图的 long_capture_start、贴图、录制与窗口识别都要在
+    // capture_end 之后按 display_index 查物理屏编号、尺寸与缩放。这里只把已经
+    // 销毁的覆盖窗编号清掉，下次 capture_begin 枚举时会覆盖其余字段。
+    for (&state.display_infos) |*info| info.overlay_window_id = 0;
 }
 
 comptime {

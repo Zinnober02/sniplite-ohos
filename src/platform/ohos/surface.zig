@@ -3,8 +3,10 @@
 //
 // 贴图窗与设置窗的画面去向：一个 surface 由 ArkTS 交来的 surfaceId 文本标识（形如
 // w<windowId>，不保证是数字），整帧 BGRA 像素经 state.present_frame 交给呈现方
-// （compositor.zig 的 Vulkan 交换链上传与 present）。surface 经 SurfaceHolder 取得，
-// 不能自己写窗口缓冲，所以这里只做 surface 的记录与格式检查。
+// （compositor.zig 的 Vulkan 交换链上传与 present）。
+//
+// 这里不自己往窗口缓冲里写：OHNativeWindow 由 compositor 从 ArkUI 的 SurfaceHolder 拿到，
+// 交换链也只在那里，所以本文件只做 surface 的记录与格式检查。
 //
 
 const std = @import("std");

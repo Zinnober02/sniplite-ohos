@@ -21,10 +21,7 @@ extern "c" fn snip_core_disable_exit_ask(source: types.ExitSource) bool;
 extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
 
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(density: *f32) c_int;
+// 主屏信息与缩放统一走 state.defaultDisplay（唯一来源见 state.zig）。
 
 // ---- 触发输入记录与重放 ----------------------------------------------------
 
@@ -257,22 +254,11 @@ fn closeWindow(window_id: i64, kind: []const u8) void {
 }
 
 fn windowRect(logical_w: f32, logical_h: f32, out_display: *u64, out_rect: *types.Rect) bool {
-    var display_id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&display_id) != 0) {
-        std.log.err("获取默认屏幕 id 失败", .{});
-        return false;
-    }
-    var screen_w: i32 = 0;
-    var screen_h: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&screen_w) != 0 or OH_NativeDisplayManager_GetDefaultDisplayHeight(&screen_h) != 0) {
-        std.log.err("获取默认屏幕尺寸失败", .{});
-        return false;
-    }
-    var density: f32 = 0.0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(&density) != 0) {
-        std.log.err("获取默认屏幕密度失败", .{});
-        return false;
-    }
+    const display = state.defaultDisplay();
+    const display_id = display.id;
+    const screen_w = display.width;
+    const screen_h = display.height;
+    const density = display.scale;
     if (screen_w <= 0 or screen_h <= 0 or density < 0.5 or density > 4.0) {
         std.log.err("屏幕尺寸或密度非法: {d}x{d} density={d}", .{ screen_w, screen_h, density });
         return false;

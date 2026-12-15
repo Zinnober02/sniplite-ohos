@@ -67,10 +67,7 @@ const NativeSettings = extern struct {
 
 // ---- 平台能力 -------------------------------------------------------------
 
-// 默认屏幕的编号与尺寸。
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
+// 默认屏幕的编号与尺寸统一走 state.defaultDisplay。
 
 // 可见窗口布局，快速保存「当前窗口」时取最上层窗口的矩形。
 const WindowRect = extern struct { pos_x: i32, pos_y: i32, width: u32, height: u32 };
@@ -198,21 +195,12 @@ fn displayFor(index: i32) ?Display {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
         return null;
     }
-    var id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&id) != 0) {
-        std.log.err("取默认屏幕编号失败", .{});
-        return null;
-    }
-    var width: i32 = 0;
-    var height: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&width) != 0 or
-        OH_NativeDisplayManager_GetDefaultDisplayHeight(&height) != 0 or
-        width <= 0 or height <= 0)
-    {
+    const display = state.defaultDisplay();
+    if (display.width <= 0 or display.height <= 0) {
         std.log.err("取默认屏幕尺寸失败", .{});
         return null;
     }
-    return .{ .id = id, .bounds = .{ .left = 0, .top = 0, .right = width, .bottom = height } };
+    return .{ .id = display.id, .bounds = .{ .left = 0, .top = 0, .right = display.width, .bottom = display.height } };
 }
 
 // 把缩放限制在能整帧渲染的范围内：单边与总像素都有上限。
@@ -705,11 +693,9 @@ fn pointerTarget() types.Point {
         return .{ .x = @intFromFloat(@round(x)), .y = @intFromFloat(@round(y)) };
     }
     std.log.warn("取不到指针位置，剪贴板贴图放在默认屏幕中心", .{});
-    var width: i32 = 0;
-    var height: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&width) != 0 or
-        OH_NativeDisplayManager_GetDefaultDisplayHeight(&height) != 0) return .{ .x = 0, .y = 0 };
-    return .{ .x = @divTrunc(width, 2), .y = @divTrunc(height, 2) };
+    const display = state.defaultDisplay();
+    if (display.width <= 0 or display.height <= 0) return .{ .x = 0, .y = 0 };
+    return .{ .x = @divTrunc(display.width, 2), .y = @divTrunc(display.height, 2) };
 }
 
 // 快速保存：整屏或最上层窗口，走核心的快速保存入口。

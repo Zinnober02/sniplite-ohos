@@ -39,6 +39,7 @@ const event_focus: c_int = 4;
 const event_blur: c_int = 5;
 const event_hover: c_int = 9;
 const event_mouse: c_int = 10;
+const event_click: c_int = 6;
 const event_key: c_int = 21;
 const event_axis: c_int = 25;
 
@@ -81,7 +82,7 @@ const AttributeItem = extern struct {
 const NativeNodeApi = extern struct {
     version: i32,
     createNode: ?*const fn (node_type: c_int) callconv(.c) NodeHandle,
-    disposeNode: ?*anyopaque,
+    disposeNode: ?*const fn (node: NodeHandle) callconv(.c) void,
     addChild: ?*anyopaque,
     removeChild: ?*anyopaque,
     insertChildAfter: ?*anyopaque,
@@ -162,6 +163,10 @@ extern "c" fn OH_ArkUI_KeyEvent_SetConsumed(event: ?*anyopaque, consumed: bool) 
 
 // ---- 节点与事件 -----------------------------------------------------------
 
+// 要注册的节点事件：触屏、鼠标、悬停、点击、键盘、焦点、轴事件、区域变化。
+// 点击事件单独注册：ArkTS 侧把一次按下加抬起合成为 NODE_ON_CLICK 时只有它有。
+const registered_events = [_]c_int{ event_touch, event_mouse, event_hover, event_click, event_key, event_focus, event_blur, event_axis, event_area_change };
+
 var node_api_cache: ?*NativeNodeApi = null;
 
 // ArkUI 的节点接口表。取不到时返回 null，调用点按失败处理。
@@ -183,10 +188,41 @@ pub const NodeBinding = struct {
     content: NodeContentHandle = null,
 };
 
+// 建节点过程中已经拿到的 ArkUI 对象。任何一步失败都要按这个顺序放掉：
+// 先摘 surface 回调，再放 holder，最后释放节点，否则节点与 surface 会留在树上泄漏。
+const PartialNode = struct {
+    node: NodeHandle = null,
+    holder: SurfaceHolder = null,
+    callback: SurfaceCallback = null,
+};
+
+fn releasePartial(partial: *PartialNode) void {
+    if (partial.callback) |callback| OH_ArkUI_SurfaceCallback_Dispose(callback);
+    if (partial.holder) |holder| OH_ArkUI_SurfaceHolder_Dispose(holder);
+    if (partial.node) |node| disposeNode(node);
+    partial.* = .{};
+}
+
+// 释放一个 ArkUI 节点；接口表取不到时退回不释放并写明。
+fn disposeNode(node: NodeHandle) void {
+    if (node == null) return;
+    const api = nodeApi() orelse {
+        std.log.warn("节点接口表取不到，节点没有释放", .{});
+        return;
+    };
+    const dispose = api.disposeNode orelse {
+        std.log.warn("节点接口表没有 disposeNode，节点没有释放", .{});
+        return;
+    };
+    dispose(node);
+}
+
 // 在 ArkTS 交来的 NodeContent 里建一个 XComponent 节点，并挂上 surface 回调与输入事件。
 // surface_index 当成句柄的负载传给 ArkUI，回调里凭它找回本侧记录。
 pub fn bindSurface(content: NodeContentHandle, surface_index: usize) ?NodeBinding {
     const api = nodeApi() orelse return null;
+    var partial = PartialNode{};
+    errdefer releasePartial(&partial);
     const create_node = api.createNode orelse {
         std.log.err("节点接口表没有 createNode", .{});
         return null;
@@ -199,6 +235,7 @@ pub fn bindSurface(content: NodeContentHandle, surface_index: usize) ?NodeBindin
         std.log.err("createNode(ARKUI_NODE_XCOMPONENT) 失败", .{});
         return null;
     };
+    partial.node = node;
     const surface_kind: u32 = @bitCast(xcomponent_type_surface);
     var item = AttributeItem{ .value = @ptrCast(&surface_kind), .size = 1, .string = null, .object = null };
     if (set_attribute(node, attr_xcomponent_type, &item) != 0) {
@@ -217,10 +254,12 @@ pub fn bindSurface(content: NodeContentHandle, surface_index: usize) ?NodeBindin
         std.log.err("OH_ArkUI_SurfaceHolder_Create 失败", .{});
         return null;
     };
+    partial.holder = holder;
     const callback = OH_ArkUI_SurfaceCallback_Create() orelse {
         std.log.err("OH_ArkUI_SurfaceCallback_Create 失败", .{});
         return null;
     };
+    partial.callback = callback;
     OH_ArkUI_SurfaceCallback_SetSurfaceCreatedEvent(callback, onSurfaceCreated);
     OH_ArkUI_SurfaceCallback_SetSurfaceChangedEvent(callback, onSurfaceChanged);
     OH_ArkUI_SurfaceCallback_SetSurfaceDestroyedEvent(callback, onSurfaceDestroyed);
@@ -241,7 +280,7 @@ pub fn bindSurface(content: NodeContentHandle, surface_index: usize) ?NodeBindin
         return null;
     };
     const user: ?*anyopaque = @ptrFromInt(surface_index + 1);
-    for ([_]c_int{ event_touch, event_mouse, event_hover, event_key, event_focus, event_blur, event_axis, event_area_change }) |kind| {
+    for (registered_events) |kind| {
         if (register(node, kind, 0, user) != 0) std.log.warn("registerNodeEvent({d}) 失败", .{kind});
     }
     if (add_receiver(node, nodeEventReceiver) != 0) std.log.err("addNodeEventReceiver 失败", .{});
@@ -249,6 +288,8 @@ pub fn bindSurface(content: NodeContentHandle, surface_index: usize) ?NodeBindin
         std.log.err("OH_ArkUI_NodeContent_AddNode 失败", .{});
         return null;
     }
+    // 节点已经交给 NodeContent，从这里起归调用方（compositor 的 surface 记录）管。
+    partial = .{};
     return .{ .node = node, .holder = holder, .callback = callback, .content = content };
 }
 
@@ -258,7 +299,7 @@ pub fn unbindSurface(binding: NodeBinding) void {
     if (binding.node) |node| {
         if (nodeApi()) |api| {
             if (api.unregisterNodeEvent) |unregister| {
-                for ([_]c_int{ event_touch, event_mouse, event_hover, event_key, event_focus, event_blur, event_axis, event_area_change }) |kind| {
+                for (registered_events) |kind| {
                     unregister(node, kind);
                 }
             }
@@ -266,6 +307,8 @@ pub fn unbindSurface(binding: NodeBinding) void {
         if (binding.content) |content| {
             if (OH_ArkUI_NodeContent_RemoveNode(content, node) != 0) std.log.warn("OH_ArkUI_NodeContent_RemoveNode 失败", .{});
         }
+        // 摘出树之后节点由本侧释放，否则每开关一次窗口就留下一个节点。
+        disposeNode(node);
     }
     if (binding.holder) |holder| OH_ArkUI_SurfaceHolder_Dispose(holder);
 }
@@ -406,8 +449,13 @@ fn nodeEventReceiver(event: ?*anyopaque) callconv(.c) void {
         return;
     }
     if (event_type == event_area_change) return;
+    if (event_type == event_click) {
+        std.log.info("节点事件：NODE_ON_CLICK", .{});
+        return;
+    }
     const input_event = OH_ArkUI_NodeEvent_GetInputEvent(event) orelse {
-        noteUnexpected(event_type, -1, 0);
+        // 悬停进出的节点事件不带输入事件对象，属正常情况。
+        if (event_type != event_hover) noteUnexpected(event_type, -1, 0);
         return;
     };
     const input_type = OH_ArkUI_UIInputEvent_GetType(input_event);
@@ -433,7 +481,18 @@ fn noteUnexpected(event_type: c_int, input_type: c_int, action: c_int) void {
 }
 
 fn dispatchTouch(index: usize, event: ?*anyopaque) void {
-    const phase: types.PointerKind = switch (OH_ArkUI_UIInputEvent_GetAction(event)) {
+    const action = OH_ArkUI_UIInputEvent_GetAction(event);
+    if (action == touch_cancel) {
+        // 取消不走松手：核心按指针捕获丢失收尾，别的窗口按松手处理。
+        compositor.onPointerCancel(
+            index,
+            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
+            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
+            modifiers,
+        );
+        return;
+    }
+    const phase: types.PointerKind = switch (action) {
         touch_down => .down,
         touch_move => .move,
         touch_up => .up,
@@ -453,7 +512,17 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
 }
 
 fn dispatchMouse(index: usize, event: ?*anyopaque) void {
-    const phase: types.PointerKind = switch (OH_ArkUI_MouseEvent_GetMouseAction(event)) {
+    const action = OH_ArkUI_MouseEvent_GetMouseAction(event);
+    if (action == mouse_cancel) {
+        compositor.onPointerCancel(
+            index,
+            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
+            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
+            modifiers,
+        );
+        return;
+    }
+    const phase: types.PointerKind = switch (action) {
         mouse_press => .down,
         mouse_move => .move,
         mouse_release => .up,

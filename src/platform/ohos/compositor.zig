@@ -12,6 +12,7 @@ const state = @import("state.zig");
 const platform = @import("platform.zig");
 const capture = @import("capture.zig");
 const input = @import("input.zig");
+const ui_thread = @import("ui_thread.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -727,6 +728,12 @@ extern "c" fn vkCreateShaderModule(device: VkDevice, info: *const ShaderModuleCr
 extern "c" fn vkDestroyShaderModule(device: VkDevice, module: u64, allocator: ?*const anyopaque) void;
 extern "c" fn vkCreateGraphicsPipelines(device: VkDevice, cache: u64, count: u32, infos: [*]const GraphicsPipelineCreateInfo, allocator: ?*const anyopaque, pipelines: [*]u64) c_int;
 extern "c" fn vkDestroyPipeline(device: VkDevice, pipeline: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroyPipelineLayout(device: VkDevice, layout: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroyDescriptorSetLayout(device: VkDevice, set_layout: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroyDescriptorPool(device: VkDevice, pool: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroySampler(device: VkDevice, sampler: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroyRenderPass(device: VkDevice, pass: u64, allocator: ?*const anyopaque) void;
+extern "c" fn vkDestroyCommandPool(device: VkDevice, pool: u64, allocator: ?*const anyopaque) void;
 extern "c" fn vkCreatePipelineLayout(device: VkDevice, info: *const PipelineLayoutCreateInfo, allocator: ?*const anyopaque, layout: *u64) c_int;
 extern "c" fn vkCreateDescriptorSetLayout(device: VkDevice, info: *const DescriptorSetLayoutCreateInfo, allocator: ?*const anyopaque, set_layout: *u64) c_int;
 extern "c" fn vkCreateDescriptorPool(device: VkDevice, info: *const DescriptorPoolCreateInfo, allocator: ?*const anyopaque, pool: *u64) c_int;
@@ -749,6 +756,11 @@ extern "c" fn vkCreateFence(device: VkDevice, info: *const FenceCreateInfo, allo
 extern "c" fn vkWaitForFences(device: VkDevice, count: u32, fences: [*]const u64, wait_all: u32, timeout: u64) c_int;
 extern "c" fn vkResetFences(device: VkDevice, count: u32, fences: [*]const u64) c_int;
 extern "c" fn vkDestroyFence(device: VkDevice, fence: u64, allocator: ?*const anyopaque) void;
+// libnative_vsync.so：逐帧动画的节拍来源。
+extern "c" fn OH_NativeVSync_Create(name: [*:0]const u8, length: c_uint) ?*anyopaque;
+extern "c" fn OH_NativeVSync_RequestFrame(vsync: ?*anyopaque, callback: *const fn (timestamp: i64, data: ?*anyopaque) callconv(.c) void, data: ?*anyopaque) c_int;
+extern "c" fn OH_NativeVSync_Destroy(vsync: ?*anyopaque) void;
+
 extern "c" fn vkCreateSemaphore(device: VkDevice, info: *const SemaphoreCreateInfo, allocator: ?*const anyopaque, semaphore: *u64) c_int;
 extern "c" fn vkDestroySemaphore(device: VkDevice, semaphore: u64, allocator: ?*const anyopaque) void;
 
@@ -1088,6 +1100,7 @@ pub const Kind = enum {
     confirm,
     color,
     record,
+    long,
     other,
 };
 
@@ -1099,6 +1112,7 @@ fn parseKind(text: []const u8) Kind {
     if (std.mem.eql(u8, text, "confirm")) return .confirm;
     if (std.mem.eql(u8, text, "color")) return .color;
     if (std.mem.eql(u8, text, "record")) return .record;
+    if (std.mem.eql(u8, text, "long")) return .long;
     return .other;
 }
 
@@ -1173,6 +1187,7 @@ fn kindName(kind: Kind) []const u8 {
         .confirm => "confirm",
         .color => "color",
         .record => "record",
+        .long => "long",
         .other => "other",
     };
 }
@@ -1217,9 +1232,91 @@ fn paintSurface(surface: *Surface, buf: [*]u32) bool {
     return false;
 }
 
-// 帧驱动：每次 present 与每次输入都会调一次，给需要周期更新的窗口状态用。
+// ---- 帧驱动 ---------------------------------------------------------------
+//
+// 需要逐帧推进的状态（设置窗的点击涟漪等）经 state.frame_tick 注册。驱动有两条：
+// 输入分发时立刻调一次，以及下面这个由 native vsync 触发、投到 UI 线程的 ticker。
+// present 路径不调 tick：呈现可能由 tick 自己引起（tick -> render -> present_frame
+// -> presentSurface），从 present 回调 tick 就成了同步递归。
+
+// 一次 tick：在 UI 线程上调用已注册的帧驱动。
 pub fn pokeTicks(now_ms: f64) void {
     if (state.frame_tick) |tick| tick(now_ms);
+}
+
+const VsyncTicker = struct {
+    vsync: ?*anyopaque = null,
+    // 还允许继续请求下一帧的截止时刻（单调时钟毫秒）；0 表示当前没有动画在跑。
+    active_until_ms: f64 = 0.0,
+    // 已经发出一次 vsync 请求但回调还没回来，避免同一帧重复请求。
+    frame_pending: bool = false,
+};
+
+var vsync_ticker: VsyncTicker = .{};
+
+// 让 ticker 在接下来的一段时间里持续出帧：任何输入或呈现都会把窗口往后推。
+// 动画停下来之后这扇窗过期，ticker 自己停，不空转。
+const ticker_window_ms: f64 = 600.0;
+
+fn keepTickerAlive() void {
+    if (state.frame_tick == null) return;
+    vsync_ticker.active_until_ms = state.monotonicMs() + ticker_window_ms;
+    requestTickerFrame();
+}
+
+fn requestTickerFrame() void {
+    if (vsync_ticker.frame_pending) return;
+    if (vsync_ticker.active_until_ms <= 0.0) return;
+    if (vsync_ticker.vsync == null) {
+        vsync_ticker.vsync = OH_NativeVSync_Create("sniplite", 8) orelse {
+            std.log.err("OH_NativeVSync_Create 失败，逐帧动画只能靠输入驱动", .{});
+            vsync_ticker.active_until_ms = 0.0;
+            return;
+        };
+    }
+    vsync_ticker.frame_pending = true;
+    if (OH_NativeVSync_RequestFrame(vsync_ticker.vsync, onVsyncFrame, null) != 0) {
+        vsync_ticker.frame_pending = false;
+        std.log.err("OH_NativeVSync_RequestFrame 失败", .{});
+        vsync_ticker.active_until_ms = 0.0;
+    }
+}
+
+// vsync 回调在系统线程上，帧驱动只能在 UI 线程跑（核心不是线程安全的）。
+fn onVsyncFrame(timestamp: i64, data: ?*anyopaque) callconv(.c) void {
+    _ = timestamp;
+    _ = data;
+    if (vsync_ticker.active_until_ms <= 0.0) {
+        vsync_ticker.frame_pending = false;
+        return;
+    }
+    if (!ui_thread.post(tickerOnUi, null)) {
+        // 投不到 UI 线程就停掉这轮动画驱动，别在系统线程上碰核心。
+        vsync_ticker.frame_pending = false;
+        vsync_ticker.active_until_ms = 0.0;
+        std.log.err("vsync 帧回调投不到 UI 线程，逐帧动画停止", .{});
+    }
+}
+
+fn tickerOnUi(data: ?*anyopaque) callconv(.c) void {
+    _ = data;
+    vsync_ticker.frame_pending = false;
+    const now = state.monotonicMs();
+    if (now >= vsync_ticker.active_until_ms) {
+        vsync_ticker.active_until_ms = 0.0;
+        return;
+    }
+    pokeTicks(now);
+    requestTickerFrame();
+}
+
+fn stopTicker() void {
+    vsync_ticker.active_until_ms = 0.0;
+    vsync_ticker.frame_pending = false;
+    if (vsync_ticker.vsync) |vsync| {
+        OH_NativeVSync_Destroy(vsync);
+        vsync_ticker.vsync = null;
+    }
 }
 
 // 交给 dialogs.zig 的重画入口。
@@ -1232,9 +1329,15 @@ fn recordRefresh() callconv(.c) void {
     refreshKind("record");
 }
 
+// 交给长截图工具栏与预览条的重画入口。
+fn longRefresh() callconv(.c) void {
+    refreshKind("long");
+}
+
 pub fn init() void {
     state.dialog_refresh = dialogRefresh;
     state.record_refresh = recordRefresh;
+    state.long_refresh = longRefresh;
     state.present_frame = presentFrame;
 }
 
@@ -1988,19 +2091,23 @@ pub fn layerUploadDirty(handle: types.LayerHandle, dirty: types.Rect, pixels: [*
     const width: usize = @intCast(full_width);
     const height: usize = @intCast(full_height);
     const needed = width * height;
-    if (layer.cpu == null or !layer.cpu_owned or layer.cpu.?.len != needed) {
-        if (layer.cpu_owned) {
-            if (layer.cpu) |old| gpa.free(old);
+    // 只有自己分配的缓冲才能写。背景层借的是抓屏冻结帧（cpu_owned == false），
+    // 长度可能正好等于这里的 needed，所以必须先看所有权再判长度，否则会写进冻结帧。
+    if (!layer.cpu_owned) {
+        if (layer.cpu) |old| {
+            // 借来的指针放掉即可，不释放它指向的内存。
+            _ = old;
+        }
+        layer.cpu = null;
+    }
+    if (layer.cpu == null or layer.cpu.?.len != needed) {
+        if (layer.cpu) |old| gpa.free(old);
+        layer.cpu = gpa.alloc(u32, needed) catch {
+            std.log.err("layer_upload_dirty: 分配 {d} 像素的缓冲失败", .{needed});
             layer.cpu = null;
-            layer.cpu_owned = false;
-        }
-        if (layer.cpu == null or layer.cpu.?.len != needed) {
-            layer.cpu = gpa.alloc(u32, needed) catch {
-                std.log.err("layer_upload_dirty: 分配 {d} 像素的缓冲失败", .{needed});
-                return;
-            };
-            layer.cpu_owned = true;
-        }
+            return;
+        };
+        layer.cpu_owned = true;
     }
     const target = layer.cpu.?;
     layer.cpu_width = full_width;
@@ -2220,7 +2327,20 @@ const Draw = struct {
 };
 
 // 呈现一帧：先拿交换链图像，再把脏层上传、画四边形、提交并送显。
+//
+// 重入防护：呈现过程中不能再进一次 presentSurface。整帧绘制回调（paint）由拥有窗口的
+// 模块实现，它可能在回调里调用 present_frame 要求刷新自己；那条路会同步回到这里，
+// 而 Vulkan 的命令缓冲、staging 与顶点缓冲这时正在使用中，递归会破坏它们。
+// 重入时记一行 WARN 并直接返回，由外层这次呈现负责把帧送出去。
+var presenting: bool = false;
+
 fn presentSurface(surface: *Surface) void {
+    if (presenting) {
+        std.log.warn("presentSurface 重入（surface={s}），忽略内层请求", .{surface.idSlice()});
+        return;
+    }
+    presenting = true;
+    defer presenting = false;
     if (!surface.used or !surface.ready) return;
     if (surface.vk_surface == 0) return;
     if (surface.width == 0 or surface.height == 0) return;
@@ -2423,7 +2543,8 @@ fn presentSurface(surface: *Surface) void {
     if (surface.present_count <= 2 or surface.present_count % 60 == 0) {
         std.log.info("present surface={s} {d}x{d} 第 {d} 帧，绘制 {d} 个四边形", .{ surface.idSlice(), surface.width, surface.height, surface.present_count, draw_count });
     }
-    pokeTicks(platform.nowMs());
+    // 呈现说明刚有内容变化：把逐帧驱动的窗口往后推，动画能接着出下一帧。
+    keepTickerAlive();
     if (acquired == vk_suboptimal) recreateSwapchain(g, surface);
 }
 
@@ -2526,7 +2647,8 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
     if (surface_index >= surfaces.len) return;
     const surface = &surfaces[surface_index];
     if (!surface.used) return;
-    pokeTicks(platform.nowMs());
+    pokeTicks(state.monotonicMs());
+    keepTickerAlive();
     if (surface.kind == .record) {
         const handlers = state.record_handlers orelse {
             std.log.warn("pointer: 录屏窗口没有处理函数，事件丢弃", .{});
@@ -2580,7 +2702,8 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
     if (surface_index >= surfaces.len) return false;
     const surface = &surfaces[surface_index];
     if (!surface.used) return false;
-    pokeTicks(platform.nowMs());
+    pokeTicks(state.monotonicMs());
+    keepTickerAlive();
     if (surface.kind == .record) {
         const handlers = state.record_handlers orelse {
             std.log.warn("key: 录屏窗口没有处理函数，事件丢弃", .{});
@@ -2622,16 +2745,83 @@ pub fn onFocus(surface_index: usize, focused: bool) void {
     if (!surface.used) return;
     surface.focused = focused;
     std.log.info("surface {s}: 焦点 {s}", .{ surface.idSlice(), if (focused) "进入" else "离开" });
+    // 失焦等于指针捕获丢失：按住拖到别的窗口时核心不能把松手当成点击。
+    if (!focused and (surface.kind == .overlay or surface.kind == .main) and state.runtime.started) {
+        platform.pointerCaptureLost();
+    }
+}
+
+// 触摸或鼠标取消：核心按捕获丢失处理，其它窗口按松手收尾。
+pub fn onPointerCancel(surface_index: usize, win_x: i32, win_y: i32, modifiers: u32) void {
+    if (surface_index >= surfaces.len) return;
+    const surface = &surfaces[surface_index];
+    if (!surface.used) return;
+    std.log.info("pointer: kind={s} 取消", .{kindName(surface.kind)});
+    if (surface.kind == .overlay or surface.kind == .main) {
+        if (state.runtime.started) platform.pointerCaptureLost();
+        return;
+    }
+    if (surface.kind == .record) {
+        if (state.record_handlers) |handlers| {
+            if (handlers.pointer(.up, win_x, win_y)) refreshKind("record");
+        }
+        return;
+    }
+    if (windowHandlersFor(surface.kind)) |entry| {
+        if (entry.pointer) |handler| {
+            if (handler(kindName(surface.kind), surface.window_id, .up, win_x, win_y, .none, 0, modifiers)) {
+                surface.frame_dirty = true;
+                presentSurface(surface);
+            }
+        }
+        return;
+    }
+    if (dialogHandlersFor(surface.kind)) |handlers| {
+        if (handlers.pointer) |handler| {
+            if (handler(kindName(surface.kind), .up, win_x, win_y)) {
+                surface.frame_dirty = true;
+                presentSurface(surface);
+            }
+        }
+    }
 }
 
 // ---- 收尾 -----------------------------------------------------------------
 
-// 进程退出前释放全部表面与设备对象。
+// 进程退出前释放全部表面、图层与设备对象。stop 之后再 start 会从零重建（gpu = null）。
 pub fn shutdown() void {
+    stopTicker();
     for (&surfaces, 0..) |_, index| releaseSurface(index);
+    for (&layers) |*layer| {
+        if (layer.cpu_owned) {
+            if (layer.cpu) |old| gpa.free(old);
+        }
+        layer.cpu = null;
+        layer.cpu_owned = false;
+        layer.dirty = null;
+        if (gpu) |*g| {
+            if (layer.texture.image != 0) destroyTexture(g, &layer.texture);
+        }
+        layer.texture = .{};
+        layer.touched = false;
+        layer.visible = false;
+    }
     if (gpu) |*g| {
         _ = vkDeviceWaitIdle(g.device);
+        if (g.vertex_buffer != 0) vkDestroyBuffer(g.device, g.vertex_buffer, null);
+        if (g.vertex_memory != 0) vkFreeMemory(g.device, g.vertex_memory, null);
+        if (g.staging_buffer != 0) vkDestroyBuffer(g.device, g.staging_buffer, null);
+        if (g.staging_memory != 0) vkFreeMemory(g.device, g.staging_memory, null);
         if (g.pipeline != 0) vkDestroyPipeline(g.device, g.pipeline, null);
+        if (g.pipeline_layout != 0) vkDestroyPipelineLayout(g.device, g.pipeline_layout, null);
+        if (g.sampler != 0) vkDestroySampler(g.device, g.sampler, null);
+        if (g.desc_pool != 0) vkDestroyDescriptorPool(g.device, g.desc_pool, null);
+        if (g.set_layout != 0) vkDestroyDescriptorSetLayout(g.device, g.set_layout, null);
+        for (&render_passes) |*entry| {
+            if (entry.pass != 0) vkDestroyRenderPass(g.device, entry.pass, null);
+            entry.* = .{};
+        }
+        if (g.cmd_pool != 0) vkDestroyCommandPool(g.device, g.cmd_pool, null);
         vkDestroyDevice(g.device, null);
         vkDestroyInstance(g.instance, null);
         gpu = null;

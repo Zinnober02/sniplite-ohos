@@ -374,6 +374,54 @@ pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
 // 帧驱动回调：设置窗的点击涟漪要逐帧重画，compositor 在每次 present 与输入后调它。
 pub var frame_tick: ?*const fn (now_ms: f64) void = null;
 
+// ---- 主屏查询与缩放（各平台模块共用）-------------------------------------
+//
+// OH_NativeDisplayManager 的默认屏查询只在这里声明一份，抓屏、对话框、设置页、
+// 贴图与录屏控制条都调下面的函数，不再各自写 extern 与判空。
+
+const display_manager_ok: c_int = 0;
+
+extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
+extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
+extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
+extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(density: *f32) c_int;
+
+// 主屏的编号、物理像素尺寸与缩放因子。
+pub const DefaultDisplay = struct {
+    id: u64 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    scale: f32 = 1.0,
+};
+
+// 屏幕缩放因子（逻辑尺寸到物理像素的倍数）：统一用 DensityPixels 这一个来源。
+// 取不到或值不合理时写 hilog 并返回 1.0。
+pub fn uiScale() f32 {
+    var density: f32 = 0.0;
+    if (OH_NativeDisplayManager_GetDefaultDisplayDensityPixels(&density) != display_manager_ok or density <= 0.0) {
+        std.log.warn("OH_NativeDisplayManager_GetDefaultDisplayDensityPixels 取不到有效值，按 1.0 处理", .{});
+        return 1.0;
+    }
+    return density;
+}
+
+// 主屏信息：编号、物理像素尺寸与缩放。取不到的字段按 0 或 1.0 记，并在 hilog 写明。
+pub fn defaultDisplay() DefaultDisplay {
+    var display = DefaultDisplay{ .scale = uiScale() };
+    if (OH_NativeDisplayManager_GetDefaultDisplayId(&display.id) != display_manager_ok) {
+        std.log.warn("取不到主屏编号", .{});
+        display.id = 0;
+    }
+    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&display.width) != display_manager_ok or
+        OH_NativeDisplayManager_GetDefaultDisplayHeight(&display.height) != display_manager_ok)
+    {
+        std.log.warn("取不到主屏尺寸", .{});
+        display.width = 0;
+        display.height = 0;
+    }
+    return display;
+}
+
 // ---- 单调时钟 --------------------------------------------------------------
 
 const Timespec = extern struct { sec: i64, nsec: i64 };
@@ -409,7 +457,8 @@ pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, 
 // snip_display_t 的下标逐项登记（setDisplayInfo 或直接写 display_infos）。
 // longshot.zig 与 record.zig 用钩子收到的 display_index 查 OH 物理屏 id，
 // record_ui.zig 用缩放与屏幕尺寸摆放控制条，snap.zig 与 pins.zig 用 displayId、
-// 物理像素尺寸与覆盖窗编号。capture_end 时由 clearDisplayInfo 清空。
+// 物理像素尺寸与覆盖窗编号。capture_end 只清覆盖窗编号，其余字段留着，
+// 让 capture_end 之后才跑的 long_capture_start 等入口仍能查到最近一次的显示信息。
 
 // 与核心的 snip_display_list_t 同一上限：display_infos 的下标对得上 snip_display_t。
 pub const max_session_displays = types.MAX_DISPLAYS;
@@ -447,7 +496,8 @@ pub fn setDisplayOverlayWindow(index: usize, window_id: u32) void {
     display_infos[index].overlay_window_id = window_id;
 }
 
-// 抓屏结束时清空登记表。
+// 清空登记表（目前只有单元测试与进程收尾会调；capture_end 只清覆盖窗编号，
+// 其余字段保留给 capture_end 之后运行的 long_capture_start、贴图与窗口识别）。
 pub fn clearDisplayInfo() void {
     display_infos = @splat(.{});
 }
@@ -482,6 +532,9 @@ pub var record_handlers: ?RecordHandlers = null;
 
 // 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;
+
+// 要求马上重画并送显长截图工具栏 / 预览条（kind = long）；compositor.init 填上。
+pub var long_refresh: ?*const fn () callconv(.c) void = null;
 
 
 comptime {
