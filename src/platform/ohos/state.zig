@@ -152,6 +152,89 @@ pub const Runtime = struct {
 
 pub var runtime: Runtime = .{};
 
+// ---- 剪贴板读取（平台实现由 clipboard.zig 挂上，T6 的 pins.zig 调用） ----
+
+// 紧排 BGRA（行距等于 width、自上而下、alpha 预乘）的剪贴板图像。
+pub const ClipboardImage = struct { pixels: []u32, width: i32, height: i32 };
+
+// 返回的内存由 std.heap.c_allocator 分配，调用方用同一个 allocator 释放；没有对应数据返回 null。
+pub var clipboard_read_image: ?*const fn () ?ClipboardImage = null;
+pub var clipboard_read_text: ?*const fn () ?[]u8 = null;
+
+// ---- 对话框窗口（dialogs.zig 填表，compositor 按 kind 取用） ----------------
+
+// 自绘对话框窗口的处理表：kind 取 confirm / color，坐标是窗口内物理像素。
+pub const DialogHandlers = struct {
+    pointer: ?*const fn (kind: []const u8, phase: types.PointerKind, x: i32, y: i32) bool = null,
+    key: ?*const fn (kind: []const u8, code: types.KeyCode, is_down: bool) bool = null,
+    paint: ?*const fn (kind: []const u8, width: i32, height: i32, pixels: [*]u32) bool = null,
+    closed: ?*const fn (kind: []const u8) void = null,
+};
+
+pub var dialog_handlers: ?DialogHandlers = null;
+
+// 对话框内容变化后请求重画某个 kind 的全部 surface；由 compositor 在初始化时设置。
+pub var dialog_refresh: ?*const fn (kind: []const u8) void = null;
+
+// ---- JSON 文本 ------------------------------------------------------------
+
+// 把 text 按 JSON 字符串规则（含两端引号）写进 out，返回写入的切片；缓冲不足返回 null。
+pub fn jsonQuote(out: []u8, text: []const u8) ?[]u8 {
+    if (out.len < 2) return null;
+    var n: usize = 0;
+    out[n] = '"';
+    n += 1;
+    const hex = "0123456789abcdef";
+    for (text) |c| {
+        if (n + 8 > out.len) return null;
+        switch (c) {
+            '"' => {
+                out[n] = '\\';
+                out[n + 1] = '"';
+                n += 2;
+            },
+            '\\' => {
+                out[n] = '\\';
+                out[n + 1] = '\\';
+                n += 2;
+            },
+            '\n' => {
+                out[n] = '\\';
+                out[n + 1] = 'n';
+                n += 2;
+            },
+            '\r' => {
+                out[n] = '\\';
+                out[n + 1] = 'r';
+                n += 2;
+            },
+            '\t' => {
+                out[n] = '\\';
+                out[n + 1] = 't';
+                n += 2;
+            },
+            0...8, 11, 12, 14...31 => {
+                // 控制字符走 \u00XX，保证结果是合法 JSON。
+                out[n] = '\\';
+                out[n + 1] = 'u';
+                out[n + 2] = '0';
+                out[n + 3] = '0';
+                out[n + 4] = hex[c >> 4];
+                out[n + 5] = hex[c & 15];
+                n += 6;
+            },
+            else => {
+                out[n] = c;
+                n += 1;
+            },
+        }
+    }
+    if (n + 1 > out.len) return null;
+    out[n] = '"';
+    n += 1;
+    return out[0..n];
+}
+
 // 保持 ArkTS host 对象引用并记录沙箱目录。调用方负责只调用一次。
 pub fn attachHost(env: napi_env, host: napi_value, files_dir: []const u8) bool {
     std.debug.assert(!runtime.started);
@@ -320,22 +403,6 @@ pub var hooks: ?*const types.Platform = null;
 
 pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
 
-// ---- 剪贴板读取 -----------------------------------------------------------
-//
-// 系统剪贴板的读取由 clipboard.zig 实现，platform.zig 的 start 里挂上这两个
-// 函数，贴图的 pin_clipboard 从这里取用。函数指针为空表示还没有接线。
-
-// 一张剪贴板图像：紧排 BGRA、行序自上而下、stride 等于 width。
-pub const ClipboardImage = struct {
-    pixels: []u32,
-    width: i32,
-    height: i32,
-};
-
-// 返回的内存都由 std.heap.c_allocator 分配，调用方用同一个 allocator 释放；
-// 没有对应数据或读不到时返回 null。
-pub var clipboard_read_image: ?*const fn () ?ClipboardImage = null;
-pub var clipboard_read_text: ?*const fn () ?[]u8 = null;
 // ---- 显示查询（抓屏、长截图、录屏、窗口识别共用）--------------------------
 //
 // capture.zig 在 capture_begin 枚举显示、填完 snip_display_list_t 之后，按

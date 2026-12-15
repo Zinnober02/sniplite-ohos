@@ -18,6 +18,10 @@ const longshot = @import("longshot.zig");
 const record = @import("record.zig");
 const record_ui = @import("record_ui.zig");
 const ui_thread = @import("ui_thread.zig");
+const text = @import("text.zig");
+const clipboard = @import("clipboard.zig");
+const image = @import("image.zig");
+const dialogs = @import("dialogs.zig");
 // T6：贴图、窗口识别、配置与设置窗。
 const pins = @import("pins.zig");
 const snap = @import("snap.zig");
@@ -31,6 +35,9 @@ extern "c" fn snip_core_version() [*:0]const u8;
 extern "c" fn snip_core_on_hotkey(slot: u32) void;
 extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) void;
 extern "c" fn snip_core_on_action(action: c_int) void;
+extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
+extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
+extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
@@ -48,10 +55,25 @@ fn hdrOutput(_: ?*anyopaque, _: ?[*]const u8, _: usize, _: i32, _: ?[*]const u32
 // 装配钩子表并初始化核心。snap、贴图、配置与设置窗这几个钩子由本库自己实现，
 // 其余钩子留给方案第 10 节里对应的任务。
 pub fn start() bool {
+    text.reset();
+    image.reset();
+    dialogs.reset();
+    dialogs.install();
+    state.clipboard_read_image = clipboard.readImage;
+    state.clipboard_read_text = clipboard.readText;
     vtable = .{
         // context 留空：钩子只使用进程内唯一的 state.runtime。
         .context = null,
         .now_ms = nowMs,
+        .text_measure = text.textMeasure,
+        .text_rasterize = text.textRasterize,
+        .list_fonts = text.listFonts,
+        .clipboard_write_image = clipboard.clipboardWriteImage,
+        .clipboard_write_text = clipboard.clipboardWriteText,
+        .image_save_file = image.imageSaveFile,
+        .image_save_dialog = image.imageSaveDialog,
+        .choose_color = dialogs.chooseColor,
+        .confirm_exit = dialogs.confirmExit,
         .hdr_output = hdrOutput,
         .long_capture_start = longshot.start,
         .record_start = record_ui.hookStart,
@@ -68,14 +90,20 @@ pub fn start() bool {
         .config_replace = config.configReplaceHook,
         .settings_show = settings_ui.settingsShowHook,
     };
-    // 钩子表要在核心初始化前交给需要回调平台能力的模块（贴图的复制与另存为）。
+    // 钩子表要在核心初始化前交给需要回调平台能力的模块（贴图的复制与另存为），
+    // 贴图窗与设置窗的输入处理器与帧驱动也要在这里登记。
     state.hooks = &vtable;
     settings_ui.reset();
     bindKindHandlers();
     if (!snip_core_init(&vtable)) {
         state.hooks = null;
+        dialogs.reset();
         return false;
     }
+    // 自动保存落在应用沙箱的 files 目录（核心的 pictures 目录）。
+    snip_core_set_pictures(@ptrCast(&state.runtime.files_dir));
+    // 字体族列表是同步钩子要用的，启动时就向 ArkTS 要。
+    text.requestFonts();
     return true;
 }
 
@@ -91,6 +119,23 @@ pub fn stop() void {
     state.hooks = null;
     snip_core_shutdown();
     ui_thread.shutdown();
+    dialogs.reset();
+    image.reset();
+    text.reset();
+    state.clipboard_read_image = null;
+    state.clipboard_read_text = null;
+}
+
+// 指针输入转发：先记下触发输入（两阶段重放用），再送核心。
+pub fn onPointer(event: types.PointerEvent) void {
+    dialogs.notePointer(&event);
+    snip_core_on_pointer(&event);
+}
+
+// 键盘输入转发：同上。
+pub fn onKey(event: types.KeyEvent) void {
+    dialogs.noteKey(&event);
+    snip_core_on_key(&event);
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
@@ -119,12 +164,12 @@ pub fn action(command: u32) bool {
 }
 
 // 输入法交来的文本。composing 为真表示预编辑（未提交）文本，核心没有对应状态，
-// 这里返回 false 表示未处理；提交文本直接送核心。设置窗的字段在编辑时截留这段文本。
-pub fn textInput(text: []const u8, composing: bool) bool {
+// 这里返回 false 表示未处理；提交文本直接送核心。设置窗的路径字段在编辑时截留这段文本。
+pub fn textInput(utf8: []const u8, composing: bool) bool {
     if (!state.runtime.started) return false;
     if (composing) return false;
-    if (settings_ui.onText(text)) return true;
-    snip_core_on_text_input(text.ptr, text.len);
+    if (settings_ui.onText(utf8)) return true;
+    snip_core_on_text_input(utf8.ptr, utf8.len);
     return true;
 }
 

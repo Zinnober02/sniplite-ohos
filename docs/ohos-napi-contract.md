@@ -145,20 +145,21 @@ interface Host {
 | setWindowRect | 异步 | `{"windowId":N,"rect":[l,t,r,b]}` | `{}` | T6 贴图移动与缩放 |
 | setWindowVisible | 异步 | `{"windowId":N,"visible":bool}` | `{}` | T2、T6 |
 | setWindowTopmost | 异步 | `{"windowId":N,"topmost":bool}` | `{}` | T6 贴图置顶 |
-| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png"}` | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog` |
-| pickFolder | 异步 | `{"initialPath":"..."}` | `{"path":"/data/storage/..."}` | T3 输出目录 |
+| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png"}` | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog`（`fileSuffixChoices` 只允许 suggestedName 的扩展名） |
+| pickFolder | 异步 | `{"initialPath":"..."}` | `{"path":"/data/storage/..."}` | T3 `image.pickFolder(recording)`，由 T6 设置窗画布动作码 9/10 调用 |
 | windowList | 异步 | `{}` | `{"windows":[{"displayId":N,"windowId":N,"showing":bool,"label":"..."}]}` | 暂不使用（见下） |
 | windowSnapshot | 异步 | `{"windowIds":[N,...],"useCache":bool}` | `{"images":[{"windowId":N,"width":W,"height":H,"stride":S,"path":"..."} \| null, ...]}` | 暂不使用（见下） |
-| fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts` |
+| fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts`（启动时发一次，缓存后同步枚举） |
 | hotkeys | 异步 | `{"bindings":[{"slot":N,"combo":"Ctrl+Shift+A"}]}` | `{"conflicts":[{"slot":N,"combo":"...","owners":["..."]}]}` | T4、T6 |
 | imeCaret | 通知 | `{"displayId":N,"rect":[l,t,r,b],"visible":bool}` | 无 | T3、T4 `ime_set_caret` |
-| notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | T4 |
+| notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | T4、T3（自动保存结果） |
 | quit | 通知 | `{}` | 无 | `request_quit` 钩子 |
 | confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`confirm_exit`） |
 | chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`choose_color`） |
 | statusBar | 通知 | `{"visible":bool,"tooltip":"..."}` | 无 | T4 |
 
 各 op 的细节：
+
 
 - `createWindow`：`role` 是任意非空字符串（`main` 保留给 EntryAbility 主窗，不能传），一律建 `WindowType.TYPE_FLOAT` 窗口：建窗后按矩形 `moveWindowTo` 加 `resize`，装 `pages/FloatWindow`，再 `showWindow`。`role=overlay` 铺满 `displayId` 的屏幕（`rect` 可省略，给了也会被整屏覆盖），`role=pin`、`role=settings`、`role=record`、`role=confirm`、`role=color` 必须给 `rect`（物理像素，屏幕坐标；录屏条是小窗）。`displayId` 省略时用主窗口所在屏幕。`immersive` 默认对 overlay 为真，其余默认假：为真时 `setWindowLayoutFullScreen(true)` 加 `setImmersiveModeEnabledState(true)`（2in1 上 `setWindowSystemBarEnable` 与 `setWindowDecorVisible` 不可用，TYPE_FLOAT 本身就无标题栏）。`topmost` 对 TYPE_FLOAT 由窗口类型保证（`setWindowTopmost` 只收主窗口），只记一行 hilog。窗口页面在 `aboutToAppear` 里以窗口编号生成 `surfaceId`（`w<windowId>`），调 `attachSurface` 与 `setNode`，`kind` 等于 `role`；建窗方等页面把 surface 与节点交出来（8 秒超时）之后回 `windowId` 并调 `windowReady`。`createWindow` 失败（包括没有 `SYSTEM_FLOAT_WINDOW` 权限导致的拒绝）回 ok=false，错误里带平台错误码与原因。
 - `destroyWindow`：窗口原本就不存在也回 ok=true；主窗口不能经它销毁（回 ok=false）。
@@ -208,12 +209,19 @@ sequenceDiagram
 
 ## 6. 两个两阶段同步钩子
 
-`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回，而 ArkTS 侧建窗与用户点击只能是异步的，所以平台侧分两阶段：
+`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。弹窗是 native 自绘的 `WindowType.TYPE_FLOAT` 窗口（`role=confirm` / `color`），流程分两阶段：
 
-1. 第一次调用：立即返回 `false`（或返回未确认），同时发 `confirm`（或 `chooseColor`）op 建一个 `TYPE_FLOAT` 自绘窗口（见第 4 节）。
-2. 用户点击由 native 的 `dialogs.zig` 在自己的 surface 上接收并判定；`dialogs.zig` 置位后发 `destroyWindow` 关窗，并重放触发来源（`snip_exit_source_t` 对应的 Esc、右键、关闭，或对应动作的 `snip_core_on_action`）。核心第二次调用钩子时返回确认结果或选中的颜色。
+1. 第一次调用：立即返回 `false`（或返回未确认），同时发 `confirm`（或 `chooseColor`）op，请求里带 `displayId` 与物理像素 `rect`（按默认屏密度算好的居中尺寸：confirm 440x220、color 400x340 逻辑像素）。
+2. ArkTS 按 `rect` 建 `TYPE_FLOAT` 窗并 `showWindow`，页面 XComponent 走 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")`，然后 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`。窗口名就是 kind；native 的 `dialogs.zig` 在窗口 surface 上用 OH_Drawing 画整帧（`paint`），并把该窗口的指针/按键事件交给 `dialogs.pointer` / `dialogs.key`（经 `state.dialog_handlers`，T2 的 compositor 在 `attachSurface` 时按 kind 登记）。
+3. 用户做出选择（确认/取消/取色/Apply）：native 判定后发 `destroyWindow` 关窗，置位结果，再重放触发这次钩子的核心输入（T2 的 `input.zig` 经 `platform.onPointer` / `platform.onKey` 送核心，这两个入口在调用核心前记下事件；工具栏关闭按钮在指针抬起时触发，重放时先补一个同坐标的按下）。核心第二次调用钩子时返回确认结果或选中的颜色。取消不重放：第一次调用已经返回未确认，核心保持当前状态。
 
-重放与置位都在 UI 线程完成，核心代码不需要改动。窗口被系统或用户关掉时按取消处理。
+重放与置位都在 UI 线程完成，核心代码不需要改动。确认框在 `source` 为 `esc` / `right` 时带"下次不再确认"复选框，取消勾选并确认后调 `snip_core_disable_exit_ask(source)`；取色框结果写回 `*rgb`（`0xRRGGBB`）。
+
+### 保存对话框的异步结算
+
+`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话并恢复覆盖窗）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由 T5 通过 `image.setSaveDoneHandler` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish`）。
+
+窗口被系统或用户关掉时按取消处理。
 
 ## 7. 当前实现状态与归属
 
@@ -226,6 +234,10 @@ sequenceDiagram
 | op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets` | T4 |
 | ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏扩展 Ability | 已实现（`ohos/entry/src/main/ets/`） | T4 |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
+| 文本钩子 `text_measure` / `text_rasterize` / `list_fonts` | T3：OH_Drawing typography 输出 8 位 alpha mask，`fonts` op 回填字体族缓存 | `text.zig` |
+| 剪贴板钩子与读取 | T3：OH_Pasteboard + UDMF 写文本/图像（PixelMap，BGRA 预乘）；`clipboard.readImage` / `readText` 供 T6 贴剪贴板用，读取需要 `READ_PASTEBOARD`，未授权时显式失败并写 hilog | `clipboard.zig` |
+| 图像保存钩子 | T3：PNG/JPEG 走 OH_ImagePackerNative（按 fd 写文件），BMP 自写 32 位；自动保存按核心命名规则落在 `filesDir`（`snip_core_set_pictures`）；`image_save_dialog` 异步见第 6 节；`image.pickFolder(recording)` 供 T6 设置页 | `image.zig` |
+| 对话框钩子 `confirm_exit` / `choose_color` | T3：两阶段 + native 自绘窗，见第 6 节 | `dialogs.zig` |
 | 平台钩子 `snap_query_async`、`pin_*`、`quick_save`、`config_*`、`settings_show` | 已实现（T6：`snap.zig`、`pins.zig`、`config.zig`、`settings_ui.zig`） | — |
 | 贴图窗与设置窗的画面呈现 | 由 compositor 的 `present_frame` 承担，未挂上时显式失败并写 hilog | T2 `compositor.zig` |
 | 其余平台钩子 | 空指针，核心按空判定禁用；按方案第 6 节与第 10 节的任务划分逐个接入 | T2、T3、T5、T6 |
@@ -243,7 +255,7 @@ sequenceDiagram
 | `state.clipboard_read_image`、`state.clipboard_read_text` | `state.zig` | `clipboard.zig` 在 `platform.start` 挂上 `clipboard.readImage` / `clipboard.readText` | `readImage() ?state.ClipboardImage`：`pixels` 为 `std.heap.c_allocator` 分配的紧排 BGRA（alpha 预乘、stride 等于 width、自上而下），`readText() ?[]u8`：UTF-8 文本。调用方（`pins.zig` 的 `pin_clipboard`）用同一个 allocator 释放。读不到或没有权限时返回 `null` 并写 hilog。 |
 | `state.hooks: ?*const snip_platform_t`、`state.monotonicMs()` | `state.zig` | `platform.start` 在核心初始化前挂上钩子表；`pins.zig` 用钩子表做贴图复制（`clipboard_write_image`）与另存为（`image_save_dialog`） | `pins.zig` 的贴图命令不再经过核心。 |
 
-设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10，结果里的 `path` 写进 `snip_core_set_output_dir`）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求里额外带 `windowId`）、`notify`（动作不可用时提示）。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。平台侧没有对应能力的画布动作（打开链接、打开文件管理器、改配置目录、更新检查、OCR 安装）按失败处理并写 hilog。
+设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求里额外带 `windowId`）、`notify`（动作不可用时提示）。**待合并清理**：`settings_ui.zig` 目前自己发 `pickFolder` 并把结果写进 `snip_core_set_output_dir`（与 T3 的 `image.pickFolder(recording)` 功能重复，因为 T6 分支要能独立编译）；合并树里由 lead 决定改用 `image.pickFolder`。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。平台侧没有对应能力的画布动作（打开链接、打开文件管理器、改配置目录、更新检查、OCR 安装）按失败处理并写 hilog。
 
 设置窗的路径字段文字由 `settings_ui.zig` 用钩子表里的 `text_rasterize` 画进画布；该钩子为空（`text.zig` 还没接上）时只提示一次并留空字段文字，不假装成功。
 

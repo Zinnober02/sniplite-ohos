@@ -10,6 +10,8 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const surface = @import("surface.zig");
+// 选目录走 image.zig（它负责 pickFolder op、权限激活与 snip_core_set_output_dir）。
+const image = @import("image.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -69,7 +71,7 @@ const f_ok: c_int = 0;
 
 // ---- 窗口与画布状态 --------------------------------------------------------
 
-const Request = enum(u8) { create = 1, visible = 2, pick_save = 3, pick_record = 4 };
+const Request = enum(u8) { create = 1, visible = 2 };
 
 var window_id: u32 = 0;
 var pending_create: bool = false;
@@ -159,7 +161,7 @@ fn tagOf(request: Request) ?*anyopaque {
 
 fn requestOf(ctx: ?*anyopaque) ?Request {
     const raw = @intFromPtr(ctx orelse return null);
-    if (raw == 0 or raw > @intFromEnum(Request.pick_record)) return null;
+    if (raw == 0 or raw > @intFromEnum(Request.visible)) return null;
     return @enumFromInt(@as(u8, @intCast(raw)));
 }
 
@@ -190,21 +192,6 @@ fn sendVisible(shown: bool) bool {
     return true;
 }
 
-// 选目录：经 pickFolder op 让 ArkTS 打开目录选择器，回来后写进核心设置。
-fn sendPickFolder(recording: bool) bool {
-    const initial = std.mem.span(snip_core_output_dir(recording));
-    var buffer: [state.max_path + 64]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"initialPath\":\"{s}\"}}", .{initial}) catch {
-        std.log.err("选目录请求超出缓冲", .{});
-        return false;
-    };
-    const request: Request = if (recording) .pick_record else .pick_save;
-    if (!state.callHost("pickFolder", json, hostReply, tagOf(request))) {
-        std.log.err("发出 pickFolder 失败：{s}", .{json});
-        return false;
-    }
-    return true;
-}
 
 // imeCaret：把输入法接收节点挪到字段位置。字段没聚焦时收回。
 fn sendImeCaret(visible_now: bool) void {
@@ -256,40 +243,7 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         .visible => {
             if (!ok) std.log.err("设置窗显隐失败：{s}", .{json});
         },
-        .pick_save, .pick_record => {
-            const recording = request == .pick_record;
-            if (!ok) {
-                std.log.warn("选目录被取消或失败：{s}", .{json});
-                return;
-            }
-            const path = findString(json, "path") orelse {
-                std.log.err("选目录结果里没有 path：{s}", .{json});
-                return;
-            };
-            applyPath(recording, path);
-        },
     }
-}
-
-// 把选中的目录写进核心设置；写成功就刷新字段草稿。
-fn applyPath(recording: bool, path: []const u8) void {
-    var buffer: [state.max_path]u8 = undefined;
-    if (path.len + 1 > buffer.len) {
-        std.log.err("选中的目录路径过长（{d} 字节）", .{path.len});
-        notifyFailure("目录路径过长");
-        return;
-    }
-    @memcpy(buffer[0..path.len], path);
-    buffer[path.len] = 0;
-    const path_z: [*:0]const u8 = @ptrCast(&buffer);
-    if (!snip_core_set_output_dir(recording, path_z)) {
-        std.log.err("写入输出目录失败：{s}", .{path});
-        notifyFailure("保存设置失败");
-        return;
-    }
-    resetFieldDraft();
-    std.log.info("输出目录已改为 {s}（{s}）", .{ path, if (recording) "录屏" else "保存" });
-    _ = render(false, null);
 }
 
 // ---- 窗口生命周期 ----------------------------------------------------------
@@ -432,6 +386,7 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
     canvas_w = width;
     canvas_h = height;
     layout_scale = layoutScaleFor(width);
+    if (!field_focused) syncDraft();
     const now_ms = now orelse state.monotonicMs();
     var dirty: types.Rect = .{};
     const still_animating = snip_core_prefs_render(pixels.ptr, width, height, layout_scale, now_ms, if (pulse_frame) &dirty else null);
@@ -616,6 +571,19 @@ fn blurField() void {
     sendImeCaret(false);
 }
 
+// 没有在编辑字段时，草稿跟着核心里的当前值走（例如刚用目录选择器换了路径）。
+fn syncDraft() void {
+    const field = snip_core_prefs_field();
+    if (field == 0) {
+        draft_len = 0;
+        draft_field = 0;
+        return;
+    }
+    const text = std.mem.span(snip_core_prefs_field_text());
+    if (field == draft_field and text.len == draft_len and std.mem.eql(u8, text, draft[0..draft_len])) return;
+    resetFieldDraft();
+}
+
 // 草稿与核心里的当前值对齐。
 fn resetFieldDraft() void {
     const field = snip_core_prefs_field();
@@ -705,8 +673,8 @@ fn dropLastCodepoint() void {
 // 执行画布给出的动作编号。平台没有对应能力的动作显式失败并写 hilog。
 fn handleAction(action: u32) void {
     switch (action) {
-        act_choose_save_dir => _ = sendPickFolder(false),
-        act_choose_rec_dir => _ = sendPickFolder(true),
+        act_choose_save_dir => _ = image.pickFolder(false),
+        act_choose_rec_dir => _ = image.pickFolder(true),
         act_apply_field => applyField(),
         act_reset_field => {
             resetFieldDraft();
@@ -782,7 +750,14 @@ fn applyField() void {
         notifyFailure(t(snip_core_translate("Enter the full path of an existing folder.")));
         return;
     }
-    applyPath(recording, trimmed);
+    if (!snip_core_set_output_dir(recording, path_z)) {
+        std.log.err("设置窗：写入输出目录失败：{s}", .{trimmed});
+        notifyFailure("保存设置失败");
+        return;
+    }
+    resetFieldDraft();
+    std.log.info("输出目录已改为 {s}（{s}）", .{ trimmed, if (recording) "录屏" else "保存" });
+    _ = render(false, null);
 }
 
 // 去掉首尾空白与成对引号，返回草稿的有效部分。
