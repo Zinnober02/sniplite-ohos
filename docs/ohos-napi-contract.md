@@ -194,7 +194,7 @@ sequenceDiagram
 
 ### 保存对话框的异步结算
 
-`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话并恢复覆盖窗）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由 T5 通过 `image.setSaveDoneHandler` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish`）。
+`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话并恢复覆盖窗）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由长截图宿主通过 `image.setSaveDoneHandler(fn(ok, ctx))` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish(1, ...)`，此时 `image_save_dialog` 返回已结算的 true）；`image.saveDialogPending()` 告诉宿主 savePath 是否正在等答复。长截图的退出确认同样没有可重放的输入，由 `dialogs.setConfirmDoneHandler(fn(confirmed, source, ctx))` 接管：确认后回调里再调 `snip_core_stitch_can_leave(source)` 消费确认结果，取消时回调收到 false。两个 handler 只在长截图会话期间注册，普通覆盖窗会话不注册。
 
 窗口被系统或用户关掉时按取消处理。
 
