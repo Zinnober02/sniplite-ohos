@@ -27,6 +27,7 @@ export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'toggle_pins', titleKeys: ['Show All Pins', 'Hide All Pins'], command: 3 },
   { code: 'close_pins', titleKeys: ['Close All Pins'], command: 15 },
   { code: 'open_settings', titleKeys: ['Preferences'], command: 8 },
+  { code: 'quit', titleKeys: ['Quit'], command: 9 },
 ];
 
 // 主进程里的标题：按核心当前语言（sniplite.ini 的设置）。
@@ -48,7 +49,7 @@ export function trayActionTitleFor(action: TrayAction, language: number): string
 }
 
 const TRAY_TITLE: string = '拾影';
-const QUICK_OPERATION_HEIGHT_VP: number = 320;
+const QUICK_OPERATION_HEIGHT_VP: number = 372;
 const STATUS_BAR_VIEW_ABILITY: string = 'StatusBarViewAbility';
 const ENTRY_ABILITY: string = 'EntryAbility';
 const MODULE_NAME: string = 'entry';
