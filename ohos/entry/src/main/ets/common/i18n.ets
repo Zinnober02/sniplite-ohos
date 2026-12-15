@@ -8,8 +8,19 @@ import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { abilityContext } from './appState';
 
-// 核心当前语言（按 sniplite.ini 的设置；核心未启动时是英文）。
+// 核心是否已经启动。托盘图标在核心启动之前就要先注册好（常驻窗口要求已绑定托盘图标），
+// 那会儿核心的语言还没定，标签按系统语言取。
+let coreReady: boolean = false;
+
+export function noteCoreStarted(): void {
+  coreReady = true;
+}
+
+// 菜单与托盘标签：核心启动之后按 sniplite.ini 里的语言（自动就是系统语言），之前按系统语言。
 export function label(english: string): string {
+  if (!coreReady) {
+    return sniplite.translate(english, systemLanguageId());
+  }
   return sniplite.translate(english);
 }
 

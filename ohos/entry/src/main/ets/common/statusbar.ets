@@ -118,6 +118,24 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   return groups;
 }
 
+// 核心启动、语言确定之后刷新一次右键菜单：菜单文字在 addToStatusBar 时就写进去了，
+// 那时核心还没启动，标签是按系统语言取的，可能与 sniplite.ini 里的语言设置不同。
+export function refreshTrayMenu(): void {
+  if (!trayAdded) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单刷新：图标尚未注册');
+    return;
+  }
+  const groups: statusBarManager.StatusBarGroupMenu[] = menuGroups();
+  statusBarManager.updateStatusBarMenu(abilityContext(), groups);
+  const titles: string[] = [];
+  for (let index = 0; index < groups.length; index++) {
+    for (let item = 0; item < groups[index].length; item++) {
+      titles.push(groups[index][item].title);
+    }
+  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单已刷新：%{public}s', titles.join(' / '));
+}
+
 function ensureMenuListener(): void {
   if (menuListener !== null) {
     return;

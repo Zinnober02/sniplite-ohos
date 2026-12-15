@@ -14,11 +14,11 @@ import {
   setUiContext,
   uiContext,
 } from '../common/appState';
-import { label, systemDark, systemLanguageId } from '../common/i18n';
+import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
 import { ensureScreenCapturePermission } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
-import { applyStatusBar } from '../common/statusbar';
+import { applyStatusBar, refreshTrayMenu } from '../common/statusbar';
 import {
   SnipWindow,
   clearMainWindow,
@@ -61,6 +61,8 @@ struct Index {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
       // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
       sniplite.setSystem(systemLanguageId(), systemDark());
+      noteCoreStarted();
+      refreshTrayMenu();
       // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
       setActionSink((command: number): void => {
         const dispatched: boolean = sniplite.action(command);
