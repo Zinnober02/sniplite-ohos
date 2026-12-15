@@ -65,6 +65,17 @@ export function uiContext(): UIContext {
   return ui;
 }
 
+// 设置窗是独立 Ability 的窗口，有它自己的 UIContext；光标样式要设到指针所在的窗口上。
+let settingsUi: UIContext | null = null;
+
+export function setSettingsUiContext(value: UIContext | null): void {
+  settingsUi = value;
+}
+
+export function cursorUiContext(): UIContext | null {
+  return settingsUi !== null ? settingsUi : ui;
+}
+
 // 托盘面板跑在独立的扩展进程里，动作要回到主进程再派发给核心：主进程的页面装一个 sink，
 // 还没装好就先记下这个动作，等核心启动后再派发。
 export type ActionSink = (command: number) => void;

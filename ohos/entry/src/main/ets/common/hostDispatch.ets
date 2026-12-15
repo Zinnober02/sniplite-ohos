@@ -3,7 +3,8 @@
 
 import { common, OpenLinkOptions, Want, wantConstant } from '@kit.AbilityKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
-import { promptAction } from '@kit.ArkUI';
+import { UIContext, promptAction } from '@kit.ArkUI';
+import { pointer } from '@kit.InputKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
@@ -33,7 +34,7 @@ import {
   rectField,
   stringField,
 } from './protocol';
-import { abilityContext, hasUiContext, uiContext } from './appState';
+import { abilityContext, cursorUiContext, hasUiContext, uiContext } from './appState';
 import {
   SnipWindow,
   createFloatWindow,
@@ -53,7 +54,42 @@ import { ImeRect, setImeCaret } from './ime';
 import { applyStatusBar } from './statusbar';
 
 function isNotification(op: string): boolean {
-  return op === 'imeCaret' || op === 'notify' || op === 'quit' || op === 'statusBar';
+  return op === 'imeCaret' || op === 'notify' || op === 'quit' || op === 'statusBar' || op === 'cursor';
+}
+
+// 核心的 types.Cursor 编号到 OHOS 指针样式（顺序与 platform/platform.zig 的 Cursor 一致）。
+const CURSOR_STYLES: pointer.PointerStyle[] = [
+  pointer.PointerStyle.DEFAULT,
+  pointer.PointerStyle.HAND_POINTING,
+  pointer.PointerStyle.TEXT_CURSOR,
+  pointer.PointerStyle.HELP,
+  pointer.PointerStyle.CROSS,
+  pointer.PointerStyle.MOVE,
+  pointer.PointerStyle.RESIZE_LEFT_RIGHT,
+  pointer.PointerStyle.NORTH_WEST_SOUTH_EAST,
+  pointer.PointerStyle.RESIZE_UP_DOWN,
+  pointer.PointerStyle.NORTH_EAST_SOUTH_WEST,
+];
+
+function applyCursor(style: number): void {
+  if (style < 0 || style >= CURSOR_STYLES.length) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'cursor：不支持的光标样式编号 %{public}d', style);
+    return;
+  }
+  const context: UIContext | null = cursorUiContext();
+  if (context === null) {
+    return;
+  }
+  try {
+    if (style === 0) {
+      context.getCursorController().restoreDefault();
+    } else {
+      context.getCursorController().setCursor(CURSOR_STYLES[style]);
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'cursor：指针样式切到 %{public}d', style);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'cursor：设置光标样式 %{public}d 失败：%{public}s', style, describeError(error));
+  }
 }
 
 function answer(id: number, ok: boolean, json: string): void {
@@ -124,6 +160,11 @@ function handleNotification(op: string, json: string): void {
   }
   if (op === 'quit') {
     requestQuit();
+    return;
+  }
+  if (op === 'cursor') {
+    const style: number = intField(request, 'style', op);
+    applyCursor(style);
     return;
   }
   if (op === 'statusBar') {

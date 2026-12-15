@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
+import { setSettingsUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
 import { PIN_MENU_ITEMS, PinMenuItem, pinMenuTitle } from '../common/pinMenu';
 
@@ -37,6 +38,10 @@ struct FloatWindow {
     this.role = role;
     this.windowId = windowId;
     this.displayId = displayId;
+    if (this.role === 'settings') {
+      // 设置窗是独立 Ability 的窗口：光标样式设到它自己的 UIContext 上。
+      setSettingsUiContext(this.getUIContext());
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, '浮动窗口页面出现：窗口 %{public}d（role=%{public}s）在屏幕 %{public}d',
       this.windowId, this.role, this.displayId);
     this.attach();
@@ -76,6 +81,9 @@ struct FloatWindow {
   }
 
   aboutToDisappear(): void {
+    if (this.role === 'settings') {
+      setSettingsUiContext(null);
+    }
     if (this.surfaceId.length > 0) {
       const detached: boolean = sniplite.detachSurface(this.surfaceId);
       hilog.info(LOG_DOMAIN, LOG_TAG, '浮动窗口 %{public}d detachSurface(%{public}s) → %{public}s',

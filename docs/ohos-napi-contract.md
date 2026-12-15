@@ -180,6 +180,7 @@ interface Host {
 | confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`confirm_exit`） |
 | chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`choose_color`） |
 | statusBar | 通知 | `{"visible":bool,"tooltip":"..."}` | 无 | 设置页「显示托盘图标」写回后由平台层同步（初始图标由入口 Ability 添加） |
+| cursor | 通知 | `{"style":N}` | 无 | 设置窗指针移动时按 `snip_core_prefs_cursor` 的结果设置光标样式（编号同 `platform/platform.zig` 的 Cursor） |
 | openLink | 异步 | `{"url":"https://..."}` | `{}` | T6 设置窗「项目主页」「手动检查更新」 |
 | openPath | 异步 | `{"path":"/data/storage/..."}` | `{}` | T6 设置窗「打开所在文件夹」「打开配置文件」 |
 

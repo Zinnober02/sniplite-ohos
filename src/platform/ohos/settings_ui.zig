@@ -53,6 +53,7 @@ extern "c" fn snip_core_prefs_set_click_support(supported: bool) void;
 extern "c" fn snip_core_prefs_mouse(kind: types.PointerKind, x: i32, y: i32, wheel_y: f32, now_ms: f64) u32;
 extern "c" fn snip_core_prefs_key(key: u32, modifiers: u32) bool;
 extern "c" fn snip_core_prefs_blur() void;
+extern "c" fn snip_core_prefs_cursor(x: i32, y: i32) types.Cursor;
 extern "c" fn snip_core_prefs_field() u32;
 extern "c" fn snip_core_prefs_field_text() [*:0]const u8;
 extern "c" fn snip_core_prefs_field_rect() types.Rect;
@@ -377,6 +378,7 @@ fn releaseWindow() void {
     visible = false;
     animating = false;
     surface_size = .{};
+    last_cursor = -1;
     std.log.info("设置窗已关闭", .{});
 }
 
@@ -559,6 +561,7 @@ fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i3
     switch (phase) {
         .move => {
             if (snip_core_prefs_hover(x, y)) _ = render(false, null);
+            updateCursor(x, y);
         },
         .down, .double_click => onPress(x, y),
         .up => {
@@ -572,6 +575,18 @@ fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i3
     }
     // 上面每一步自己已经出帧（present_frame）；返回 false 让合成器不再多送一帧。
     return false;
+}
+
+// 指针样式：核心按位置判定的光标种类，变一次才通知 ArkTS（设置窗自己出帧，光标按窗口 UIContext 设置）。
+var last_cursor: i32 = -1;
+
+fn updateCursor(x: i32, y: i32) void {
+    const style: i32 = @intFromEnum(snip_core_prefs_cursor(x, y));
+    if (style == last_cursor) return;
+    last_cursor = style;
+    var buffer: [48]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"style\":{d}}}", .{style}) catch return;
+    if (!state.callHost("cursor", json, null, null)) std.log.err("发出 cursor 失败：{s}", .{json});
 }
 
 // 按下：先交给画布，画布给出动作时执行动作，否则处理字段焦点。
