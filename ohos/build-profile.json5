@@ -1,6 +1,20 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001b4bb9a3503e0bfde2048b6cd738cc599655b52ffb754533ff0febd189b6d081b05882af1ca2efeb",
+          "profile": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.p12",
+          "storePassword": "0000001b4bb9a3503e0bfde2048b6cd738cc599655b52ffb754533ff0febd189b6d081b05882af1ca2efeb"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",
@@ -18,7 +32,7 @@
     ],
     "buildModeSet": [
       {
-        "name": "debug",
+        "name": "debug"
       },
       {
         "name": "release"

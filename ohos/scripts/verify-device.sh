@@ -76,11 +76,13 @@ step_start() {
 
 step_log() {
   echo "== 6/6 hilog：Sniplite 标签的全部输出"
-  hdc -t "$target" shell "hilog -x | grep -E 'Sniplite|sniplite' | tail -60"
-  echo "-- 应用进程里的错误级日志 --"
-  hdc -t "$target" shell "hilog -x -E | grep -E 'Sniplite|sniplite' | tail -20"
-  echo "-- 崩溃记录（shell 里看不到就输出为空；完整取法见 ohos-porting-notes/platform/debugging.md） --"
-  hdc -t "$target" shell "ls -t /data/log/faultlog/faultlogger 2>/dev/null | head -5"
+  hdc -t "$target" shell "hilog -x | grep Sniplite | tail -60"
+  echo "-- 本应用在本应用日志域上的错误级输出 --"
+  hdc -t "$target" shell "hilog -x -L E | grep 'A0D001/com.sniplite.ohos' | tail -20"
+  echo "-- 致命级（FATAL 与 abort 都落在这里） --"
+  hdc -t "$target" shell "hilog -x -L F | grep sniplite | tail -10"
+  echo "-- 进程还在就说明没有崩（shell 里 ls /data/log 会被拒，崩溃现场用 hdc file recv 取，见 ohos-porting-notes/platform/debugging.md） --"
+  hdc -t "$target" shell "ps -ef | grep com.sniplite.ohos | grep -v grep"
 }
 
 step_zig
