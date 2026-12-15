@@ -115,62 +115,25 @@ pub fn textInput(text: []const u8, composing: bool) bool {
     return true;
 }
 
-// ---- 窗口种类分派（抓屏与输入一方调用） -------------------------------------
+// ---- 按窗口种类登记的处理器 -------------------------------------------------
 //
-// kind=pin 与 kind=settings 的输入由 pins.zig、settings_ui.zig 处理；其余种类
-// （main、overlay）交回给抓屏与合成一方。登记表在 state.zig，这里只是给
-// capture/input 的入口，免得它们引用本库的内部文件。
+// kind=pin 与 kind=settings 的输入与重绘由本库的 pins.zig、settings_ui.zig 处理，
+// 处理器登记在 state.zig 的 window_handlers 表里，compositor 的输入分发直接查它。
 
-pub const KindHandlers = state.KindHandlers;
-
-pub fn bindKind(kind: []const u8, handlers: KindHandlers) bool {
-    return state.bindKind(kind, handlers);
+pub fn registerWindowHandlers(handlers: state.WindowHandlers) bool {
+    return state.registerWindowHandlers(handlers);
 }
 
-// 指针事件：交给该类窗口的处理器，返回 true 表示已经消费，不再送核心。
-pub fn dispatchPointer(window_id: u32, kind: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
-    return state.dispatchPointer(window_id, kind, phase, x, y, button, wheel, modifiers);
+// 帧驱动：compositor 在每次 present 与输入后回调一次，驱动设置窗的涟漪动画。
+pub fn frameTick(now_ms: f64) void {
+    if (state.frame_tick) |handler| handler(now_ms);
 }
 
-// 键盘事件：同上。
-pub fn dispatchKey(window_id: u32, kind: []const u8, event: *const types.KeyEvent) bool {
-    return state.dispatchKey(window_id, kind, event);
-}
-
-// 窗口页面销毁：只有登记过处理器的种类才收这条通知。
-pub fn dispatchClosed(window_id: u32, kind: []const u8) void {
-    state.dispatchClosed(window_id, kind);
-}
-
-// 周期性回调：设置窗的点击涟漪要逐帧重画。compositor 的呈现与输入路径调它。
-pub fn feedTick(now_ms: f64) void {
-    state.feedTick(now_ms);
-}
-
-// 把本库自己实现的两种窗口的处理器登记进表里。
+// 把本库自己实现的两种窗口的处理器登记进表里，并接上帧驱动。
 fn bindKindHandlers() void {
-    _ = state.bindKind("pin", pins.kindHandlers());
-    _ = state.bindKind("settings", settings_ui.kindHandlers());
-    state.tick_handler = settings_ui.tick;
-}
-
-// ---- 会话显示表（抓屏侧调用） ---------------------------------------------
-//
-// capture.zig 在 capture_begin 成功后为每个显示登记系统 displayId、屏幕矩形与
-// 覆盖窗编号，capture_end 时清空；窗口识别、贴图与贴图编辑按显示序号取用。
-
-pub const SessionDisplay = state.SessionDisplay;
-
-pub fn registerSessionDisplay(index: usize, entry: SessionDisplay) void {
-    state.registerSessionDisplay(index, entry);
-}
-
-pub fn setSessionOverlayWindow(index: usize, window_id: u32) bool {
-    return state.setOverlayWindow(index, window_id);
-}
-
-pub fn clearSessionDisplays() void {
-    state.clearSessionDisplays();
+    _ = state.registerWindowHandlers(pins.windowHandlers());
+    _ = state.registerWindowHandlers(settings_ui.windowHandlers());
+    state.frame_tick = settings_ui.tick;
 }
 
 // ---- surface 生命周期 ------------------------------------------------------

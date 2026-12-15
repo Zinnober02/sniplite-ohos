@@ -26,6 +26,16 @@ const ok: i32 = 0;
 extern "c" fn OH_WindowManager_GetAllWindowLayoutInfoList(display_id: i64, list: *[*]WindowRect, count: *usize) i32;
 extern "c" fn OH_WindowManager_ReleaseAllWindowLayoutInfoList(list: [*]WindowRect) void;
 
+// 抓屏侧登记的显示：系统 displayId 与物理像素尺寸。
+fn displayInfo(display_index: i32) ?state.DisplayInfo {
+    if (display_index < 0) return null;
+    const slot: usize = @intCast(display_index);
+    if (slot >= state.max_display_slots) return null;
+    const info = state.display_infos[slot];
+    if (info.id == 0 or info.width <= 0 or info.height <= 0) return null;
+    return info;
+}
+
 // 吸附查询：把包含指针位置的可见窗口矩形交给核心。最内层在最前，整屏在最后，
 // 核心的滚轮按这个顺序向外扩大选区。
 pub fn snapQueryAsync(
@@ -34,15 +44,15 @@ pub fn snapQueryAsync(
     callback: types.SnapCallback,
     user_data: ?*anyopaque,
 ) void {
-    const slot = state.sessionDisplay(display_index) orelse {
+    const slot = displayInfo(display_index) orelse {
         std.log.err("snap: 显示 {d} 没有登记 displayId，无法查询窗口矩形", .{display_index});
         return;
     };
     var list: [*]WindowRect = undefined;
     var count: usize = 0;
-    const rc = OH_WindowManager_GetAllWindowLayoutInfoList(@intCast(slot.display_id), &list, &count);
+    const rc = OH_WindowManager_GetAllWindowLayoutInfoList(@intCast(slot.id), &list, &count);
     if (rc != ok) {
-        std.log.err("snap: 取屏幕 {d} 的窗口布局失败，返回码 {d}", .{ slot.display_id, rc });
+        std.log.err("snap: 取屏幕 {d} 的窗口布局失败，返回码 {d}", .{ slot.id, rc });
         return;
     }
     defer OH_WindowManager_ReleaseAllWindowLayoutInfoList(list);
@@ -61,7 +71,7 @@ pub fn snapQueryAsync(
         addCandidate(&rects, &rect_count, rect);
     }
     // 整屏是最后一个候选：滚轮继续向外扩大时回到屏幕范围。
-    const full = types.Rect{ .left = 0, .top = 0, .right = slot.bounds.width(), .bottom = slot.bounds.height() };
+    const full = types.Rect{ .left = 0, .top = 0, .right = slot.width, .bottom = slot.height };
     if (!full.is_empty()) addCandidate(&rects, &rect_count, full);
 
     std.log.debug("snap: 屏幕 {d} 在 ({d},{d}) 有 {d} 个候选矩形", .{ display_index, point.x, point.y, rect_count });

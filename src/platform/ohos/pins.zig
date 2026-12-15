@@ -191,8 +191,11 @@ fn findSlotBySurface(surface_id: []const u8) ?usize {
 const Display = struct { id: u64, bounds: types.Rect };
 
 fn displayFor(index: i32) ?Display {
-    if (state.sessionDisplay(index)) |slot| {
-        return .{ .id = slot.display_id, .bounds = slot.bounds };
+    if (index >= 0 and @as(usize, @intCast(index)) < state.max_display_slots) {
+        const info = state.display_infos[@intCast(index)];
+        if (info.id != 0 and info.width > 0 and info.height > 0) {
+            return .{ .id = info.id, .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height } };
+        }
     }
     if (index != 0) {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
@@ -612,19 +615,16 @@ pub fn pinMoveEditor(_: ?*anyopaque, dx: i32, dy: i32) callconv(.c) bool {
         std.log.err("贴图编辑：没有正在抓取的显示，无法移动覆盖窗", .{});
         return false;
     };
-    const slot = state.sessionDisplay(display_index) orelse {
-        std.log.err("贴图编辑：显示 {d} 没有登记", .{display_index});
-        return false;
-    };
+    const slot = state.display_infos[display_index];
     if (slot.overlay_window_id == 0) {
         std.log.err("贴图编辑：显示 {d} 没有覆盖窗编号", .{display_index});
         return false;
     }
     const target = types.Rect{
-        .left = slot.bounds.left + dx,
-        .top = slot.bounds.top + dy,
-        .right = slot.bounds.right + dx,
-        .bottom = slot.bounds.bottom + dy,
+        .left = dx,
+        .top = dy,
+        .right = slot.width + dx,
+        .bottom = slot.height + dy,
     };
     var buffer: [256]u8 = undefined;
     const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{
@@ -642,13 +642,13 @@ fn overlayReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
 }
 
 // 正在抓取的显示序号：核心把显示序号放在贴图编辑的覆盖窗里，这里取活动的那一个。
-fn activeDisplayIndex() ?i32 {
-    var found: ?i32 = null;
-    for (0..state.max_session_displays) |i| {
-        const slot = state.sessionDisplay(@intCast(i)) orelse break;
+fn activeDisplayIndex() ?usize {
+    var found: ?usize = null;
+    for (state.display_infos, 0..) |slot, i| {
+        if (slot.id == 0) continue;
         if (slot.overlay_window_id == 0) continue;
         if (found != null) return null;
-        found = @intCast(i);
+        found = i;
     }
     return found;
 }
@@ -838,9 +838,9 @@ pub fn windowClosed(window_id: u32) void {
 
 // ---- 贴图窗的输入（input.zig 按窗口种类转过来） -----------------------------
 
-// 按窗口种类注册的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
-pub fn kindHandlers() state.KindHandlers {
-    return .{ .pointer = onPointerDispatch, .key = onKeyDispatch, .closed = onClosed };
+// 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
+pub fn windowHandlers() state.WindowHandlers {
+    return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
 }
 
 // 这个窗口编号是否是某个贴图窗。
@@ -848,7 +848,7 @@ pub fn ownsWindow(target: u32) bool {
     return findSlotByWindow(target) != null;
 }
 
-fn onPointerDispatch(_: ?*anyopaque, window: u32, _: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
+fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
     const event = types.PointerEvent{
         .kind = phase,
         .button = button,
@@ -861,12 +861,23 @@ fn onPointerDispatch(_: ?*anyopaque, window: u32, _: []const u8, phase: types.Po
     return true;
 }
 
-fn onKeyDispatch(_: ?*anyopaque, window: u32, _: []const u8, event: *const types.KeyEvent) bool {
+fn onKeyDispatch(_: []const u8, window: u32, event: *const types.KeyEvent) bool {
     return onKey(window, event.virtual_key, event.modifiers, event.is_down);
 }
 
+// compositor 要重画这个窗口时调它：把当前缩放后的整帧写进它给的缓冲。
+fn onPaintDispatch(_: []const u8, window: u32, width: i32, height: i32, pixels: [*]u32) bool {
+    const slot = findSlotByWindow(window) orelse return false;
+    const pin = if (pins[slot]) |*p| p else return false;
+    if (width <= 0 or height <= 0) return false;
+    const needed: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
+    const dst = pixels[0..needed];
+    scaleInto(dst, width, height, pin.image, pin.width, pin.height);
+    return true;
+}
+
 // 贴图窗的页面被 ArkTS 销毁：这张贴图已经不在了。
-fn onClosed(_: ?*anyopaque, window: u32, _: []const u8) void {
+fn onClosed(_: []const u8, window: u32) void {
     if (findSlotByWindow(window)) |slot| dropPin(slot);
 }
 
@@ -921,8 +932,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
         .up => {
             if (pin.drag == .none) return;
             pin.drag = .none;
-            // 松手时补一次窗口矩形，保证最终位置和缩放落定。
-            pin.rect_pending = pin.rect_pending;
+            // 松手时补一次窗口矩形，保证最终位置和缩放都已发出。
             if (!pin.frame.equals(pin.rect_sent)) _ = sendRect(slot);
             std.log.debug("贴图 {d} 停在 [{d},{d},{d},{d}]，缩放 {d}%", .{
                 slot, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom, @as(i32, @intFromFloat(@round(pin.zoom * 100.0))),

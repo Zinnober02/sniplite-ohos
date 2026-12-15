@@ -252,73 +252,44 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     return false;
 }
 
-// ---- 窗口种类的输入分派 -----------------------------------------------------
+// ---- 窗口输入与帧驱动（T2 的分派表） ----------------------------------------
 //
-// capture 与 input 拿到某个 surface 的事件后按 kind 查表：kind=pin 与 kind=settings
-// 由本库的 pins.zig、settings_ui.zig 处理，其余种类（main、overlay）交回给抓屏与
-// 合成一方。表放在这里，两边都不必在合并前引用对方的文件。
+// compositor 的输入分发按 surface 的 kind 查这张表：kind=pin 与 kind=settings 由本库
+// 的 pins.zig、settings_ui.zig 在 platform.start 里登记，其余种类（main、overlay）
+// 没有登记，事件照旧送核心。签名与 T2 在 state.zig 里的声明保持一致。
 
-pub const KindHandlers = struct {
-    context: ?*anyopaque = null,
-    // 窗口内物理像素坐标的指针事件；返回 true 表示已消费。
+pub const WindowHandlers = struct {
+    kind: []const u8,
+    // 窗口内容区物理像素坐标的指针事件；返回 true 表示已消费，不再送核心。
     // wheel 是滚轮的竖直增量，与 snip_pointer_event_t 的 wheel_delta_y 同单位。
-    pointer: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
-    // 归一化的键盘事件；返回 true 表示已消费。
-    key: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8, event: *const types.KeyEvent) bool = null,
+    pointer: ?*const fn (kind: []const u8, window_id: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
+    // 归一化的键盘事件（带 virtual_key 与 modifiers）；返回 true 表示已消费。
+    key: ?*const fn (kind: []const u8, window_id: u32, event: *const types.KeyEvent) bool = null,
+    // 把该窗口当前的整帧写进 pixels（BGRA，行距 width）；写完返回 true。
+    paint: ?*const fn (kind: []const u8, window_id: u32, width: i32, height: i32, pixels: [*]u32) bool = null,
     // 窗口页面已经被 ArkTS 销毁。
-    closed: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8) void = null,
+    closed: ?*const fn (kind: []const u8, window_id: u32) void = null,
 };
 
-const kind_slots = 4;
-const KindEntry = struct { kind: []const u8 = "", handlers: KindHandlers = .{} };
-var kinds: [kind_slots]KindEntry = @splat(.{});
+pub var window_handlers: [8]?WindowHandlers = @splat(null);
 
-// 登记一种窗口的处理器；同一种类再次登记会覆盖。
-pub fn bindKind(kind: []const u8, handlers: KindHandlers) bool {
-    for (&kinds) |*entry| {
-        if (entry.kind.len != 0 and !std.mem.eql(u8, entry.kind, kind)) continue;
-        entry.* = .{ .kind = kind, .handlers = handlers };
+// 登记一种窗口的处理器；同 kind 再次登记会覆盖。
+pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
+    for (&window_handlers) |*entry| {
+        const existing = entry.* orelse {
+            entry.* = handlers;
+            return true;
+        };
+        if (!std.mem.eql(u8, existing.kind, handlers.kind)) continue;
+        entry.* = handlers;
         return true;
     }
-    std.log.err("窗口种类 {s} 的处理器表已满", .{kind});
+    std.log.err("窗口种类 {s} 的处理器表已满", .{handlers.kind});
     return false;
 }
 
-fn kindHandlers(kind: []const u8) ?KindHandlers {
-    for (kinds) |entry| {
-        if (entry.kind.len == 0) continue;
-        if (std.mem.eql(u8, entry.kind, kind)) return entry.handlers;
-    }
-    return null;
-}
-
-// 指针事件：交给该类窗口的处理器，返回 true 表示已经消费，不再送核心。
-pub fn dispatchPointer(window_id: u32, kind: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
-    const handlers = kindHandlers(kind) orelse return false;
-    const pointer = handlers.pointer orelse return false;
-    return pointer(handlers.context, window_id, kind, phase, x, y, button, wheel, modifiers);
-}
-
-// 键盘事件：同上。
-pub fn dispatchKey(window_id: u32, kind: []const u8, event: *const types.KeyEvent) bool {
-    const handlers = kindHandlers(kind) orelse return false;
-    const key = handlers.key orelse return false;
-    return key(handlers.context, window_id, kind, event);
-}
-
-// 窗口页面销毁：只有登记过处理器的种类才收这条通知。
-pub fn dispatchClosed(window_id: u32, kind: []const u8) void {
-    const handlers = kindHandlers(kind) orelse return;
-    const closed = handlers.closed orelse return;
-    closed(handlers.context, window_id, kind);
-}
-
-// 周期性回调：设置窗的点击涟漪要逐帧重画，compositor 的呈现与输入路径调它。
-pub var tick_handler: ?*const fn (now_ms: f64) void = null;
-
-pub fn feedTick(now_ms: f64) void {
-    if (tick_handler) |handler| handler(now_ms);
-}
+// 帧驱动回调：设置窗的点击涟漪要逐帧重画，compositor 在每次 present 与输入后调它。
+pub var frame_tick: ?*const fn (now_ms: f64) void = null;
 
 // ---- 单调时钟 --------------------------------------------------------------
 
@@ -340,55 +311,24 @@ pub fn monotonicMs() f64 {
 
 pub var hooks: ?*const types.Platform = null;
 
-// ---- 会话显示登记表 -------------------------------------------------------
+// ---- 抓屏显示表 ------------------------------------------------------------
 //
-// 抓屏侧在 capture_begin 里为每个显示登记系统 displayId、屏幕矩形与覆盖窗编号，
-// capture_end 时清空。窗口识别（snap.zig）取 displayId 与屏幕尺寸，
-// 贴图编辑（pins.zig 的 pin_move_editor）取覆盖窗编号与矩形。
+// capture_begin 填每个显示的系统 displayId、密度、尺寸与覆盖窗编号，capture_end 清空。
+// 窗口识别（snap.zig）取 displayId 与屏幕尺寸，贴图与贴图编辑（pins.zig）取覆盖窗编号。
+// 字段与 T2 在 state.zig 里的声明一致。
 
-pub const max_session_displays = 16;
-
-pub const SessionDisplay = struct {
-    display_id: u64 = 0,
-    // 屏幕在全局坐标系里的矩形（物理像素）。
-    bounds: types.Rect = .{},
-    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还未创建。
+pub const DisplayInfo = struct {
+    id: u32 = 0,
+    scale: f32 = 1.0,
+    width: i32 = 0,
+    height: i32 = 0,
+    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还没有。
     overlay_window_id: u32 = 0,
 };
 
-var session_displays: [max_session_displays]SessionDisplay = @splat(.{});
-var session_display_count: usize = 0;
+pub const max_display_slots = 16;
 
-// 按显示序号登记一项，抓屏侧每建一屏就调用一次。
-pub fn registerSessionDisplay(index: usize, entry: SessionDisplay) void {
-    if (index >= max_session_displays) {
-        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
-        return;
-    }
-    session_displays[index] = entry;
-    if (index + 1 > session_display_count) session_display_count = index + 1;
-}
-
-// 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
-pub fn setOverlayWindow(index: usize, window_id: u32) bool {
-    if (index >= session_display_count) return false;
-    session_displays[index].overlay_window_id = window_id;
-    return true;
-}
-
-// 抓屏结束时清空登记表。
-pub fn clearSessionDisplays() void {
-    session_displays = @splat(.{});
-    session_display_count = 0;
-}
-
-// 按显示序号取登记项；没有登记过返回 null。
-pub fn sessionDisplay(index: i32) ?SessionDisplay {
-    if (index < 0) return null;
-    const slot: usize = @intCast(index);
-    if (slot >= session_display_count) return null;
-    return session_displays[slot];
-}
+pub var display_infos: [max_display_slots]DisplayInfo = @splat(.{});
 
 // ---- 整帧呈现 --------------------------------------------------------------
 //

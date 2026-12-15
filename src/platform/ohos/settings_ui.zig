@@ -404,7 +404,7 @@ pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
 }
 
 // 页面被 ArkTS 销毁时由 input 一侧调用的处理器。
-fn onClosed(_: ?*anyopaque, window: u32, _: []const u8) void {
+fn onClosed(_: []const u8, window: u32) void {
     if (window_id != 0 and window != window_id) return;
     if (attached) |*s| s.detach();
     attached = null;
@@ -422,7 +422,26 @@ fn canvasSize() types.Size {
     return .{ .width = frame.width(), .height = frame.height() };
 }
 
-// 画一帧：核心画整张画布，本文件补上字段文字，然后提交给 surface。
+// 把一帧画进给定缓冲：核心画整张画布，本文件补上字段文字。
+fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f64) bool {
+    if (width <= 0 or height <= 0) return false;
+    const needed: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
+    if (pixels.len < needed) {
+        std.log.err("设置窗：缓冲 {d} 像素装不下 {d}x{d}", .{ pixels.len, width, height });
+        return false;
+    }
+    canvas_w = width;
+    canvas_h = height;
+    layout_scale = layoutScaleFor(width);
+    const now_ms = now orelse state.monotonicMs();
+    var dirty: types.Rect = .{};
+    const still_animating = snip_core_prefs_render(pixels.ptr, width, height, layout_scale, now_ms, if (pulse_frame) &dirty else null);
+    drawFieldText(pixels, width, height);
+    animating = still_animating;
+    return true;
+}
+
+// 画一帧并交给 present_frame：先备好本进程的画布，再提交给 surface。
 fn render(pulse_frame: bool, now: ?f64) bool {
     const s = if (attached) |*a| a else return false;
     if (!visible) return false;
@@ -438,19 +457,12 @@ fn render(pulse_frame: bool, now: ?f64) bool {
         @memset(grown, 0);
         canvas = grown;
     }
-    canvas_w = size.width;
-    canvas_h = size.height;
-    layout_scale = layoutScaleFor(size.width);
-    const now_ms = now orelse state.monotonicMs();
-    var dirty: types.Rect = .{};
-    const still_animating = snip_core_prefs_render(canvas.ptr, size.width, size.height, layout_scale, now_ms, if (pulse_frame) &dirty else null);
-    drawFieldText(size.width, size.height);
     const pixels = canvas[0..needed];
+    if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) return false;
     if (!s.present(pixels, @intCast(size.width), @intCast(size.height))) {
         std.log.err("设置窗：提交 {d}x{d} 帧失败", .{ size.width, size.height });
         return false;
     }
-    animating = still_animating;
     return true;
 }
 
@@ -467,7 +479,7 @@ pub fn tick(now_ms: f64) void {
 }
 
 // 字段文字由平台画：核心的画布只画字段底框。
-fn drawFieldText(width: i32, height: i32) void {
+fn drawFieldText(pixels: []u32, width: i32, height: i32) void {
     const rect = snip_core_prefs_field_rect();
     if (rect.right <= rect.left or rect.bottom <= rect.top) return;
     const clipped = rect.intersect(.{ .right = width, .bottom = height });
@@ -501,7 +513,7 @@ fn drawFieldText(width: i32, height: i32) void {
     rasterize(hooks.context, &font, draft[0..draft_len].ptr, draft_len, mask.ptr, mask_w, mask_h, mask_w);
     // 文字颜色跟主题走：深色主题浅字，浅色主题深字。
     const color: u32 = if (snip_core_is_dark_theme()) 0xFFEEEFEE else 0xFF202221;
-    blendMask(canvas, canvas_w, clipped.left + inset, clipped.top, mask, mask_w, mask_h, mask_w, color);
+    blendMask(pixels, width, clipped.left + inset, clipped.top, mask, mask_w, mask_h, mask_w, color);
 }
 
 fn warnTextHookOnce(message: []const u8) void {
@@ -544,12 +556,12 @@ fn blendMask(dst: []u32, dst_stride: i32, left: i32, top: i32, mask: []const u8,
 
 // ---- 输入 -----------------------------------------------------------------
 
-// 按窗口种类注册的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
-pub fn kindHandlers() state.KindHandlers {
-    return .{ .pointer = onPointerDispatch, .key = onKeyDispatch, .closed = onClosed };
+// 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
+pub fn windowHandlers() state.WindowHandlers {
+    return .{ .kind = "settings", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
 }
 
-fn onPointerDispatch(_: ?*anyopaque, window: u32, _: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, _: u32) bool {
+fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, _: u32) bool {
     // 设置窗里右键没有动作，直接吃掉。
     if (button == .right) return true;
     if (!ownsWindow(window)) return false;
@@ -669,8 +681,16 @@ pub fn onKey(window: u32, virtual_key: u32, modifiers: u32, is_down: bool) bool 
     return false;
 }
 
-fn onKeyDispatch(_: ?*anyopaque, window: u32, _: []const u8, event: *const types.KeyEvent) bool {
+fn onKeyDispatch(_: []const u8, window: u32, event: *const types.KeyEvent) bool {
     return onKey(window, event.virtual_key, event.modifiers, event.is_down);
+}
+
+// compositor 要重画设置窗时调它：把画布重新画好并拷进它给的缓冲。
+fn onPaintDispatch(_: []const u8, window: u32, width: i32, height: i32, pixels: [*]u32) bool {
+    if (!ownsWindow(window)) return false;
+    if (width <= 0 or height <= 0) return false;
+    const needed: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
+    return drawFrame(pixels[0..needed], width, height, false, null);
 }
 
 // 退格删一个 UTF-8 码点。

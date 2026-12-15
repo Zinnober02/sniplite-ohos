@@ -10,6 +10,7 @@
 const std = @import("std");
 const state = @import("state.zig");
 const platform = @import("platform.zig");
+const probe = @import("probe.zig");
 
 // 与 ArkTS 侧 import 的库名一致：libsniplite.so 的模块名是 sniplite。
 const module_name: [*:0]const u8 = "sniplite";
@@ -241,6 +242,13 @@ fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callcon
     return booleanValue(env, resolved);
 }
 
+// probe()：临时验证入口（验证完连同 probe.zig 一起删掉）。
+fn exportProbe(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    _ = info;
+    probe.run();
+    return booleanValue(env, true);
+}
+
 // ---- 模块注册 -------------------------------------------------------------
 
 fn method(comptime name: [*:0]const u8, comptime callback: state.napi_callback) state.napi_property_descriptor {
@@ -269,6 +277,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("textInput", exportTextInput),
     method("pinCommand", exportPinCommand),
     method("hostResult", exportHostResult),
+    method("probe", exportProbe),
 };
 
 // 引擎取这个模块时调用：把导出挂到模块对象上，返回值就是 ArkTS 侧 import 到的对象。

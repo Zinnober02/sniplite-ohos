@@ -50,6 +50,35 @@ struct Index {
     const host: sniplite.Host = {
       filesDir: context.filesDir,
       host: (op: string, json: string, id: number): void => {
+        // 临时：只实现 createWindow 与 notify，用来验证 T6 的建窗请求在设备上怎么失败。
+        if (op === 'createWindow') {
+          const parsed = JSON.parse(json) as Record<string, Object>;
+          const rect = parsed.rect as number[];
+          const displayId = parsed.displayId as number;
+          const role = parsed.role as string;
+          hilog.info(DOMAIN, TAG, '临时 createWindow：role=%{public}s displayId=%{public}d rect=%{public}s', role, displayId, JSON.stringify(rect));
+          const config: window.Configuration = {
+            name: 'sniplite-probe-' + role,
+            windowType: window.WindowType.TYPE_FLOAT,
+            ctx: context,
+            displayId: displayId
+          };
+          window.createWindow(config).then(async (created: window.Window) => {
+            const newId = created.getWindowProperties().id;
+            await created.moveWindowTo(rect[0], rect[1]);
+            await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
+            hilog.info(DOMAIN, TAG, '临时 createWindow 成功：windowId=%{public}d', newId);
+            sniplite.hostResult(id, true, '{"windowId":' + newId + '}');
+          }).catch((error: BusinessError) => {
+            hilog.error(DOMAIN, TAG, '临时 createWindow(%{public}s) 失败：%{public}d %{public}s', role, error.code, error.message);
+            sniplite.hostResult(id, false, '{"error":"createWindow ' + role + ' 失败：' + error.code + ' ' + error.message + '"}');
+          });
+          return;
+        }
+        if (op === 'notify') {
+          hilog.info(DOMAIN, TAG, '临时 notify：%{public}s', json);
+          return;
+        }
         hilog.error(DOMAIN, TAG, 'host op %{public}s 尚未实现：%{public}s', op, json);
         if (id > 0) {
           const answered = sniplite.hostResult(id, false, '{"error":"host op 尚未实现"}');
@@ -62,6 +91,8 @@ struct Index {
     this.coreStarted = sniplite.start(host);
     if (this.coreStarted) {
       hilog.info(DOMAIN, TAG, 'sniplite.start 成功');
+      // 临时：跑一次 T6 的验证探针。
+      hilog.info(DOMAIN, TAG, '临时 probe → %{public}s', sniplite.probe() ? 'true' : 'false');
     } else {
       hilog.error(DOMAIN, TAG, 'sniplite.start 失败');
     }
