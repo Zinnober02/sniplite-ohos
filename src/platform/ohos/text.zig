@@ -112,7 +112,6 @@ var raster_calls: u64 = 0;
 const TextZ = struct {
     stack: [512]u8 = undefined,
     heap: ?[:0]u8 = null,
-    len: usize = 0,
 
     // 把 text 复制成以 0 结尾的字节；含内嵌 NUL 的文本无法交给 OH_Drawing。
     fn init(self: *TextZ, text: []const u8) bool {
@@ -120,13 +119,11 @@ const TextZ = struct {
         if (text.len < self.stack.len) {
             @memcpy(self.stack[0..text.len], text);
             self.stack[text.len] = 0;
-            self.len = text.len;
             return true;
         }
         const copy = std.heap.c_allocator.allocSentinel(u8, text.len, 0) catch return false;
         @memcpy(copy[0..text.len], text);
         self.heap = copy;
-        self.len = text.len;
         return true;
     }
 
