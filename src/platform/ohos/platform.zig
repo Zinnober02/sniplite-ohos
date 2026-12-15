@@ -249,9 +249,13 @@ var tray_visible: bool = true;
 
 // 打开设置窗并跳到指定页签（托盘「快捷键」入口用）。
 pub fn openSettingsPage(page: u32) bool {
-    if (!state.runtime.started) return false;
+    if (!state.runtime.started) {
+        std.log.warn("打开设置页签 {d}：核心还没有启动", .{page});
+        return false;
+    }
     snip_core_prefs_set_page(page);
     snip_core_on_action(8);
+    std.log.info("打开设置窗并切到页签 {d}", .{page});
     return true;
 }
 
