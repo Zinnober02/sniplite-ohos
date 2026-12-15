@@ -6,11 +6,16 @@ import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import {
   clearActionSink,
   forgetMainWindow,
+  hasUiContext,
+  mainWindowOrNull,
   setAbilityContext,
   setActionSink,
   setMainWindow,
   setUiContext,
+  uiContext,
 } from '../common/appState';
+import { label } from '../common/i18n';
+import { ensureScreenCapturePermission } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
 import { applyStatusBar } from '../common/statusbar';
@@ -24,6 +29,10 @@ import {
 
 // 主窗口的最小启动壳：起核心、装 host op 受理处、交出节点槽位、注册全局快捷键与状态栏托盘。
 // 界面全部由核心自绘：native 往 ContentSlot 里挂自己建的 XComponent 节点并接收输入事件。
+// 启动完成后隐藏主窗口（只在托盘与快捷键里常驻），用一条 toast 告诉用户怎么开始截图。
+const STARTUP_TOAST_KEY: string = '拾影 is ready: Ctrl+Shift+A to capture';
+const STARTUP_DENIED_TOAST_KEY: string = '拾影 is ready, but screen capture permission is missing';
+const STARTUP_TOAST_DURATION_MS: number = 3000;
 @Entry
 @Component
 struct Index {
@@ -34,6 +43,8 @@ struct Index {
   private surfaceId: string = '';
   private attached: boolean = false;
   private coreStarted: boolean = false;
+  // 启动流程（申请权限、隐藏主窗口、提示）走过之后，页面每次重新显示都再收起来一次。
+  private startupDone: boolean = false;
 
   aboutToAppear(): void {
     // 页面所在窗口的上下文；getContext 已弃用，从 UIContext 取宿主上下文。
@@ -76,9 +87,53 @@ struct Index {
       this.displayId = entry.displayId;
       hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 %{public}d 在屏幕 %{public}d 上', this.windowId, this.displayId);
       this.attach();
+      return this.finishStartup(context);
     }).catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '取主窗口失败：%{public}s', describeError(error));
     });
+  }
+
+  // 启动顺序：先申请 CUSTOM_SCREEN_CAPTURE（没有就弹权限窗口），再最小化主窗口，最后给一条启动提示。
+  private async finishStartup(context: common.UIAbilityContext): Promise<void> {
+    const captureGranted: boolean = await ensureScreenCapturePermission(context);
+    this.startupDone = true;
+    this.hideMainWindow();
+    this.showStartupToast(captureGranted);
+  }
+
+  // 主窗口只是 native 渲染的宿主：启动后收起来，常驻的是托盘图标与全局快捷键。
+  private hideMainWindow(): void {
+    const main: window.Window | null = mainWindowOrNull();
+    if (main === null) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '最小化主窗口：主窗口还没有登记');
+      return;
+    }
+    main.minimize().then(() => {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口已最小化，托盘与全局快捷键继续工作');
+    }).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '最小化主窗口失败：%{public}s', describeError(error));
+    });
+  }
+
+  private showStartupToast(captureGranted: boolean): void {
+    if (!hasUiContext()) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '启动提示：UIContext 还没有就绪，只写 hilog');
+      return;
+    }
+    const message: string = label(captureGranted ? STARTUP_TOAST_KEY : STARTUP_DENIED_TOAST_KEY);
+    try {
+      uiContext().getPromptAction().showToast({ message: message, duration: STARTUP_TOAST_DURATION_MS });
+      hilog.info(LOG_DOMAIN, LOG_TAG, '启动提示：%{public}s', message);
+    } catch (error) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '启动提示显示失败：%{public}s', describeError(error));
+    }
+  }
+
+  // 用户从托盘或任务栏再把主窗口叫出来时也收起来，不留一个空窗口在桌面上。
+  onPageShow(): void {
+    if (this.startupDone) {
+      this.hideMainWindow();
+    }
   }
 
   // 窗口编号就绪后把 surface 与节点槽位交给 native。surfaceId 由 ArkTS 起，同一窗口内唯一。

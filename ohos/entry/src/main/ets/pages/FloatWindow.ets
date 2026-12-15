@@ -4,6 +4,7 @@ import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
 import { ImeCarrier } from '../common/ImeCarrier';
+import { PIN_MENU_ITEMS, PinMenuItem, pinMenuTitle } from '../common/pinMenu';
 
 // 所有 TYPE_FLOAT 窗口共用的页面：覆盖窗、贴图窗、设置窗、录屏条、confirm/color 对话框窗。
 // 窗口编号、屏幕与角色由建窗方经 loadContent 的 LocalStorage 传进来；画面全部由核心自绘，
@@ -86,18 +87,88 @@ struct FloatWindow {
     }
   }
 
-  build() {
-    Stack() {
-      Column() {
-        ContentSlot(this.nodeContent)
-      }
-      .width('100%')
-      .height('100%')
-      // 输入法承载节点：只有 imeCaret 指到本窗口时才显示并拿焦点。
-      ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
+  // 贴图命令：菜单项调用 native 的 pinCommand，命令编号与 pins.zig 的 command 一致。
+  private runPinCommand(item: PinMenuItem): void {
+    let delivered: boolean = false;
+    try {
+      delivered = sniplite.pinCommand(this.windowId, item.command);
+    } catch (error) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d 抛异常：%{public}s',
+        this.windowId, item.command, describeError(error));
+      return;
+    }
+    if (delivered) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d（%{public}s）已派发',
+        this.windowId, item.command, item.textKey);
+    } else {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d（%{public}s）没有派发（核心未启动或窗口不认识）',
+        this.windowId, item.command, item.textKey);
+    }
+  }
+
+  // 贴图窗的菜单：标题走核心 i18n；右键菜单与右上角的悬浮按钮共用这一份。
+  @Builder
+  pinMenuBuilder() {
+    Column() {
+      ForEach(PIN_MENU_ITEMS, (item: PinMenuItem) => {
+        Text(pinMenuTitle(item))
+          .fontSize(14)
+          .fontColor('#E6000000')
+          .width('100%')
+          .height(34)
+          .padding({ left: 12, right: 12 })
+          .onClick(() => {
+            this.runPinCommand(item);
+          })
+      }, (item: PinMenuItem) => `${item.command}`)
+    }
+    .width(200)
+    .alignItems(HorizontalAlign.Start)
+    .padding({ top: 4, bottom: 4 })
+    .backgroundColor(Color.White)
+    .borderRadius(8)
+  }
+
+  // 窗口内容：核心的画面节点加上输入法承载节点。
+  @Builder
+  windowContent() {
+    Column() {
+      ContentSlot(this.nodeContent)
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Color.Transparent)
+    // 输入法承载节点：只有 imeCaret 指到本窗口时才显示并拿焦点。
+    ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
+    if (this.role === 'pin') {
+      // 贴图窗的菜单入口：右上角的小按钮不依赖节点上的右键事件，点击弹出同一份菜单。
+      Button('⋯')
+        .type(ButtonType.Circle)
+        .width(26)
+        .height(26)
+        .fontSize(14)
+        .fontColor(Color.White)
+        .backgroundColor('#99000000')
+        .position({ right: 4, top: 4 })
+        .bindMenu(this.pinMenuBuilder)
+    }
+  }
+
+  build() {
+    if (this.role === 'pin') {
+      Stack() {
+        this.windowContent()
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+      .bindContextMenu(this.pinMenuBuilder, ResponseType.RightClick)
+    } else {
+      Stack() {
+        this.windowContent()
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Transparent)
+    }
   }
 }

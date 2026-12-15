@@ -61,6 +61,14 @@ export const textInput: (text: string, composing: boolean) => boolean;
  */
 export const pinCommand: (windowId: number, command: number) => boolean;
 
+/**
+ * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。
+ * language 省略或为 0 时用核心当前语言（sniplite.ini 的设置）；否则是 core/config.zig 的
+ * Language 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文）。
+ * 表里没有这条英文、或者扩展进程里核心没有启动时返回英文原文。
+ */
+export const translate: (text: string, language?: number) => string;
+
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
 

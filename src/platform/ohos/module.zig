@@ -248,6 +248,26 @@ fn exportPinCommand(env: state.napi_env, info: state.napi_callback_info) callcon
     return booleanValue(env, platform.pinCommand(window_id, command));
 }
 
+// translate(text[, language])：把英文标签换成核心 i18n 的译文，返回字符串（不返回 boolean）。
+// language 省略或为 0 时用核心当前语言（sniplite.ini 的设置）；否则是 config.Language 的编号。
+fn exportTranslate(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "translate", "读取参数失败");
+    if (args.count != 1 and args.count != 2) return throwError(env, "translate", "参数为 (text) 或 (text, language)");
+    var key_buffer: [256]u8 = undefined;
+    const key = readString(env, args.values[0], &key_buffer) orelse return throwError(env, "translate", "text 必须是字符串");
+    key_buffer[key.len] = 0;
+    var language: u32 = 0;
+    if (args.count == 2) {
+        language = readU32(env, args.values[1]) orelse return throwError(env, "translate", "language 必须是非负整数");
+    }
+    const translated = platform.translate(key_buffer[0..key.len :0], language);
+    var out: state.napi_value = null;
+    if (state.napi_create_string_utf8(env, translated.ptr, translated.len, &out) != state.napi_ok) {
+        return throwError(env, "translate", "创建返回字符串失败");
+    }
+    return out;
+}
+
 // hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。
 fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "hostResult", "读取参数失败");
@@ -315,6 +335,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("action", exportAction),
     method("textInput", exportTextInput),
     method("pinCommand", exportPinCommand),
+    method("translate", exportTranslate),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),
     method("longProbe", exportLongProbe),
