@@ -126,7 +126,7 @@ fn exportStart(env: state.napi_env, info: state.napi_callback_info) callconv(.c)
         std.log.err("核心初始化失败", .{});
         return booleanValue(env, false);
     }
-    std.log.info("sniplite {s} 已启动，配置目录 {s}", .{ platform.version(), files_dir });
+    std.log.info("{s} 已启动，配置目录 {s}", .{ platform.version(), files_dir });
     return booleanValue(env, true);
 }
 
