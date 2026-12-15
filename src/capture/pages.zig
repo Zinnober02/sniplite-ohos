@@ -20,6 +20,7 @@ fn reserve(words: usize) ?[]u32 {
     const bytes = words * @sizeOf(u32);
     const ptr: [*]u32 = switch (os) {
         .windows => windows.VirtualAlloc(null, bytes, windows.reserve, windows.read_write) orelse return null,
+        // HarmonyOS 目标在 Zig 里是 linux 加 ohos ABI，os.tag 仍是 .linux。
         .macos, .linux => @ptrCast((std.posix.mmap(null, bytes, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0) catch return null).ptr),
         else => return std.heap.page_allocator.alloc(u32, words) catch null,
     };

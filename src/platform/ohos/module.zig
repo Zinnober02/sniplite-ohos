@@ -1,0 +1,277 @@
+//
+// module.zig
+//
+// 鸿蒙 NAPI 模块：模块注册、导出表与 ArkTS 侧调用的入口。
+//
+// 参数与返回值按 docs/ohos-napi-contract.md 定稿：返回值都是 boolean，参数类型
+// 不对直接抛 JS 异常；操作本身的失败返回 false 并写 hilog，调用方必须检查。
+//
+
+const std = @import("std");
+const state = @import("state.zig");
+const platform = @import("platform.zig");
+
+// 与 ArkTS 侧 import 的库名一致：libsniplite.so 的模块名是 sniplite。
+const module_name: [*:0]const u8 = "sniplite";
+
+// 整个平台的日志都交给 hilog。
+pub const std_options: std.Options = .{ .logFn = state.logFn };
+
+const ArgList = struct {
+    values: [8]state.napi_value = @splat(null),
+    count: usize = 0,
+};
+
+// 一次导出调用最多读 8 个参数；契约里的入口都不超过 4 个。
+fn readArgs(env: state.napi_env, info: state.napi_callback_info) ?ArgList {
+    var list: ArgList = .{};
+    var argc: usize = list.values.len;
+    if (state.napi_get_cb_info(env, info, &argc, &list.values, null, null) != state.napi_ok) return null;
+    list.count = @min(argc, list.values.len);
+    return list;
+}
+
+fn kindOf(env: state.napi_env, value: state.napi_value) ?c_int {
+    if (value == null) return null;
+    var kind: c_int = 0;
+    if (state.napi_typeof(env, value, &kind) != state.napi_ok) return null;
+    return kind;
+}
+
+// 定长缓冲里的字符串参数：路径、标识符与短枚举。
+fn readString(env: state.napi_env, value: state.napi_value, buffer: []u8) ?[]const u8 {
+    if (kindOf(env, value) != state.napi_string) return null;
+    var len: usize = 0;
+    if (state.napi_get_value_string_utf8(env, value, null, 0, &len) != state.napi_ok) return null;
+    if (len >= buffer.len) return null;
+    var copied: usize = 0;
+    if (state.napi_get_value_string_utf8(env, value, buffer.ptr, buffer.len, &copied) != state.napi_ok) return null;
+    return buffer[0..copied];
+}
+
+// 可能很长的字符串参数：提交的文本与 op 的结果 JSON。
+fn readText(env: state.napi_env, value: state.napi_value, allocator: std.mem.Allocator) ?[]u8 {
+    if (kindOf(env, value) != state.napi_string) return null;
+    var len: usize = 0;
+    if (state.napi_get_value_string_utf8(env, value, null, 0, &len) != state.napi_ok) return null;
+    if (len > 16 * 1024 * 1024) return null;
+    const buffer = allocator.alloc(u8, len + 1) catch return null;
+    var copied: usize = 0;
+    if (state.napi_get_value_string_utf8(env, value, buffer.ptr, buffer.len, &copied) != state.napi_ok) {
+        allocator.free(buffer);
+        return null;
+    }
+    return buffer[0..copied];
+}
+
+fn readU32(env: state.napi_env, value: state.napi_value) ?u32 {
+    if (kindOf(env, value) != state.napi_number) return null;
+    var out: u32 = 0;
+    if (state.napi_get_value_uint32(env, value, &out) != state.napi_ok) return null;
+    return out;
+}
+
+fn readBool(env: state.napi_env, value: state.napi_value) ?bool {
+    if (kindOf(env, value) != state.napi_boolean) return null;
+    var out: bool = false;
+    if (state.napi_get_value_bool(env, value, &out) != state.napi_ok) return null;
+    return out;
+}
+
+fn propertyString(env: state.napi_env, object: state.napi_value, name: [*:0]const u8, buffer: []u8) ?[]const u8 {
+    var property: state.napi_value = null;
+    if (state.napi_get_named_property(env, object, name, &property) != state.napi_ok) return null;
+    return readString(env, property, buffer);
+}
+
+fn undefinedValue(env: state.napi_env) state.napi_value {
+    var out: state.napi_value = null;
+    if (state.napi_get_undefined(env, &out) != state.napi_ok) return null;
+    return out;
+}
+
+fn booleanValue(env: state.napi_env, value: bool) state.napi_value {
+    var out: state.napi_value = null;
+    if (state.napi_get_boolean(env, value, &out) != state.napi_ok) return undefinedValue(env);
+    return out;
+}
+
+// 抛 JS Error 并返回 undefined。参数或状态错误走这条路，调用方看到的是异常。
+fn throwError(env: state.napi_env, comptime function: []const u8, comptime message: []const u8) state.napi_value {
+    // 名字与描述都是编译期字面量，直接组成一条 C 字符串。
+    const text = comptime std.fmt.comptimePrint("{s}: {s}", .{ function, message });
+    if (state.napi_throw_error(env, null, text) != state.napi_ok) std.log.err("抛出 JS 异常失败: {s}", .{message});
+    return undefinedValue(env);
+}
+
+// ---- 导出入口 -------------------------------------------------------------
+
+// start(host)：host 是 ArkTS 对象，带 filesDir 字符串属性与 host(op, json, id) 方法。
+fn exportStart(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "start", "读取参数失败");
+    if (args.count != 1) return throwError(env, "start", "参数为 (host)");
+    const host = args.values[0];
+    if (kindOf(env, host) != state.napi_object) return throwError(env, "start", "host 必须是对象");
+    var dir_buffer: [state.max_path]u8 = undefined;
+    const files_dir = propertyString(env, host, "filesDir", &dir_buffer) orelse
+        return throwError(env, "start", "host.filesDir 必须是字符串");
+    if (files_dir.len == 0 or files_dir[0] != '/') return throwError(env, "start", "host.filesDir 必须是绝对路径");
+    if (state.runtime.started) {
+        std.log.warn("start 重复调用，已忽略", .{});
+        return booleanValue(env, false);
+    }
+    if (!state.attachHost(env, host, files_dir)) return throwError(env, "start", "保持 host 对象引用失败");
+    if (!platform.start()) {
+        state.detachHost();
+        std.log.err("核心初始化失败", .{});
+        return booleanValue(env, false);
+    }
+    std.log.info("sniplite {s} 已启动，配置目录 {s}", .{ platform.version(), files_dir });
+    return booleanValue(env, true);
+}
+
+// stop()：未启动时是空操作，可重复调用。
+fn exportStop(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    _ = info;
+    if (state.runtime.started) {
+        platform.stop();
+        state.detachHost();
+        std.log.info("sniplite 已停止", .{});
+    }
+    return booleanValue(env, true);
+}
+
+// attachSurface(surfaceId, windowId, displayId, kind)
+fn exportAttachSurface(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "attachSurface", "读取参数失败");
+    if (args.count != 4) return throwError(env, "attachSurface", "参数为 (surfaceId, windowId, displayId, kind)");
+    var id_buffer: [64]u8 = undefined;
+    const surface_id = readString(env, args.values[0], &id_buffer) orelse
+        return throwError(env, "attachSurface", "surfaceId 必须是字符串");
+    const window_id = readU32(env, args.values[1]) orelse return throwError(env, "attachSurface", "windowId 必须是非负整数");
+    const display_id = readU32(env, args.values[2]) orelse return throwError(env, "attachSurface", "displayId 必须是非负整数");
+    var kind_buffer: [32]u8 = undefined;
+    const kind = readString(env, args.values[3], &kind_buffer) orelse return throwError(env, "attachSurface", "kind 必须是字符串");
+    return booleanValue(env, platform.attachSurface(surface_id, window_id, display_id, kind));
+}
+
+// detachSurface(surfaceId)
+fn exportDetachSurface(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "detachSurface", "读取参数失败");
+    if (args.count != 1) return throwError(env, "detachSurface", "参数为 (surfaceId)");
+    var id_buffer: [64]u8 = undefined;
+    const surface_id = readString(env, args.values[0], &id_buffer) orelse
+        return throwError(env, "detachSurface", "surfaceId 必须是字符串");
+    return booleanValue(env, platform.detachSurface(surface_id));
+}
+
+// surfaceResized(surfaceId, width, height)
+fn exportSurfaceResized(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "surfaceResized", "读取参数失败");
+    if (args.count != 3) return throwError(env, "surfaceResized", "参数为 (surfaceId, width, height)");
+    var id_buffer: [64]u8 = undefined;
+    const surface_id = readString(env, args.values[0], &id_buffer) orelse
+        return throwError(env, "surfaceResized", "surfaceId 必须是字符串");
+    const width = readU32(env, args.values[1]) orelse return throwError(env, "surfaceResized", "width 必须是非负整数");
+    const height = readU32(env, args.values[2]) orelse return throwError(env, "surfaceResized", "height 必须是非负整数");
+    return booleanValue(env, platform.surfaceResized(surface_id, width, height));
+}
+
+// windowReady(windowId)
+fn exportWindowReady(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "windowReady", "读取参数失败");
+    if (args.count != 1) return throwError(env, "windowReady", "参数为 (windowId)");
+    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "windowReady", "windowId 必须是非负整数");
+    return booleanValue(env, platform.windowReady(window_id));
+}
+
+// hotkey(slot)：槽位 0..10，含义见 core/action.zig 的 HotkeySlot。
+fn exportHotkey(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "hotkey", "读取参数失败");
+    if (args.count != 1) return throwError(env, "hotkey", "参数为 (slot)");
+    const slot = readU32(env, args.values[0]) orelse return throwError(env, "hotkey", "slot 必须是非负整数");
+    const dispatched = platform.hotkey(slot);
+    if (!dispatched) std.log.warn("hotkey: 槽位 {d} 未派发（未启动或超出 {d} 个槽位）", .{ slot, platform.hotkey_count });
+    return booleanValue(env, dispatched);
+}
+
+// textInput(text, composing)：composing 为真表示输入法的预编辑文本。
+fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "textInput", "读取参数失败");
+    if (args.count != 2) return throwError(env, "textInput", "参数为 (text, composing)");
+    const composing = readBool(env, args.values[1]) orelse return throwError(env, "textInput", "composing 必须是布尔值");
+    const allocator = std.heap.c_allocator;
+    const text = readText(env, args.values[0], allocator) orelse return throwError(env, "textInput", "text 必须是字符串");
+    defer allocator.free(text);
+    return booleanValue(env, platform.textInput(text, composing));
+}
+
+// hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。
+fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "hostResult", "读取参数失败");
+    if (args.count != 3) return throwError(env, "hostResult", "参数为 (id, ok, json)");
+    const id = readU32(env, args.values[0]) orelse return throwError(env, "hostResult", "id 必须是非负整数");
+    const ok = readBool(env, args.values[1]) orelse return throwError(env, "hostResult", "ok 必须是布尔值");
+    const allocator = std.heap.c_allocator;
+    const json = readText(env, args.values[2], allocator) orelse return throwError(env, "hostResult", "json 必须是字符串");
+    defer allocator.free(json);
+    const resolved = platform.hostResult(id, ok, json);
+    if (!resolved) std.log.err("hostResult: 没有等待中的请求 id={d}", .{id});
+    return booleanValue(env, resolved);
+}
+
+// ---- 模块注册 -------------------------------------------------------------
+
+fn method(comptime name: [*:0]const u8, comptime callback: state.napi_callback) state.napi_property_descriptor {
+    return .{
+        .utf8name = name,
+        .name = null,
+        .method = callback,
+        .getter = null,
+        .setter = null,
+        .value = null,
+        .attributes = state.napi_default,
+        .data = null,
+    };
+}
+
+// 顺序即引擎读到的顺序。
+const export_table = [_]state.napi_property_descriptor{
+    method("start", exportStart),
+    method("stop", exportStop),
+    method("attachSurface", exportAttachSurface),
+    method("detachSurface", exportDetachSurface),
+    method("surfaceResized", exportSurfaceResized),
+    method("windowReady", exportWindowReady),
+    method("hotkey", exportHotkey),
+    method("textInput", exportTextInput),
+    method("hostResult", exportHostResult),
+};
+
+// 引擎取这个模块时调用：把导出挂到模块对象上，返回值就是 ArkTS 侧 import 到的对象。
+fn initModule(env: state.napi_env, module_exports: state.napi_value) callconv(.c) state.napi_value {
+    if (state.napi_define_properties(env, module_exports, export_table.len, &export_table) != state.napi_ok) {
+        std.log.err("导出表注册失败", .{});
+        return module_exports;
+    }
+    std.log.info("模块 {s} 已注册，导出 {d} 个入口", .{ module_name, export_table.len });
+    return module_exports;
+}
+
+var module: state.napi_module = .{
+    .version = 1,
+    .flags = 0,
+    .filename = null,
+    .register_func = initModule,
+    .modname = module_name,
+    .priv_data = null,
+    .reserved = @splat(null),
+};
+
+// 动态链接器加载这个库时按 .init_array 的顺序调用它，时机与 C++ 的构造函数相同。
+fn registerEntry() callconv(.c) void {
+    state.napi_module_register(&module);
+}
+
+// 放进 .init_array 的是这个函数指针本身。
+export const sniplite_module_init: *const fn () callconv(.c) void linksection(".init_array") = &registerEntry;

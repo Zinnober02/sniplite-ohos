@@ -44,7 +44,15 @@ pub fn build(b: *std.Build) void {
     const arch = target.result.cpu.arch;
     const generate = b.addRunArtifact(host_tool(b, "labels", "scripts/labels.zig"));
     generate.addFileArg(b.path("src/core/labels.tsv"));
-    generate.addFileArg(b.path(if (os_tag == .macos) "src/platform/macos/labels.tsv" else "src/platform/windows/labels.tsv"));
+    // 各平台的原生标签表。Zig 把鸿蒙编码为 linux 加 ohos ABI。
+    const is_ohos = os_tag == .linux and target.result.abi == .ohos;
+    const native_labels = if (os_tag == .macos)
+        "src/platform/macos/labels.tsv"
+    else if (is_ohos)
+        "src/platform/ohos/labels.tsv"
+    else
+        "src/platform/windows/labels.tsv";
+    generate.addFileArg(b.path(native_labels));
     const labels = b.createModule(.{ .root_source_file = generate.addOutputFileArg2("labels.zig", .{}) });
     _ = generate.addOutputFileArg2("labels.zlib", .{});
 
@@ -64,6 +72,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .link_libc = true,
         .strip = is_release,
+        // 鸿蒙目标把核心整体链进 libsniplite.so，核心的静态库要按位置无关编。
+        .pic = is_ohos,
         .unwind_tables = if (is_release and os_tag != .windows) .none else null,
     });
     add_simd_assembly(b, core_mod, arch);
@@ -141,6 +151,19 @@ pub fn build(b: *std.Build) void {
     } else {
         package.dependOn(&b.addFail("Packaging requires Windows or macOS").step);
     }
+
+    // 4. 鸿蒙 NAPI 模块：静态链入核心，产出 zig-out/lib/libsniplite.so。
+    const ohos_step = b.step("ohos", "Build the HarmonyOS NAPI module (libsniplite.so)");
+    if (is_ohos) {
+        const ohos_lib = ohos_module(b, target, optimize, core_lib);
+        ohos_step.dependOn(&b.addInstallArtifact(ohos_lib, .{}).step);
+        // HAP 工程从 entry/libs/arm64-v8a 收集原生库。
+        const stage = b.addUpdateSourceFiles();
+        stage.addCopyFileToSource(ohos_lib.getEmittedBin(), "ohos/entry/libs/arm64-v8a/libsniplite.so");
+        ohos_step.dependOn(&stage.step);
+    } else {
+        ohos_step.dependOn(&b.addFail("The ohos step needs a HarmonyOS target: pass -Dtarget=aarch64-linux-ohos").step);
+    }
 }
 
 fn windows_step(b: *std.Build, packager: *std.Build.Step.Compile, stage: []const u8) *std.Build.Step.Run {
@@ -154,6 +177,84 @@ fn windows_step(b: *std.Build, packager: *std.Build.Step.Compile, stage: []const
 fn compact_windows(target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize) bool {
     const t = target.result;
     return optimize == .small and t.os.tag == .windows and t.cpu.arch == .x86_64 and t.abi == .gnu;
+}
+
+// 鸿蒙 NDK 目录（直接含 sysroot/ 的那一层）。候选依次是 -Dohos-ndk、OHOS_NDK_HOME 与
+// COMMAND_LINE_TOOL_PATH 下的命令行工具包；每个候选既可能是 native 目录本身，
+// 也可能是包含 native/ 的 SDK 根，按 sysroot 里的库目录是否存在来定。
+fn ohos_ndk_dir(b: *std.Build) ?[]const u8 {
+    var roots: [3][]const u8 = undefined;
+    var count: usize = 0;
+    if (b.option([]const u8, "ohos-ndk", "HarmonyOS NDK directory or the SDK root holding native/")) |path| {
+        roots[count] = path;
+        count += 1;
+    }
+    const environ = b.graph.environ_map;
+    if (environ.get("OHOS_NDK_HOME")) |path| {
+        roots[count] = path;
+        count += 1;
+    }
+    if (environ.get("COMMAND_LINE_TOOL_PATH")) |toolkit| {
+        roots[count] = b.fmt("{s}/sdk/default/openharmony/native", .{toolkit});
+        count += 1;
+    }
+    const io = b.graph.io;
+    for (roots[0..count]) |root| {
+        if (std.Io.Dir.cwd().access(io, b.fmt("{s}/sysroot/usr/lib/aarch64-linux-ohos", .{root}), .{})) |_| {
+            return root;
+        } else |_| {}
+        const nested = b.fmt("{s}/native", .{root});
+        if (std.Io.Dir.cwd().access(io, b.fmt("{s}/sysroot/usr/lib/aarch64-linux-ohos", .{nested}), .{})) |_| {
+            return nested;
+        } else |_| {}
+    }
+    return null;
+}
+
+// 方案第 7 节的平台库清单。链接时只声明，哪些进入 NEEDED 由实际引用的符号决定。
+const ohos_system_libraries = [_][]const u8{
+    "ace_napi.z",         "ace_ndk.z",            "hilog_ndk.z",            "native_window",
+    "native_window_manager", "native_vsync",       "native_display_manager", "native_drawing",
+    "native_buffer",      "pixelmap",             "image_packer",           "pasteboard",
+    // SDK 26 的封装库叫 libnative_media_avmuxer.so，方案第 7 节写作 native_media_muxer。
+    "ohinput",            "native_avscreen_capture", "native_media_venc",    "native_media_avmuxer",
+    "vulkan",
+};
+
+// 鸿蒙 NAPI 模块：src/platform/ohos/module.zig 编成动态库 libsniplite.so，
+// 核心以静态库整体链入。
+fn ohos_module(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    core_lib: *std.Build.Step.Compile,
+) *std.Build.Step.Compile {
+    const is_release = optimize != .debug;
+    const ndk = ohos_ndk_dir(b) orelse @panic("鸿蒙目标需要 NDK：设置 OHOS_NDK_HOME、COMMAND_LINE_TOOL_PATH 或传 -Dohos-ndk");
+    const module_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/ohos/module.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .strip = is_release,
+    });
+    // 平台类型表与核心共用一份源码；鸿蒙模块的根目录是 src/platform/ohos，
+    // 跨目录的引用要通过具名模块。
+    const types_mod = b.createModule(.{
+        .root_source_file = b.path("src/platform/platform.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    module_mod.addImport("sniplite_types", types_mod);
+    module_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/sysroot/usr/lib/aarch64-linux-ohos", .{ndk}) });
+    for (ohos_system_libraries) |name| module_mod.linkSystemLibrary(name, .{ .use_pkg_config = .no, .search_strategy = .paths_first });
+    const lib = b.addLibrary(.{
+        .name = "sniplite",
+        .linkage = .dynamic,
+        .root_module = module_mod,
+    });
+    lib.root_module.linkLibrary(core_lib);
+    return lib;
 }
 
 fn windows_app(

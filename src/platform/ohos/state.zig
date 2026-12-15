@@ -1,0 +1,257 @@
+//
+// state.zig
+//
+// 鸿蒙平台层的进程状态、N-API 声明与向 ArkTS 宿主发起的 op 调用。
+//
+
+const std = @import("std");
+
+// 沙箱路径缓冲区的大小：filesDir 与拼接后的文件路径都在这个范围内。
+pub const max_path = 1024;
+
+// 同时在等 ArkTS 回复的异步 op 上限。
+pub const max_pending_requests = 64;
+
+// ---- N-API ---------------------------------------------------------------
+//
+// 手写声明，布局与 SDK 的 js_native_api_types.h、node_api.h 一致，入口全部由
+// libace_napi.z.so 提供。只声明平台层用得到的那些。
+
+pub const napi_env = ?*anyopaque;
+pub const napi_value = ?*anyopaque;
+pub const napi_ref = ?*anyopaque;
+pub const napi_callback_info = ?*anyopaque;
+pub const napi_status = c_int;
+pub const napi_ok: napi_status = 0;
+
+// napi_valuetype 的取值。
+pub const napi_undefined: c_int = 0;
+pub const napi_null: c_int = 1;
+pub const napi_boolean: c_int = 2;
+pub const napi_number: c_int = 3;
+pub const napi_string: c_int = 4;
+pub const napi_symbol: c_int = 5;
+pub const napi_object: c_int = 6;
+pub const napi_function: c_int = 7;
+
+// napi_property_attributes 里普通导出用的取值。
+pub const napi_default: c_int = 0;
+
+pub const napi_callback = *const fn (napi_env, napi_callback_info) callconv(.c) napi_value;
+
+// napi_module：nm_version、nm_flags、nm_filename、nm_register_func、nm_modname、nm_priv、保留字。
+pub const napi_module = extern struct {
+    version: c_int,
+    flags: u32,
+    filename: ?[*:0]const u8,
+    register_func: ?*const fn (napi_env, napi_value) callconv(.c) napi_value,
+    modname: [*:0]const u8,
+    priv_data: ?*anyopaque,
+    reserved: [4]?*anyopaque,
+};
+
+// napi_property_descriptor：utf8name、name、method、getter、setter、value、attributes、data。
+pub const napi_property_descriptor = extern struct {
+    utf8name: ?[*:0]const u8,
+    name: napi_value,
+    method: ?napi_callback,
+    getter: ?napi_callback,
+    setter: ?napi_callback,
+    value: napi_value,
+    attributes: c_int,
+    data: ?*anyopaque,
+};
+
+pub extern "c" fn napi_module_register(module: *const napi_module) void;
+pub extern "c" fn napi_get_cb_info(env: napi_env, info: napi_callback_info, argc: *usize, argv: [*]napi_value, this_arg: ?*napi_value, data: ?*?*anyopaque) napi_status;
+pub extern "c" fn napi_typeof(env: napi_env, value: napi_value, result: *c_int) napi_status;
+pub extern "c" fn napi_get_value_string_utf8(env: napi_env, value: napi_value, buffer: ?[*]u8, size: usize, copied: *usize) napi_status;
+pub extern "c" fn napi_get_value_uint32(env: napi_env, value: napi_value, result: *u32) napi_status;
+pub extern "c" fn napi_get_value_bool(env: napi_env, value: napi_value, result: *bool) napi_status;
+pub extern "c" fn napi_create_string_utf8(env: napi_env, utf8: [*]const u8, length: usize, result: *napi_value) napi_status;
+pub extern "c" fn napi_create_uint32(env: napi_env, value: u32, result: *napi_value) napi_status;
+pub extern "c" fn napi_define_properties(env: napi_env, object: napi_value, count: usize, descriptors: [*]const napi_property_descriptor) napi_status;
+pub extern "c" fn napi_get_undefined(env: napi_env, result: *napi_value) napi_status;
+pub extern "c" fn napi_get_boolean(env: napi_env, value: bool, result: *napi_value) napi_status;
+pub extern "c" fn napi_create_reference(env: napi_env, value: napi_value, count: u32, result: *napi_ref) napi_status;
+pub extern "c" fn napi_get_reference_value(env: napi_env, reference: napi_ref, result: *napi_value) napi_status;
+pub extern "c" fn napi_delete_reference(env: napi_env, reference: napi_ref) napi_status;
+pub extern "c" fn napi_get_named_property(env: napi_env, object: napi_value, utf8name: [*:0]const u8, result: *napi_value) napi_status;
+pub extern "c" fn napi_call_function(env: napi_env, recv: napi_value, function: napi_value, argc: usize, argv: [*]const napi_value, result: ?*napi_value) napi_status;
+pub extern "c" fn napi_throw_error(env: napi_env, code: ?[*:0]const u8, message: [*:0]const u8) napi_status;
+pub extern "c" fn napi_throw_type_error(env: napi_env, code: ?[*:0]const u8, message: [*:0]const u8) napi_status;
+
+// ---- HiLog ---------------------------------------------------------------
+
+pub extern "c" fn OH_LOG_Print(log_type: c_int, level: c_int, domain: c_uint, tag: [*:0]const u8, format: [*:0]const u8, ...) c_int;
+
+pub const log_app: c_int = 0;
+pub const log_debug: c_int = 3;
+pub const log_info: c_int = 4;
+pub const log_warn: c_int = 5;
+pub const log_error: c_int = 6;
+
+// 应用自定义日志域与标签，过滤 hilog 时用 -T Sniplite。
+pub const log_domain: c_uint = 0xD001;
+pub const log_tag: [*:0]const u8 = "Sniplite";
+
+// std.log 的落点：整条消息先拼进缓冲再以一个 {public} 字符串交给 hilog，
+// hilog 的格式化比 Zig 少，消息本身不再参与 hilog 的格式化。
+pub fn logFn(comptime level: std.log.Level, comptime scope: @TypeOf(.enum_literal), comptime format: []const u8, args: anytype) void {
+    const hilog_level: c_int = switch (level) {
+        .err => log_error,
+        .warn => log_warn,
+        .info => log_info,
+        .debug => log_debug,
+    };
+    var buffer: [1024]u8 = undefined;
+    const text = std.fmt.bufPrint(buffer[0 .. buffer.len - 1], format, args) catch blk: {
+        break :blk std.fmt.bufPrint(buffer[0 .. buffer.len - 1], "{s}（消息超长，只留下格式串）", .{format}) catch blk2: {
+            break :blk2 buffer[0..0];
+        };
+    };
+    buffer[text.len] = 0;
+    if (scope == .default) {
+        _ = OH_LOG_Print(log_app, hilog_level, log_domain, log_tag, "%{public}s", @as([*:0]const u8, @ptrCast(&buffer)));
+    } else {
+        var line: [1088]u8 = undefined;
+        const body = std.fmt.bufPrint(line[0 .. line.len - 1], "{s}: {s}", .{ @tagName(scope), text }) catch text;
+        @memcpy(line[0..body.len], body);
+        line[body.len] = 0;
+        _ = OH_LOG_Print(log_app, hilog_level, log_domain, log_tag, "%{public}s", @as([*:0]const u8, @ptrCast(&line)));
+    }
+}
+
+// ---- 进程状态 -------------------------------------------------------------
+
+// 宿主对一个异步 op 的答复回调：ok 为 ArkTS 侧是否成功，json 是结果或错误描述。
+pub const HostHandler = *const fn (ok: bool, json: []const u8, ctx: ?*anyopaque) void;
+
+const PendingRequest = struct {
+    id: u32,
+    handler: HostHandler,
+    ctx: ?*anyopaque,
+};
+
+// 核心只有一份（main.zig 的 core_state），平台状态也只有一份。
+pub const Runtime = struct {
+    started: bool = false,
+    env: napi_env = null,
+    host_ref: napi_ref = null,
+    files_dir: [max_path]u8 = @splat(0),
+    files_dir_len: usize = 0,
+    requests: [max_pending_requests]?PendingRequest = @splat(null),
+    next_request_id: u32 = 1,
+
+    // 应用沙箱 files 目录，start 时由 ArkTS 侧给出。
+    pub fn filesDir(self: *const Runtime) []const u8 {
+        return self.files_dir[0..self.files_dir_len];
+    }
+};
+
+pub var runtime: Runtime = .{};
+
+// 保持 ArkTS host 对象引用并记录沙箱目录。调用方负责只调用一次。
+pub fn attachHost(env: napi_env, host: napi_value, files_dir: []const u8) bool {
+    std.debug.assert(!runtime.started);
+    if (files_dir.len == 0 or files_dir.len >= max_path) return false;
+    var reference: napi_ref = null;
+    if (napi_create_reference(env, host, 1, &reference) != napi_ok) return false;
+    @memcpy(runtime.files_dir[0..files_dir.len], files_dir);
+    runtime.files_dir[files_dir.len] = 0;
+    runtime.files_dir_len = files_dir.len;
+    runtime.env = env;
+    runtime.host_ref = reference;
+    runtime.started = true;
+    return true;
+}
+
+// 释放 host 引用并清空进程状态。
+pub fn detachHost() void {
+    if (!runtime.started) return;
+    if (runtime.host_ref) |reference| {
+        if (napi_delete_reference(runtime.env, reference) != napi_ok) std.log.err("释放 host 引用失败", .{});
+    }
+    runtime = .{};
+}
+
+fn nextRequestId(id: u32) u32 {
+    return if (id == std.math.maxInt(u32)) 1 else id + 1;
+}
+
+fn requestIdPending(id: u32) bool {
+    for (runtime.requests) |slot| {
+        const entry = slot orelse continue;
+        if (entry.id == id) return true;
+    }
+    return false;
+}
+
+fn allocateRequest(handler: HostHandler, ctx: ?*anyopaque) ?u32 {
+    for (&runtime.requests) |*slot| {
+        if (slot.* != null) continue;
+        var id = runtime.next_request_id;
+        while (requestIdPending(id)) id = nextRequestId(id);
+        runtime.next_request_id = nextRequestId(id);
+        slot.* = .{ .id = id, .handler = handler, .ctx = ctx };
+        return id;
+    }
+    return null;
+}
+
+fn releaseRequest(id: u32) void {
+    for (&runtime.requests) |*slot| {
+        const entry = slot.* orelse continue;
+        if (entry.id != id) continue;
+        slot.* = null;
+        return;
+    }
+}
+
+// 调 ArkTS 宿主的 host(op, json, id)。handler 为空是通知类 op，id 传 0；
+// 非空是异步 op，分配请求编号，ArkTS 答复 hostResult 时回到 handler。
+pub fn callHost(op: []const u8, json: []const u8, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    const env = runtime.env orelse return false;
+    const host_ref = runtime.host_ref orelse return false;
+    var host: napi_value = null;
+    if (napi_get_reference_value(env, host_ref, &host) != napi_ok) return false;
+    var function: napi_value = null;
+    if (napi_get_named_property(env, host, "host", &function) != napi_ok) return false;
+    var kind: c_int = 0;
+    if (napi_typeof(env, function, &kind) != napi_ok or kind != napi_function) return false;
+    var arguments: [3]napi_value = undefined;
+    if (napi_create_string_utf8(env, op.ptr, op.len, &arguments[0]) != napi_ok) return false;
+    if (napi_create_string_utf8(env, json.ptr, json.len, &arguments[1]) != napi_ok) return false;
+    var id: u32 = 0;
+    if (handler) |callback| {
+        id = allocateRequest(callback, ctx) orelse return false;
+    }
+    if (napi_create_uint32(env, id, &arguments[2]) != napi_ok) {
+        if (handler != null) releaseRequest(id);
+        return false;
+    }
+    const status = napi_call_function(env, host, function, arguments.len, &arguments, null);
+    if (status != napi_ok) {
+        if (handler != null) releaseRequest(id);
+        return false;
+    }
+    return true;
+}
+
+// hostResult 的落点：找到等待的请求并回调，未知编号返回 false。
+pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
+    if (id == 0) return false;
+    for (&runtime.requests) |*slot| {
+        const entry = slot.* orelse continue;
+        if (entry.id != id) continue;
+        slot.* = null;
+        entry.handler(ok, json, entry.ctx);
+        return true;
+    }
+    return false;
+}
+
+comptime {
+    // version、flags、filename、register_func、modname、priv_data 与四个保留字。
+    if (@sizeOf(napi_module) != 72) @compileError("napi_module 必须是 72 字节");
+}
