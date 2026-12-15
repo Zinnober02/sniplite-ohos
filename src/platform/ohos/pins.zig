@@ -11,6 +11,9 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const surface = @import("surface.zig");
+const sys = @import("sys.zig");
+// 文字卡片贴图用 text.zig 的排版与画布绘制能力。
+const text = @import("text.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -36,7 +39,7 @@ extern "c" fn snip_core_pin_label(command: u32, label: *[32]u8) void;
 extern "c" fn snip_core_quick_save_display(display_id: i32, area: ?*const types.Rect) bool;
 extern "c" fn snip_core_is_capturing() bool;
 extern "c" fn snip_core_on_action(action: c_int) void;
-extern "c" fn snip_core_settings() NativeSettings;
+extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
 // snip_settings_t：核心当前的设置快照。字段顺序与 snip_core.h 一致。
 const NativeSettings = extern struct {
@@ -76,6 +79,8 @@ extern "c" fn OH_WindowManager_ReleaseAllWindowLayoutInfoList(list: [*]WindowRec
 
 // 指针位置，剪贴板贴图按指针所在的屏幕居中放置。
 extern "c" fn OH_Input_GetPointerLocation(display_id: *i32, display_x: *f64, display_y: *f64) c_int;
+// 设置窗打开动作（SNIP_ACTION_OPEN_SETTINGS，include/snip_types.h）。
+const open_settings_action: c_int = 8;
 
 // ---- host op 的请求编号编码 -------------------------------------------------
 
@@ -152,6 +157,9 @@ var pending_surfaces: [max_pins]?PendingSurface = @splat(null);
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
 
+// 正在把帧交给呈现方：present 内部会回调帧驱动，重入时直接返回。
+var presenting: bool = false;
+
 fn freePin(pin: *Pin) void {
     if (pin.frame_buffer.len != 0) allocator.free(pin.frame_buffer);
     if (pin.image.len != 0) allocator.free(pin.image);
@@ -195,12 +203,8 @@ fn displayFor(index: i32) ?Display {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
         return null;
     }
-    const display = state.defaultDisplay();
-    if (display.width <= 0 or display.height <= 0) {
-        std.log.err("取默认屏幕尺寸失败", .{});
-        return null;
-    }
-    return .{ .id = display.id, .bounds = .{ .left = 0, .top = 0, .right = display.width, .bottom = display.height } };
+    const main = sys.defaultDisplay() orelse return null;
+    return .{ .id = main.id, .bounds = .{ .left = 0, .top = 0, .right = main.width, .bottom = main.height } };
 }
 
 // 把缩放限制在能整帧渲染的范围内：单边与总像素都有上限。
@@ -253,6 +257,7 @@ fn frameSizeOf(pin: *const Pin) types.Size {
 
 // 准备帧缓冲并把图像缩放到窗口尺寸，然后提交给 surface。
 fn render(slot: usize) bool {
+    if (presenting) return false;
     const pin = if (pins[slot]) |*p| p else return false;
     if (!pin.visible) return false;
     const s = if (pin.surf) |*attached| attached else return false;
@@ -278,8 +283,9 @@ fn render(slot: usize) bool {
     pin.frame_h = size.height;
     const dst = pin.frame_buffer[0..needed];
     scaleInto(dst, size.width, size.height, pin.image, pin.width, pin.height);
-    const presented = s.present(dst, @intCast(size.width), @intCast(size.height));
-    if (!presented) {
+    presenting = true;
+    defer presenting = false;
+    if (!s.present(dst, @intCast(size.width), @intCast(size.height))) {
         std.log.err("贴图 {d} 提交 {d}x{d} 帧失败", .{ slot, size.width, size.height });
         return false;
     }
@@ -416,27 +422,18 @@ fn sendDestroy(slot: usize, window_id: u32) bool {
     return true;
 }
 
-// 失败提示走 notify 通知类 op，ArkTS 侧不需要答复。
-fn notifyFailure(message: [:0]const u8) void {
-    var buffer: [512]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":\"{s}\",\"level\":\"error\"}}", .{message}) catch return;
+// 失败提示走 notify 通知类 op，ArkTS 侧不需要答复。文本按 JSON 规则转义。
+fn notifyFailure(message: []const u8) void {
+    var quoted_buffer: [512]u8 = undefined;
+    const quoted = state.jsonQuote(&quoted_buffer, message) orelse {
+        std.log.err("失败提示超出 {d} 字节缓冲：{s}", .{ quoted_buffer.len, message });
+        return;
+    };
+    var buffer: [768]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"error\"}}", .{quoted}) catch return;
     if (!state.callHost("notify", json, null, null)) std.log.err("发出 notify 失败：{s}", .{message});
 }
 
-// 从 op 结果的 json 里取一个整数字段。结果是小对象，按 key 定位后读十进制数字。
-fn findInt(json: []const u8, key: []const u8) ?i64 {
-    var quoted_buffer: [48]u8 = undefined;
-    const quoted = std.fmt.bufPrint(&quoted_buffer, "\"{s}\"", .{key}) catch return null;
-    var at = std.mem.indexOf(u8, json, quoted) orelse return null;
-    at += quoted.len;
-    while (at < json.len and (json[at] == ' ' or json[at] == ':' or json[at] == '\t')) at += 1;
-    var end = at;
-    if (end < json.len and json[end] == '-') end += 1;
-    const digits_start = end;
-    while (end < json.len and std.ascii.isDigit(json[end])) end += 1;
-    if (end == digits_start) return null;
-    return std.fmt.parseInt(i64, json[at..end], 10) catch null;
-}
 
 // 异步 op 的答复：按 op 种类结算请求，失败一律写 hilog。
 fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
@@ -455,7 +452,12 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
                 dropPin(t.slot);
                 return;
             }
-            const window_id = findInt(json, "windowId") orelse {
+            var reply = state.parseReply(json) orelse {
+                dropPin(t.slot);
+                return;
+            };
+            defer reply.deinit();
+            const window_id = reply.int("windowId") orelse {
                 std.log.err("建窗结果里没有 windowId：{s}", .{json});
                 dropPin(t.slot);
                 return;
@@ -529,7 +531,7 @@ pub fn pinCreate(
         .image = image,
         .width = width,
         .height = height,
-        .topmost = snip_core_settings().pin_top,
+        .topmost = sys.settings().pin_top,
     };
     // 比选区还高（长截图贴上来的情况）或超出屏幕时先缩小到能放下。
     var zoom: f32 = 1.0;
@@ -641,10 +643,10 @@ fn activeDisplayIndex() ?usize {
     return found;
 }
 
-// 贴剪贴板：图像优先，没有图像时按设置把文字排成卡片（排字能力还没有接）。
+// 贴剪贴板：图像优先，没有图像时按设置把文字排成卡片。
 pub fn pinClipboard(_: ?*anyopaque, notify_failure: bool) callconv(.c) void {
     const read_image = state.clipboard_read_image orelse {
-        std.log.err("贴剪贴板：剪贴板读取还没有接线（clipboard.zig 没有挂上）", .{});
+        std.log.err("贴剪贴板：平台层没有挂上剪贴板读取（state.clipboard_read_image 为空）", .{});
         if (notify_failure) notifyFailure("剪贴板读取不可用");
         return;
     };
@@ -656,46 +658,171 @@ pub fn pinClipboard(_: ?*anyopaque, notify_failure: bool) callconv(.c) void {
             return;
         }
         const target = pointerTarget();
-        const zoom: f32 = 1.0;
-        const width_px: i32 = @max(8, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(clip.width)) * zoom))));
-        const height_px: i32 = @max(8, @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(clip.height)) * zoom))));
-        const left = target.x - @divTrunc(width_px, 2);
-        const top = target.y - @divTrunc(height_px, 2);
-        const frame = types.Rect{ .left = left, .top = top, .right = left + width_px, .bottom = top + height_px };
-        if (!pinCreate(null, 0, frame, clip.pixels.ptr, clip.width, clip.height, clip.width)) {
+        const left = target.x - @divTrunc(clip.width, 2);
+        const top = target.y - @divTrunc(clip.height, 2);
+        const frame = types.Rect{ .left = left, .top = top, .right = left + clip.width, .bottom = top + clip.height };
+        if (!pinCreate(null, target.display_index, frame, clip.pixels.ptr, clip.width, clip.height, clip.width)) {
             std.log.err("贴剪贴板：创建贴图窗失败", .{});
             if (notify_failure) notifyFailure("贴图创建失败");
         }
         return;
     }
     const read_text = state.clipboard_read_text orelse {
-        std.log.err("贴剪贴板：剪贴板文本读取还没有接线（clipboard.zig 没有挂上）", .{});
+        std.log.err("贴剪贴板：平台层没有挂上剪贴板文本读取（state.clipboard_read_text 为空）", .{});
         if (notify_failure) notifyFailure("剪贴板读取不可用");
         return;
     };
-    if (read_text()) |text| {
-        defer allocator.free(text);
-        // 把文字排成卡片需要核心的文字排版，平台层没有这份能力。
-        std.log.err("贴剪贴板：剪贴板里是文字（{d} 字节），文字卡片贴图暂不支持", .{text.len});
-        if (notify_failure) notifyFailure("暂不支持把剪贴板文字贴成图片");
+    const content = read_text() orelse {
+        std.log.warn("贴剪贴板：剪贴板里没有可贴的图像或文字", .{});
+        if (notify_failure) notifyFailure("剪贴板里没有可贴的内容");
+        return;
+    };
+    defer allocator.free(content);
+    if (!sys.settings().pin_text) {
+        std.log.warn("贴剪贴板：剪贴板里只有文字（{d} 字节），设置里关掉了文字卡片贴图", .{content.len});
+        if (notify_failure) notifyFailure("剪贴板文字贴图已在设置里关闭");
         return;
     }
-    std.log.warn("贴剪贴板：剪贴板里没有可贴的图像或文字", .{});
-    if (notify_failure) notifyFailure("剪贴板里没有可贴的内容");
+    const target = pointerTarget();
+    const card = textCard(content, target) orelse {
+        std.log.warn("贴剪贴板：文字排不成卡片（{d} 字节）", .{content.len});
+        if (notify_failure) notifyFailure(t(snip_core_translate("Text too long to pin")));
+        return;
+    };
+    defer allocator.free(card.pixels);
+    const left = target.x - @divTrunc(card.width, 2);
+    const top = target.y - @divTrunc(card.height, 2);
+    const frame = types.Rect{ .left = left, .top = top, .right = left + card.width, .bottom = top + card.height };
+    if (!pinCreate(null, target.display_index, frame, card.pixels.ptr, card.width, card.height, card.width)) {
+        std.log.err("贴剪贴板：创建文字卡片贴图窗失败", .{});
+        if (notify_failure) notifyFailure("贴图创建失败");
+    }
 }
 
-// 剪贴板贴图的落点：指针位置，取不到就用默认屏幕中心。
-fn pointerTarget() types.Point {
-    var display_id: i32 = 0;
-    var x: f64 = 0.0;
-    var y: f64 = 0.0;
-    if (OH_Input_GetPointerLocation(&display_id, &x, &y) == 0) {
-        return .{ .x = @intFromFloat(@round(x)), .y = @intFromFloat(@round(y)) };
+// 剪贴板贴图的落点：指针所在的显示、屏幕坐标系里的位置与那块屏的参数。
+const PinTarget = struct {
+    // 显示序号（核心的 snip_display_t 下标）。
+    display_index: i32,
+    // 指针位置（屏幕坐标，物理像素）。
+    x: i32,
+    y: i32,
+    // 指针所在显示的像素密度，文字卡片按它排版。
+    scale: f32,
+    // 显示的物理像素尺寸，文字卡片的换行宽度按它算。
+    display_width: i32,
+};
+
+fn pointerTarget() PinTarget {
+    var display_index: i32 = 0;
+    var x: i32 = 0;
+    var y: i32 = 0;
+    if (sys.pointerLocation()) |pointer| {
+        x = @intFromFloat(@round(pointer.x));
+        y = @intFromFloat(@round(pointer.y));
+        // 指针所在屏幕的系统编号换成显示序号：抓屏登记表里找得到就用它。
+        const pointer_id: u64 = if (pointer.display_id >= 0) @intCast(pointer.display_id) else 0;
+        var found = false;
+        for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
+            if (info.width <= 0 or info.height <= 0) continue;
+            if (info.id != pointer_id) continue;
+            display_index = @intCast(i);
+            found = true;
+            break;
+        }
+        if (!found) std.log.warn("剪贴板贴图：指针在屏幕 {d}，抓屏登记表里没有对应显示，按显示 0 放置", .{pointer.display_id});
+    } else {
+        const main = sys.defaultDisplay() orelse return .{ .display_index = 0, .x = 0, .y = 0, .scale = 1.0, .display_width = 0 };
+        x = @divTrunc(main.width, 2);
+        y = @divTrunc(main.height, 2);
+        std.log.warn("剪贴板贴图：取不到指针位置，放在默认屏幕中心", .{});
     }
-    std.log.warn("取不到指针位置，剪贴板贴图放在默认屏幕中心", .{});
-    const display = state.defaultDisplay();
-    if (display.width <= 0 or display.height <= 0) return .{ .x = 0, .y = 0 };
-    return .{ .x = @divTrunc(display.width, 2), .y = @divTrunc(display.height, 2) };
+    const bounds = if (displayFor(display_index)) |display| display.bounds else types.Rect{};
+    return .{
+        .display_index = display_index,
+        .x = x,
+        .y = y,
+        .scale = displayDensity(display_index),
+        .display_width = bounds.width(),
+    };
+}
+
+// 某块显示的像素密度：抓屏登记过就用登记的缩放，否则用默认屏幕的密度。
+fn displayDensity(index: i32) f32 {
+    if (state.displayInfo(index)) |info| {
+        if (info.scale > 0.0) return info.scale;
+    }
+    if (sys.defaultDisplay()) |main| return main.density;
+    return 1.0;
+}
+
+// ---- 文字卡片 --------------------------------------------------------------
+
+const TextCard = struct { pixels: []u32, width: i32, height: i32 };
+
+// 文字卡片的字号（14 DIP）与四周留白（10 DIP），与 macOS 的卡片一致。
+const card_font_dip: f32 = 14.0;
+const card_padding_dip: f32 = 10.0;
+// 文字卡片的限制：文本 2 万字节，单边 16000 像素，总量 3200 万像素。
+const card_max_text: usize = 20000;
+const card_max_side: i32 = 16000;
+const card_max_pixels: i64 = 32 * 1024 * 1024;
+// 卡片底色与字色（白底深字，与 macOS 一致）。
+const card_background: u32 = 0xFFFFFF;
+const card_text_argb: u32 = 0xFF1F1F1F;
+
+// 把剪贴板文字排成贴图卡片：按屏幕宽度的 60%（最小 240 DIP）换行，四周留白。
+// 文字全为空白、过长或排版失败时返回 null。
+fn textCard(content: []const u8, target: PinTarget) ?TextCard {
+    const trimmed = std.mem.trim(u8, content, " \t\r\n");
+    if (trimmed.len == 0) return null;
+    if (trimmed.len > card_max_text) {
+        std.log.warn("文字卡片：文本 {d} 字节超出 {d} 字节上限", .{ trimmed.len, card_max_text });
+        return null;
+    }
+    const scale = if (target.scale > 0.0) target.scale else 1.0;
+    const font = types.Font{
+        .pixel_size = @max(1.0, card_font_dip * scale),
+        .bold = false,
+        .monospace = false,
+        .italic = false,
+        .family = null,
+    };
+    const padding: i32 = @intFromFloat(@round(card_padding_dip * scale));
+    // 换行宽度：屏幕宽度的 60%，最小 240 DIP。
+    const wrap_width: i32 = @max(@as(i32, @intFromFloat(@round(240.0 * scale))), @divTrunc(target.display_width * 6, 10));
+    if (wrap_width <= 0) {
+        std.log.err("文字卡片：换行宽度不合法（{d}）", .{wrap_width});
+        return null;
+    }
+    const used = text.measureWrapped(&font, trimmed, @floatFromInt(wrap_width));
+    if (used.width <= 0 or used.height <= 0) {
+        std.log.err("文字卡片：排版结果不合法（{d}x{d}）", .{ used.width, used.height });
+        return null;
+    }
+    const width = used.width + padding * 2;
+    const height = used.height + padding * 2;
+    if (width > card_max_side or height > card_max_side or @as(i64, width) * @as(i64, height) > card_max_pixels) {
+        std.log.warn("文字卡片：{d}x{d} 超出尺寸上限", .{ width, height });
+        return null;
+    }
+    const pixels = allocator.alloc(u32, @as(usize, @intCast(width)) * @as(usize, @intCast(height))) catch {
+        std.log.err("文字卡片：分配 {d}x{d} 像素失败", .{ width, height });
+        return null;
+    };
+    errdefer allocator.free(pixels);
+    const frame = text.beginFrame(pixels.ptr, width, height) orelse return null;
+    defer text.endFrame(frame);
+    text.clearFrame(frame, card_background);
+    const drawn = text.drawText(frame.canvas, &font, trimmed, card_text_argb, @floatFromInt(padding), @floatFromInt(padding), @floatFromInt(wrap_width));
+    if (drawn <= 0.0) {
+        std.log.err("文字卡片：绘制文字失败（{d}x{d}）", .{ width, height });
+        return null;
+    }
+    return .{ .pixels = pixels, .width = width, .height = height };
+}
+
+fn t(text: [*:0]const u8) [:0]const u8 {
+    return std.mem.span(text);
 }
 
 // 快速保存：整屏或最上层窗口，走核心的快速保存入口。
@@ -711,6 +838,10 @@ pub fn quickSave(window_only: bool) callconv(.c) void {
             std.log.warn("快速保存窗口：没有取到最上层窗口，改为保存整屏", .{});
         }
     }
+    if (display.id > @as(u64, @intCast(std.math.maxInt(i32)))) {
+        std.log.err("快速保存：屏幕编号 {d} 超出核心的显示编号范围", .{display.id});
+        return;
+    }
     const saved = snip_core_quick_save_display(@intCast(display.id), if (area) |rect| &rect else null);
     if (!saved) {
         std.log.err("快速保存失败（屏幕 {d}，窗口范围 {s}）", .{ display.id, if (area == null) "整屏" else "最上层窗口" });
@@ -719,18 +850,18 @@ pub fn quickSave(window_only: bool) callconv(.c) void {
 
 // 最上层的可见窗口矩形（屏幕坐标），取不到返回 null。
 fn topmostWindow(display: Display) ?types.Rect {
-    var list: [*]WindowRect = undefined;
-    var count: usize = 0;
-    if (OH_WindowManager_GetAllWindowLayoutInfoList(@intCast(display.id), &list, &count) != 0 or count == 0) return null;
-    defer OH_WindowManager_ReleaseAllWindowLayoutInfoList(list);
+    const list = sys.windowLayouts(display.id) orelse return null;
+    defer sys.releaseWindowLayouts(list);
     const first = list[0];
-    if (first.width == 0 or first.height == 0) return null;
+    const width: i32 = @bitCast(first.width);
+    const height: i32 = @bitCast(first.height);
+    if (width <= 0 or height <= 0) return null;
     // 核心的快速保存按屏幕局部坐标裁剪，这里减掉屏幕原点。
     return .{
         .left = first.pos_x - display.bounds.left,
         .top = first.pos_y - display.bounds.top,
-        .right = first.pos_x - display.bounds.left + @as(i32, @bitCast(first.width)),
-        .bottom = first.pos_y - display.bounds.top + @as(i32, @bitCast(first.height)),
+        .right = first.pos_x - display.bounds.left + width,
+        .bottom = first.pos_y - display.bounds.top + height,
     };
 }
 
@@ -812,14 +943,6 @@ pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
     return render(slot);
 }
 
-// 贴图窗被 ArkTS 关掉：释放这张贴图占用的像素与句柄。
-pub fn windowClosed(window_id: u32) void {
-    const slot = findSlotByWindow(window_id) orelse {
-        std.log.debug("关闭贴图窗 windowId={d}：没有对应的贴图", .{window_id});
-        return;
-    };
-    dropPin(slot);
-}
 
 // ---- 贴图窗的输入（input.zig 按窗口种类转过来） -----------------------------
 
@@ -1012,7 +1135,7 @@ fn runCommand(slot: usize, code: u32) bool {
     switch (code) {
         1 => {
             const copy = hooks.clipboard_write_image orelse {
-                std.log.err("贴图复制：剪贴板写入还没有实现", .{});
+                std.log.err("贴图复制：平台钩子表里没有 clipboard_write_image（clipboard.zig 没有挂上）", .{});
                 return false;
             };
             if (!copy(hooks.context, pin.image.ptr, pin.width, pin.height, pin.width)) {
@@ -1023,7 +1146,7 @@ fn runCommand(slot: usize, code: u32) bool {
         },
         2 => {
             const save = hooks.image_save_dialog orelse {
-                std.log.err("贴图另存为：保存对话框还没有实现", .{});
+                std.log.err("贴图另存为：平台钩子表里没有 image_save_dialog（image.zig 没有挂上）", .{});
                 return false;
             };
             if (!save(hooks.context, "", pin.image.ptr, pin.width, pin.height, pin.width)) {
@@ -1150,9 +1273,10 @@ pub fn shutdown() void {
     hidden = false;
 }
 
-// 贴图命令的编号：1 复制、2 另存为、3 编辑、4 恢复原始尺寸、5 切换置顶、
-// 6 关闭这张贴图、7 关闭全部贴图、20 顺时针旋转、21 逆时针旋转、
-// 22 水平翻转、23 垂直翻转。贴图窗的菜单与快捷键都走这里。
+// 贴图命令的编号与 Windows、macOS 的贴图菜单一致：1 复制、2 另存为、3 编辑、
+// 4 识别文字、5 恢复原始尺寸、6 切换「默认置顶」、7 切换这张贴图的置顶、8 关闭、
+// 9 关闭全部、10 打开设置窗口、20 顺时针旋转、21 逆时针旋转、22 水平翻转、
+// 23 垂直翻转。贴图窗的菜单（ArkTS 的 pinCommand）与快捷键都走这里。
 pub fn command(window_id: u32, code: u32) bool {
     switch (code) {
         1, 2 => {
@@ -1164,15 +1288,24 @@ pub fn command(window_id: u32, code: u32) bool {
             editPin(slot);
             return true;
         },
-        4 => return resetZoom(window_id),
-        5 => return toggleTopmost(window_id),
+        4 => return recognizePin(window_id),
+        5 => return resetZoom(window_id),
         6 => {
+            setDefaultTopmost(!sys.settings().pin_top);
+            return true;
+        },
+        7 => return toggleTopmost(window_id),
+        8 => {
             const slot = findSlotByWindow(window_id) orelse return false;
             closePin(slot);
             return true;
         },
-        7 => {
+        9 => {
             pinCloseAll(null);
+            return true;
+        },
+        10 => {
+            snip_core_on_action(open_settings_action);
             return true;
         },
         20...23 => return transformPin(window_id, code - 19),
@@ -1183,19 +1316,28 @@ pub fn command(window_id: u32, code: u32) bool {
     }
 }
 
+// 识别贴图里的文字并复制到剪贴板：鸿蒙侧没有接 ocr_recognize_async 钩子，
+// 核心会直接返回失败，这里显式报错并提示。
+fn recognizePin(window_id: u32) bool {
+    const slot = findSlotByWindow(window_id) orelse return false;
+    const pin = if (pins[slot]) |*p| p else return false;
+    if (snip_core_pin_ocr(pin.image.ptr, pin.width, pin.height)) return true;
+    std.log.err("贴图 {d} 识别文字：OCR 钩子没有接上（ocr_recognize_async 为空）", .{slot});
+    notifyFailure(t(snip_core_translate("OCR unavailable")));
+    return false;
+}
+
 // 贴图菜单里的标签文字走核心的翻译，菜单由 ArkTS 侧绘制。
 pub fn label(code: u32, buffer: *[32]u8) void {
     snip_core_pin_label(code, buffer);
 }
 
-// 贴图默认置顶的开关写回配置（菜单里的「默认置顶」）。
+// 贴图默认置顶的开关写回配置（菜单里的「默认置顶」），之后新建的贴图沿用这个设置。
 pub fn setDefaultTopmost(top: bool) void {
     snip_core_pin_default(top);
+    std.log.info("贴图的默认置顶已改为 {}", .{top});
 }
 
-comptime {
-    if (@sizeOf(NativeSettings) != 44) @compileError("NativeSettings 的布局与 snip_settings_t 不一致");
-}
 
 // ---- 测试 ------------------------------------------------------------------
 

@@ -243,6 +243,26 @@ pub fn measure(font: *const types.Font, text: []const u8) types.Size {
     return .{ .width = width + 2, .height = pixels_high + 2 };
 }
 
+// 按给定行宽测量排版后的尺寸，换行宽度与 drawText 一致；宽高同样含 2 像素
+// 抗锯齿余量。文字为空、max_width 不是正数或排版失败时返回 0x0。
+pub fn measureWrapped(font: *const types.Font, content: []const u8, max_width: f32) types.Size {
+    if (content.len == 0 or max_width <= 0.0) return .{};
+    var text_z: TextZ = .{};
+    defer text_z.deinit();
+    var built = buildTypography(font, content, 0xFFFFFFFF, &text_z) orelse return .{};
+    defer built.deinit();
+    OH_Drawing_TypographyLayout(built.typography, @floatCast(max_width));
+    const line = OH_Drawing_TypographyGetLongestLine(built.typography);
+    const height = OH_Drawing_TypographyGetHeight(built.typography);
+    if (!std.math.isFinite(line) or !std.math.isFinite(height) or line <= 0.0 or height <= 0.0) {
+        std.log.err("typography 返回非法尺寸: line={d} height={d}", .{ line, height });
+        return .{};
+    }
+    const width: i32 = @intFromFloat(@ceil(line));
+    const pixels_high: i32 = @intFromFloat(@ceil(height));
+    return .{ .width = width + 2, .height = pixels_high + 2 };
+}
+
 pub fn rasterize(font: *const types.Font, text: []const u8, alpha_buf: [*]u8, width: i32, height: i32, stride_bytes: i32) void {
     if (text.len == 0 or width <= 0 or height <= 0 or stride_bytes < width) {
         std.log.err("text_rasterize 参数非法: {d}x{d} stride={d} text={d}字节", .{ width, height, stride_bytes, text.len });

@@ -29,6 +29,8 @@ const pins = @import("pins.zig");
 const snap = @import("snap.zig");
 const config = @import("config.zig");
 const settings_ui = @import("settings_ui.zig");
+// 杂项钩子：退出请求、保存面板、指针微调、工具提示定时器。
+const misc = @import("misc.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -43,6 +45,7 @@ extern "c" fn snip_core_pointer_capture_lost() void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 extern "c" fn snip_core_translate_for(lang: u32, english: [*:0]const u8) [*:0]const u8;
+extern "c" fn snip_core_hotkey_label(slot: u32, out: *[32]u8) void;
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
@@ -153,14 +156,21 @@ pub fn start() bool {
         .config_read = config.configReadHook,
         .config_replace = config.configReplaceHook,
         .settings_show = settings_ui.settingsShowHook,
+        .request_quit = misc.requestQuit,
+        .tooltip_timer = misc.tooltipTimer,
+        .save_panel = misc.savePanel,
+        .nudge_cursor = misc.nudgeCursor,
     };
     // 钩子表要在核心初始化前交给需要回调平台能力的模块（贴图的复制与另存为），
     // 贴图窗与设置窗的输入处理器与帧驱动也要在这里登记。
     state.hooks = &vtable;
+    state.after_config_replace = sendHotkeys;
     settings_ui.reset();
+    misc.reset();
     bindKindHandlers();
     if (!snip_core_init(&vtable)) {
         state.hooks = null;
+        state.after_config_replace = null;
         dialogs.reset();
         return false;
     }
@@ -168,6 +178,8 @@ pub fn start() bool {
     snip_core_set_pictures(@ptrCast(&state.runtime.files_dir));
     // 字体族列表是同步钩子要用的，启动时就向 ArkTS 要。
     text.requestFonts();
+    // 全局快捷键按核心当前的配置注册：自定义键位重启后也生效。
+    sendHotkeys();
     return true;
 }
 
@@ -183,6 +195,8 @@ pub fn stop() void {
     compositor.shutdown();
     vtable = .{};
     state.hooks = null;
+    state.after_config_replace = null;
+    misc.reset();
     snip_core_shutdown();
     ui_thread.shutdown();
     dialogs.reset();
@@ -231,6 +245,83 @@ pub fn hotkey(slot: u32) bool {
     if (slot >= hotkey_count) return false;
     snip_core_on_hotkey(slot);
     return true;
+}
+
+// 全局快捷键表：把核心当前的组合键发给 ArkTS 注册（hotkeys op）。
+// 核心按槽位保存组合键文本，空串或 None 表示该槽位当前没有绑定（OCR 缺失等）。
+// 启动后发一次，配置文件每次写回后（改键在设置页生效）再发一次。
+fn sendHotkeys() void {
+    var buffer: [1024]u8 = undefined;
+    const prefix = "{\"bindings\":[";
+    @memcpy(buffer[0..prefix.len], prefix);
+    var length: usize = prefix.len;
+    var count: usize = 0;
+    var slot: u32 = 0;
+    while (slot < hotkey_count) : (slot += 1) {
+        var label: [32]u8 = @splat(0);
+        snip_core_hotkey_label(slot, &label);
+        const combo = std.mem.sliceTo(&label, 0);
+        if (combo.len == 0) continue;
+        var quoted_buffer: [256]u8 = undefined;
+        const quoted = state.jsonQuote(&quoted_buffer, combo) orelse {
+            std.log.err("全局快捷键槽位 {d} 的组合键超出引号缓冲：{s}", .{ slot, combo });
+            continue;
+        };
+        const entry = std.fmt.bufPrint(buffer[length..], "{s}{{\"slot\":{d},\"combo\":{s}}}", .{
+            if (count == 0) "" else ",", slot, quoted,
+        }) catch {
+            std.log.err("全局快捷键表超出 {d} 字节缓冲，只发前 {d} 项", .{ buffer.len, count });
+            break;
+        };
+        length += entry.len;
+        count += 1;
+    }
+    if (length + 2 > buffer.len) {
+        std.log.err("全局快捷键表超出 {d} 字节缓冲", .{buffer.len});
+        return;
+    }
+    @memcpy(buffer[length..][0..2], "]}");
+    length += 2;
+    if (!state.callHost("hotkeys", buffer[0..length], hotkeysReply, null)) {
+        std.log.err("发出 hotkeys 失败：{s}", .{buffer[0..length]});
+        return;
+    }
+    std.log.info("已把 {d} 个全局快捷键发给 ArkTS 注册", .{count});
+}
+
+// hotkeys op 的答复：conflicts 为空表示全部注册成功，否则逐个写出被占用的槽位。
+fn hotkeysReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
+    if (!ok) {
+        std.log.err("ArkTS 注册全局快捷键失败：{s}", .{json});
+        return;
+    }
+    var reply = state.parseReply(json) orelse return;
+    defer reply.deinit();
+    const conflicts = reply.array("conflicts") orelse {
+        std.log.err("hotkeys 的答复里没有 conflicts：{s}", .{json});
+        return;
+    };
+    if (conflicts.len == 0) {
+        std.log.info("全局快捷键全部注册成功", .{});
+        return;
+    }
+    for (conflicts) |row| {
+        const slot = state.objectInt(row, "slot") orelse -1;
+        const combo = state.objectString(row, "combo") orelse "?";
+        var owners_text: [256]u8 = undefined;
+        var used: usize = 0;
+        if (state.objectStrings(row, "owners")) |owners| {
+            for (owners) |owner| {
+                const name = switch (owner) {
+                    .string => |s| s,
+                    else => continue,
+                };
+                const written = std.fmt.bufPrint(owners_text[used..], "{s}{s}", .{ if (used == 0) "" else "、", name }) catch break;
+                used += written.len;
+            }
+        }
+        std.log.warn("全局快捷键槽位 {d}（{s}）被占用：{s}", .{ slot, combo, owners_text[0..used] });
+    }
 }
 
 // 核心动作：编号与 core/action.zig 的 Action 一致（0 到 15），ArkTS 侧的托盘菜单等走这里。
@@ -295,7 +386,7 @@ pub fn windowReady(window_id: u32) bool {
     return compositor.windowReady(window_id);
 }
 
-// 贴图窗的命令：菜单与快捷键都走这里，命令编号见 pins.zig 的 command。
+// 贴图窗的命令：菜单与快捷键都走这里，命令编号见 docs/ohos-napi-contract.md 第 2 节。
 pub fn pinCommand(window_id: u32, code: u32) bool {
     if (!state.runtime.started) return false;
     return pins.command(window_id, code);
@@ -307,6 +398,9 @@ pub fn pinCommand(window_id: u32, code: u32) bool {
 pub fn translate(english: [:0]const u8, language: u32) []const u8 {
     if (language == 0) return std.mem.span(snip_core_translate(english.ptr));
     return std.mem.span(snip_core_translate_for(language, english.ptr));
+// 贴图菜单项的快捷键提示文字（核心 snip_core_pin_label：1 复制、2 另存为，其余为空）。
+pub fn pinLabel(code: u32, buffer: *[32]u8) void {
+    pins.label(code, buffer);
 }
 
 // ArkTS 对一个异步 op 的答复，转给等待的请求。
