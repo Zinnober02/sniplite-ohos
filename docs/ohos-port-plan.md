@@ -171,7 +171,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 - Ctrl+Shift+V 贴剪贴板图像/文字，贴图窗可移动、缩放、Ctrl+Shift+H 隐藏显示。
 - Ctrl+Shift+L 长截图自动滚动并拼接；Ctrl+Shift+R 录屏产出 MP4；Ctrl+Shift+C 取色。
 - 设置页可打开、改键、写回 `sniplite.ini` 并在重启后生效。
-- 状态栏托盘可打开设置、退出。
+- 状态栏托盘可打开设置、退出；右键菜单项不拉起入口 Ability，退出后应用进程结束。
 - 以上每个流程都有 `snapshot_display` 截图与脚本核对结果（不靠肉眼判断）。
 
 ## 10. 工作分解（共享任务板）

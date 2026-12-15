@@ -57,7 +57,6 @@ export function trayActionTitle(action: TrayAction): string {
 }
 
 const TRAY_TITLE: string = '拾影';
-const ENTRY_ABILITY: string = 'EntryAbility';
 
 let trayAdded: boolean = false;
 let lastTooltip: string = '';
@@ -131,8 +130,10 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   const items: statusBarManager.StatusBarMenuItem[] = [];
   for (let index = 0; index < TRAY_ACTIONS.length; index++) {
     const action: TrayAction = TRAY_ACTIONS[index];
+    // 只收 rightMenuClick 事件，不拉起任何 Ability：传空串时系统不会启动应用入口，
+    // 否则点「退出」后系统会把 EntryAbility 拉起，常驻 Ability 又被重新启动。
     const menuAction: statusBarManager.StatusBarMenuAction = {
-      abilityName: ENTRY_ABILITY,
+      abilityName: '',
       notifyOnly: true,
     };
     const item: statusBarManager.StatusBarMenuItem = {
