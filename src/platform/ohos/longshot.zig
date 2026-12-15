@@ -178,6 +178,7 @@ pub const Listener = struct {
     // 注入授权被拒或不可用，自动滚动停止。
     onInjectionDenied: ?*const fn (ctx: ?*anyopaque) void = null,
 };
+const Timespec = extern struct { sec: i64, nsec: i64 };
 extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 
 // 单调时钟统一走 state.monotonicMs，这里只留休眠。
@@ -789,6 +790,15 @@ pub fn begin(display_id: u64, region: types.Rect, as_probe: bool, listener: List
     session.ticker = thread;
     std.log.info("长截图采集已启动 displayId={d} region=[{d},{d},{d},{d}] probe={}", .{ display_id, region.left, region.top, region.right, region.bottom, as_probe });
     return true;
+}
+
+// snip_platform_t.long_capture_start 钩子：按显示序号找 OH 物理屏 id 后开始采集。
+pub fn start(_: ?*anyopaque, display_index: i32, region: types.Rect) callconv(.c) bool {
+    const info = state.displayInfo(display_index) orelse {
+        std.log.err("long_capture_start: display_index {d} 未登记，无法确定 OH 物理屏 id", .{display_index});
+        return false;
+    };
+    return begin(info.id, region, false, .{});
 }
 
 // 结束会话。cancel_core 为真时同时取消核心的 stitcher。
