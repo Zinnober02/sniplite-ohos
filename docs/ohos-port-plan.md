@@ -27,7 +27,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 - 仓库：`/storage/Users/currentUser/Develop/sniplite-ohos`（基线提交 77d4be2）
 - 新增 `src/platform/ohos/`：平台后端与 NAPI 模块（Zig）
 - 新增 `ohos/`：HAP 工程（AppScope、entry、oh-package、签名配置）
-- 修改 `build.zig`：新增 `.ohos` 目标（库的构建与链接）；`scripts/labels.zig` 支持新标签表 `src/platform/ohos/labels.tsv`
+- 修改 `build.zig`：新增 `.ohos` 目标（Zig 0.17.1 把鸿蒙编码为 os=linux + abi=ohos，判定写成 `os_tag == .linux and abi == .ohos`）；`scripts/labels.zig` 支持新标签表 `src/platform/ohos/labels.tsv`
 - 修改 `src/capture/pages.zig`：`.ohos` 并入 mmap 分支
 - 核心其余文件不改；确需改核心语义时先在任务里写明理由并等评审
 
@@ -118,7 +118,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 - ArkTS → native：`import sniplite from 'libsniplite.so'`。导出由脚手架任务定稿并写入 `docs/ohos-napi-contract.md`，至少包括：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`textInput(text, composing)`、`hostResult(id, ok, json)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json)`，异步的 op 带请求 id，ArkTS 完成后调 `hostResult`。op 清单：`createWindow`、`destroyWindow`、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`savePath`、`pickFolder`、`windowList`、`windowSnapshot`、`fonts`、`hotkeys`、`imeCaret`、`notify`、`quit`、`confirm`、`chooseColor`、`statusBar`。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
-- 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_muxer`、`vulkan`。
+- 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`vulkan`。
 
 ## 8. 构建、安装与验收（全部走 agent-bridge）
 
