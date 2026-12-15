@@ -7,8 +7,7 @@ import { image } from '@kit.ImageKit';
 import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
-import { window } from '@kit.ArkUI';
-import { abilityContext, hasAbilityContext, mainWindowOrNull, requestAction } from './appState';
+import { abilityContext, hasAbilityContext, requestAction } from './appState';
 import { label, labelFor } from './i18n';
 
 // 左键弹窗与右键菜单共用的一组动作；command 与 core/action.zig 的 Action 编号一致。
@@ -130,18 +129,13 @@ function ensureMenuListener(): void {
   statusBarManager.on('rightMenuClick', listener);
 }
 
-// 托盘图标左键：把主窗口重新显示出来（启动后主窗口是最小化的）。
+// 托盘图标左键：打开设置页（与 PixPin 一样，左键是设置入口）。
+// 设置窗由核心的 settings_ui 自绘，动作编号取 core/action.zig 的 open_settings。
+const OPEN_SETTINGS_ACTION: number = 8;
+
 function onIconClick(): void {
-  const main: window.Window | null = mainWindowOrNull();
-  if (main === null) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '托盘图标左键：主窗口还没有登记');
-    return;
-  }
-  main.showWindow().then(() => {
-    hilog.info(LOG_DOMAIN, LOG_TAG, '托盘图标左键：主窗口已打开');
-  }).catch((error: Object): void => {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '托盘图标左键：打开主窗口失败：%{public}s', describeError(error));
-  });
+  hilog.info(LOG_DOMAIN, LOG_TAG, '托盘图标左键：请求打开设置页');
+  requestAction(OPEN_SETTINGS_ACTION);
 }
 
 let iconClickListener: ((eventData: emitter.EventData) => void) | null = null;
