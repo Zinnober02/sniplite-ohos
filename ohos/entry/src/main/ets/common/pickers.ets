@@ -28,12 +28,42 @@ function makePicker(context: common.UIAbilityContext): picker.DocumentViewPicker
   return new picker.DocumentViewPicker(context, own);
 }
 
+// 保存对话框只允许 suggestedName 的那个扩展名：native 按 suggestedName 的扩展名编码，
+// 用户在对话框里把后缀改掉以后，编码格式与文件后缀就对不上了。
+function suffixChoicesOf(suggestedName: string): string[] {
+  const dot: number = suggestedName.lastIndexOf('.');
+  if (dot <= 0 || dot === suggestedName.length - 1) {
+    return [];
+  }
+  const lower: string = suggestedName.substring(dot).toLowerCase();
+  if (lower === '.png') {
+    return ['图片(.png)|.png'];
+  }
+  if (lower === '.jpg' || lower === '.jpeg') {
+    return ['图片(.jpg)|.jpg'];
+  }
+  if (lower === '.bmp') {
+    return ['图片(.bmp)|.bmp'];
+  }
+  if (lower === '.gif') {
+    return ['图片(.gif)|.gif'];
+  }
+  if (lower === '.mp4') {
+    return ['视频(.mp4)|.mp4'];
+  }
+  return [lower];
+}
+
 // savePath：用保存 picker 建出目标文件，打开成可读写的 fd 交给 native；用户取消抛 CancelledError。
 export async function savePath(suggestedName: string): Promise<SavePathResult> {
   const context: common.UIAbilityContext = abilityContext();
   const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
   if (suggestedName.length > 0) {
     options.newFileNames = [suggestedName];
+    const choices: string[] = suffixChoicesOf(suggestedName);
+    if (choices.length > 0) {
+      options.fileSuffixChoices = choices;
+    }
   }
   let uris: string[] = [];
   try {
