@@ -68,6 +68,21 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 鸿蒙的 `autoStartupManager` 只能查询（`getAutoStartupStatusForSelf`、`isAutoStartupSupported`，API 21/26），没有公开的设置接口；开机启动由系统「应用启动管理」控制。设置页常规页不显示「登录时启动」这一行（`include_autostart` 在 ohos 为假），其余平台保留。
 
+### 设置页在鸿蒙上的差异
+
+以下选项在鸿蒙没有对应的平台实现，设置页不显示，其余平台照常显示（`src/ui/views/preferences.zig` 顶部的 `is_ohos` 与 `include_*` 字段）：
+
+| 选项 | 原因 |
+| --- | --- |
+| 常规页「登录时启动」 | 系统 `autoStartupManager` 只开放查询接口 |
+| 文字识别页 | 本轮没有接 OCR 模块 |
+| 截图页「HDR 输出」 | 鸿蒙版不做 HDR 输出 |
+| 截图页「自动识别」 | 吸附查询只有 `OH_WindowManager_GetAllWindowLayoutInfoList` 的整窗矩形，没有控件级数据 |
+| 贴图页「保持置顶」 | 贴图窗是 `TYPE_FLOAT`，始终在普通窗口之上，没有可切换的层级 |
+| 录屏页「音频」「显示录制区域边框」「捕获鼠标指针」「高亮鼠标点击」 | 鸿蒙录屏只写视频轨，区域边框、指针与点击高亮尚未接入；`snip_core_prefs_set_click_support(false)` |
+| 快捷键页「全屏时让出全局快捷键」「屏蔽应用」 | 前台应用信息需要 `ohos.permission.RUNNING_STATE_OBSERVER`（未申请），公开接口只覆盖本应用 |
+| 更新页「检查更新」「立即更新」「自动检查更新」 | 鸿蒙版由应用市场更新，只保留「手动下载」打开项目发布页 |
+
 ### 全局快捷键（组合键）
 
 `inputConsumer.on('hotkeyChange')`，`preKeys` 为 1 到 4 个修饰键，无权限要求，2in1 从 API 14 支持。启动时用 `getAllSystemHotkeys()` 检查冲突，冲突槽位经 `snip_core_hotkey_errors` 交给设置页标红并允许改键。核心库存默认值里的裸键（F1、F3、Shift+F3、F4、Shift+F4）与 OCR 槽位由平台层在启动时换成下表组合键（用户改过的槽位不动），OCR 槽位设为不绑定；`quick_save` 保留核心默认 Shift+F1。托盘右键菜单有「禁用快捷键」开关：注销全部订阅后菜单标题换成「启用快捷键」，点击恢复后按当前组合键表重新注册。「显示/隐藏所有贴图」按 `pinsHidden()` 只显示当前可执行的一项。

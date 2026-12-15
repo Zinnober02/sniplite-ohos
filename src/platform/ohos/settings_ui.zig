@@ -266,7 +266,8 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
                 return;
             };
             visible = true;
-            snip_core_prefs_set_click_support(true);
+            // 鸿蒙录屏没有点击高亮与鼠标指针叠加，设置页不提供这两个选项。
+            snip_core_prefs_set_click_support(false);
             std.log.info("设置窗已创建 windowId={d}，窗口矩形 [{d},{d},{d},{d}]", .{ window_id, frame.left, frame.top, frame.right, frame.bottom });
             adoptPendingSurface();
         },

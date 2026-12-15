@@ -25,6 +25,10 @@ const NavGlyph = glyphs.NavGlyph;
 
 pub const RIPPLE_MS: f64 = 320.0;
 
+// 鸿蒙目标：Zig 把鸿蒙编码为 linux 加 ohos ABI。部分选项在鸿蒙没有对应的平台实现，
+// 这些行在设置页不显示，相关平台的选项保持原样。
+const is_ohos = builtin.os.tag == .linux and builtin.abi == .ohos;
+
 // OS host action codes returned by mouse clicks on native-action buttons.
 pub const HostAction = enum(u32) {
     none = 0,
@@ -220,7 +224,21 @@ pub const PrefsUi = struct {
     // 采集引擎（DXGI/GDI）是 Windows 专属选项。
     include_engine_choice: bool = (builtin.os.tag == .windows),
     // 鸿蒙只能查询开机启动状态（autoStartupManager 没有公开的设置接口），该行不显示。
-    include_autostart: bool = !(builtin.os.tag == .linux and builtin.abi == .ohos),
+    include_autostart: bool = !is_ohos,
+    // 鸿蒙本轮没有接 OCR 模块，文字识别页不显示。
+    include_ocr_page: bool = !is_ohos,
+    // 「全屏时让出全局快捷键」与「屏蔽应用」需要前台应用信息（RUNNING_STATE_OBSERVER 受限）。
+    include_global_yield: bool = !is_ohos,
+    // 录屏的音频、区域边框、鼠标指针与点击高亮尚未接入。
+    include_recording_extras: bool = !is_ohos,
+    // 吸附查询只有整窗矩形，没有控件级数据。
+    include_detect_mode: bool = !is_ohos,
+    // 鸿蒙版不做 HDR 输出。
+    include_hdr_output: bool = !is_ohos,
+    // TYPE_FLOAT 贴图窗始终在普通窗口之上，置顶开关没有可切换的层级。
+    include_pin_top: bool = !is_ohos,
+    // 鸿蒙版由应用市场更新，不在应用内检查与安装。
+    include_in_app_update: bool = !is_ohos,
     click_effects_available: bool = true,
     last_width: i32 = 740,
     last_height: i32 = 520,
@@ -292,11 +310,15 @@ pub const PrefsUi = struct {
         self.choice_count = 0;
         const rail_w = rail_width(width, scale);
         const nav_pad_x = dip(scale, 6);
-        const nav_h = @min(dip(scale, 39), @max(1, @divTrunc(height - dip(scale, 12), if (self.include_permissions_page) @as(i32, 10) else 9)));
+        var nav_count: i32 = 10;
+        if (!self.include_permissions_page) nav_count -= 1;
+        if (!self.include_ocr_page) nav_count -= 1;
+        const nav_h = @min(dip(scale, 39), @max(1, @divTrunc(height - dip(scale, 12), nav_count)));
 
         var ny = dip(scale, 6);
         for (0..10) |page| {
             if (page == 7 and !self.include_permissions_page) continue;
+            if (page == 5 and !self.include_ocr_page) continue;
             self.push(.{
                 .kind = .nav,
                 .id = @as(WidgetId, @fromBackingInt(@intCast(@backingInt(WidgetId.nav_general) + page))),
@@ -363,7 +385,7 @@ pub const PrefsUi = struct {
                 self.add_path(x0, &y, pane_w, row_h, gap, scale, .choose_save_dir, cfg.output_dir(false), locale);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .also_save, locale.tr(.also_save_to_file_when), cfg.also_save_on_copy);
                 self.add_combo(x0, &y, split, field_w, row_h, gap, .image_format, std.mem.span(i18n.text(cfg.active_language(), .pref_image_format)), &image_opts, @intFromBool(cfg.default_format == .jpeg));
-                self.add_combo(x0, &y, split, field_w, row_h, gap, .hdr_output, locale.tr(.hdr_output_mode), &output_opts, @intFromBool(cfg.hdr_output));
+                if (self.include_hdr_output) self.add_combo(x0, &y, split, field_w, row_h, gap, .hdr_output, locale.tr(.hdr_output_mode), &output_opts, @intFromBool(cfg.hdr_output));
                 y += dip(scale, 12);
                 self.add_heading(x0, &y, pane_w, scale, locale.tr(.file_name));
                 self.add_combo(x0, &y, split, field_w, row_h, gap, .name_rule, locale.tr(.file_naming), &name_opts, @intCast(@min(cfg.file_name_rule, 6)));
@@ -375,7 +397,7 @@ pub const PrefsUi = struct {
                 y += dip(scale, 10);
                 self.add_heading(x0, &y, pane_w, scale, locale.tr(.capture_behavior));
                 self.add_combo(x0, &y, split, field_w, row_h, gap, .exit_ask, locale.tr(.exit_confirmation), self.options(locale, &.{ .never, .ask_on_esc, .ask_on_right_click, .ask_on_both }), @intCast(@backingInt(cfg.exit_ask)));
-                self.add_combo(x0, &y, split, field_w, row_h, gap, .detect_mode, locale.tr(.auto_detection), self.options(locale, &.{ .windows_controls, .whole_windows, .smart_ui_elements }), @intCast(@backingInt(cfg.detect_mode)));
+                if (self.include_detect_mode) self.add_combo(x0, &y, split, field_w, row_h, gap, .detect_mode, locale.tr(.auto_detection), self.options(locale, &.{ .windows_controls, .whole_windows, .smart_ui_elements }), @intCast(@backingInt(cfg.detect_mode)));
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rotate_sel, locale.tr(.allow_rotating_capture_selection), cfg.rotate_selection);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .remember_tools, locale.tr(.remember_last_annotation_tool_styles), cfg.remember_tools);
 
@@ -387,7 +409,7 @@ pub const PrefsUi = struct {
             },
             2 => {
                 // PG_PIN
-                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_top, locale.tr(.keep_pinned_windows_always_on), cfg.pin_always_on_top);
+                if (self.include_pin_top) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_top, locale.tr(.keep_pinned_windows_always_on), cfg.pin_always_on_top);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_text, locale.tr(.allow_pinning_plain_clipboard_text), cfg.pin_text_enabled);
             },
             3 => {
@@ -418,13 +440,15 @@ pub const PrefsUi = struct {
                         y += row_h + gap;
                     }
                 }
-                if (cfg.rec_format == .mp4) {
-                    const audio = self.options(locale, &.{ .silent, .system_audio, .microphone, .system_and_microphone });
-                    self.add_combo(x0, &y, split, field_w, row_h, gap, .rec_audio, locale.tr(.audio), audio, @intCast(cfg.rec_audio));
+                if (self.include_recording_extras) {
+                    if (cfg.rec_format == .mp4) {
+                        const audio = self.options(locale, &.{ .silent, .system_audio, .microphone, .system_and_microphone });
+                        self.add_combo(x0, &y, split, field_w, row_h, gap, .rec_audio, locale.tr(.audio), audio, @intCast(cfg.rec_audio));
+                    }
+                    self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_border, locale.tr(.show_recording_area_border), cfg.rec_border);
+                    self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_cursor, locale.tr(.capture_mouse_cursor), cfg.rec_cursor);
+                    if (cfg.rec_cursor and self.click_effects_available) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_click_fx, locale.tr(.highlight_mouse_clicks), cfg.rec_click_fx);
                 }
-                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_border, locale.tr(.show_recording_area_border), cfg.rec_border);
-                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_cursor, locale.tr(.capture_mouse_cursor), cfg.rec_cursor);
-                if (cfg.rec_cursor and self.click_effects_available) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rec_click_fx, locale.tr(.highlight_mouse_clicks), cfg.rec_click_fx);
                 y += dip(scale, 4);
                 self.add_button(x0, &y, btn_w, row_h, gap, .rec_jump_keys, locale.tr(.set_recording_hotkey));
             },
@@ -502,13 +526,15 @@ pub const PrefsUi = struct {
                     y += row_h + gap;
                 }
                 y += dip(scale, 8);
-                if (!self.include_permissions_page) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .hk_fullscreen, locale.tr(.yield_global_hotkeys_while_a), cfg.yield_hotkey_fullscreen);
-                self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.yield_apps), locale.tr(.yield_apps_hint));
-                const apply_w = dip(scale, 110);
-                self.field = .apply_field;
-                self.field_rect = .{ .left = x0, .top = y, .right = x0 + pane_w - apply_w - gap, .bottom = y + row_h };
-                self.add_button(x0 + pane_w - apply_w, &y, apply_w, row_h, gap, .field_apply, locale.tr(.apply));
-                y += dip(scale, 10);
+                if (self.include_global_yield) {
+                    if (!self.include_permissions_page) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .hk_fullscreen, locale.tr(.yield_global_hotkeys_while_a), cfg.yield_hotkey_fullscreen);
+                    self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.yield_apps), locale.tr(.yield_apps_hint));
+                    const apply_w = dip(scale, 110);
+                    self.field = .apply_field;
+                    self.field_rect = .{ .left = x0, .top = y, .right = x0 + pane_w - apply_w - gap, .bottom = y + row_h };
+                    self.add_button(x0 + pane_w - apply_w, &y, apply_w, row_h, gap, .field_apply, locale.tr(.apply));
+                    y += dip(scale, 10);
+                }
                 self.add_heading(x0, &y, pane_w, scale, locale.tr(.p_gestures));
                 const gestures = [_]struct { i18n.StringId, []const u8 }{
                     .{ .sc_window, locale.tr(.k_click) },
@@ -543,14 +569,18 @@ pub const PrefsUi = struct {
             8 => {
                 // PG_UPDATE
                 self.add_heading_help(platform, x0, &y, pane_w, scale, std.fmt.bufPrint(&self.version_label, "{s}  {s}", .{ locale.tr(.current_version), config.product }) catch config.product, locale.tr(.only_checks_the_latest_version));
-                self.add_button_pair(x0, &y, pane_w, row_h, gap, scale, .upd_check, locale.tr(.check_now), .upd_install, locale.tr(.update_now));
-                self.widgets[self.widget_count - 2].enabled = !self.update.running();
-                self.widgets[self.widget_count - 1].enabled = self.update.ready();
-                self.add_text(x0, &y, pane_w, scale, self.update.description(locale));
-                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .upd_auto, std.mem.span(i18n.text(locale.language, .pref_auto_update)), cfg.auto_update);
-                switch (self.update.status) {
-                    .network_error, .invalid, .install_error => self.add_button(x0, &y, btn_w, row_h, gap, .upd_manual, locale.tr(.download_manually)),
-                    else => {},
+                if (self.include_in_app_update) {
+                    self.add_button_pair(x0, &y, pane_w, row_h, gap, scale, .upd_check, locale.tr(.check_now), .upd_install, locale.tr(.update_now));
+                    self.widgets[self.widget_count - 2].enabled = !self.update.running();
+                    self.widgets[self.widget_count - 1].enabled = self.update.ready();
+                    self.add_text(x0, &y, pane_w, scale, self.update.description(locale));
+                    self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .upd_auto, std.mem.span(i18n.text(locale.language, .pref_auto_update)), cfg.auto_update);
+                    switch (self.update.status) {
+                        .network_error, .invalid, .install_error => self.add_button(x0, &y, btn_w, row_h, gap, .upd_manual, locale.tr(.download_manually)),
+                        else => {},
+                    }
+                } else {
+                    self.add_button(x0, &y, btn_w, row_h, gap, .upd_manual, locale.tr(.download_manually));
                 }
             },
             9 => {
