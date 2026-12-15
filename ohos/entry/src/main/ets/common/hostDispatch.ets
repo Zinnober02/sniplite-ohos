@@ -1,0 +1,256 @@
+// host(op, json, id) 的受理处：解析请求、分派到各实现、把结果或错误经 hostResult 交回 native。
+// native 在 UI 线程同步调用这里；这里立刻返回，异步工作完成后调 hostResult。
+
+import { promptAction } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import sniplite from 'libsniplite.so';
+import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
+import {
+  CancelledError,
+  DialogWindowResult,
+  EmptyResult,
+  ErrorResult,
+  FontsResult,
+  HotkeyConflictRow,
+  HotkeysResult,
+  JsonObject,
+  PickFolderResult,
+  SavePathResult,
+  WindowIdResult,
+  WindowListResult,
+  WindowInfoRow,
+  WindowSnapshotResult,
+  boolField,
+  intField,
+  intListField,
+  objectListField,
+  optionalBoolField,
+  optionalIntField,
+  optionalStringField,
+  parseJsonObject,
+  rectField,
+  stringField,
+} from './protocol';
+import { abilityContext, hasUiContext, uiContext } from './appState';
+import {
+  SnipWindow,
+  createFloatWindow,
+  createWindowFromRequest,
+  defaultDisplayId,
+  destroyWindow,
+  listMainWindows,
+  setWindowRect,
+  setWindowTopmost,
+  setWindowVisible,
+  snapshotWindows,
+  windowIdField,
+} from './windowStore';
+import { pickFolder, savePath } from './pickers';
+import { HotkeyBinding, HotkeyConflict, bindingsFromRequest, registerHotkeys } from './hotkeys';
+import { ImeRect, setImeCaret } from './ime';
+import { applyStatusBar } from './statusbar';
+
+function isNotification(op: string): boolean {
+  return op === 'imeCaret' || op === 'notify' || op === 'quit' || op === 'statusBar';
+}
+
+function answer(id: number, ok: boolean, json: string): void {
+  const resolved: boolean = sniplite.hostResult(id, ok, json);
+  if (!resolved) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'hostResult(id=%{public}d, ok=%{public}s) 没有等待中的请求', id, ok ? 'true' : 'false');
+  }
+}
+
+function showToast(text: string): void {
+  if (!hasUiContext()) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'notify：UIContext 还没有就绪，提示只写进 hilog');
+    return;
+  }
+  const options: promptAction.ShowToastOptions = { message: text, duration: 1500 };
+  try {
+    uiContext().getPromptAction().showToast(options);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'notify：显示提示失败：%{public}s', describeError(error));
+  }
+}
+
+function requestQuit(): void {
+  const context = abilityContext();
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'quit：结束应用');
+  context.terminateSelf().catch((error: Object): void => {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'quit：terminateSelf 失败：%{public}s', describeError(error));
+  });
+}
+
+// 通知类 op：没有请求编号，结果不回传；失败只写 hilog。
+function handleNotification(op: string, json: string): void {
+  const request: JsonObject = parseJsonObject(json, op);
+  if (op === 'imeCaret') {
+    const displayId: number = intField(request, 'displayId', op);
+    const rect: number[] = rectField(request, 'rect', op);
+    const visible: boolean = boolField(request, 'visible', op);
+    const caret: ImeRect = { left: rect[0], top: rect[1], right: rect[2], bottom: rect[3] };
+    const accepted: boolean = setImeCaret(displayId, visible ? caret : null);
+    if (!accepted) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'imeCaret：屏幕 %{public}d 上没有承载输入法的页面', displayId);
+    }
+    return;
+  }
+  if (op === 'notify') {
+    const text: string = stringField(request, 'text', op);
+    const level: string = stringField(request, 'level', op);
+    if (level === 'error') {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'notify（error）：%{public}s', text);
+    } else if (level === 'info') {
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'notify（info）：%{public}s', text);
+    } else {
+      throw new Error(`notify.level: 只能是 info 或 error，收到 ${level}`);
+    }
+    showToast(text);
+    return;
+  }
+  if (op === 'quit') {
+    requestQuit();
+    return;
+  }
+  if (op === 'statusBar') {
+    const visible: boolean = boolField(request, 'visible', op);
+    const requested: string | undefined = optionalStringField(request, 'tooltip', op);
+    const tooltip: string = requested === undefined ? '' : requested;
+    applyStatusBar(visible, tooltip).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'statusBar op 失败：%{public}s', describeError(error));
+    });
+    return;
+  }
+  throw new Error(`不认识的 op：${op}`);
+}
+
+// confirm / chooseColor：只建窗并把 surface 交给 native，界面与结果都由 native 决定。
+async function createDialogWindow(role: string, request: JsonObject, what: string): Promise<SnipWindow> {
+  const requestedDisplay: number | undefined = optionalIntField(request, 'displayId', what);
+  const displayId: number = requestedDisplay === undefined ? defaultDisplayId() : requestedDisplay;
+  const rect: number[] = rectField(request, 'rect', what);
+  return createFloatWindow(role, displayId, rect, false, false, what);
+}
+
+function systemFontFamilies(): string[] {
+  if (!hasUiContext()) {
+    throw new Error('fonts：UIContext 还没有就绪');
+  }
+  const families: string[] = uiContext().getFont().getSystemFontList();
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'fonts：系统字体 %{public}d 个', families.length);
+  return families;
+}
+
+// 异步 op 的实现：成功回结果对象，失败抛出（CancelledError 带 cancelled 标记）。
+async function runRequest(op: string, json: string): Promise<Object> {
+  const request: JsonObject = parseJsonObject(json, op);
+  if (op === 'createWindow') {
+    const created: SnipWindow = await createWindowFromRequest(request, op);
+    const result: WindowIdResult = { windowId: created.windowId };
+    return result;
+  }
+  if (op === 'destroyWindow') {
+    await destroyWindow(windowIdField(request, op), op);
+    const result: EmptyResult = {};
+    return result;
+  }
+  if (op === 'setWindowRect') {
+    const windowId: number = windowIdField(request, op);
+    const rect: number[] = rectField(request, 'rect', op);
+    await setWindowRect(windowId, rect, op);
+    const result: EmptyResult = {};
+    return result;
+  }
+  if (op === 'setWindowVisible') {
+    const windowId: number = windowIdField(request, op);
+    const visible: boolean = boolField(request, 'visible', op);
+    await setWindowVisible(windowId, visible, op);
+    const result: EmptyResult = {};
+    return result;
+  }
+  if (op === 'setWindowTopmost') {
+    const windowId: number = windowIdField(request, op);
+    const topmost: boolean = boolField(request, 'topmost', op);
+    await setWindowTopmost(windowId, topmost, op);
+    const result: EmptyResult = {};
+    return result;
+  }
+  if (op === 'savePath') {
+    const requested: string | undefined = optionalStringField(request, 'suggestedName', op);
+    const result: SavePathResult = await savePath(requested === undefined ? '' : requested);
+    return result;
+  }
+  if (op === 'pickFolder') {
+    const requested: string | undefined = optionalStringField(request, 'initialPath', op);
+    const result: PickFolderResult = await pickFolder(requested === undefined ? '' : requested);
+    return result;
+  }
+  if (op === 'windowList') {
+    const rows: WindowInfoRow[] = await listMainWindows();
+    const result: WindowListResult = { windows: rows };
+    return result;
+  }
+  if (op === 'windowSnapshot') {
+    const windowIds: number[] = intListField(request, 'windowIds', op);
+    const requested: boolean | undefined = optionalBoolField(request, 'useCache', op);
+    const useCache: boolean = requested === undefined ? true : requested;
+    const result: WindowSnapshotResult = await snapshotWindows(windowIds, useCache);
+    return result;
+  }
+  if (op === 'fonts') {
+    const result: FontsResult = { families: systemFontFamilies() };
+    return result;
+  }
+  if (op === 'hotkeys') {
+    const bindings: HotkeyBinding[] = bindingsFromRequest(objectListField(request, 'bindings', op), op);
+    const conflicts: HotkeyConflict[] = await registerHotkeys(bindings);
+    const rows: HotkeyConflictRow[] = [];
+    for (let index = 0; index < conflicts.length; index++) {
+      const conflict: HotkeyConflict = conflicts[index];
+      const row: HotkeyConflictRow = { slot: conflict.slot, combo: conflict.combo, owners: conflict.owners };
+      rows.push(row);
+    }
+    const result: HotkeysResult = { conflicts: rows };
+    return result;
+  }
+  if (op === 'confirm') {
+    const created: SnipWindow = await createDialogWindow('confirm', request, op);
+    const result: DialogWindowResult = { windowId: created.windowId, surfaceId: created.surfaceId };
+    return result;
+  }
+  if (op === 'chooseColor') {
+    const created: SnipWindow = await createDialogWindow('color', request, op);
+    const result: DialogWindowResult = { windowId: created.windowId, surfaceId: created.surfaceId };
+    return result;
+  }
+  throw new Error(`unknown op: ${op}`);
+}
+
+// 交给 native 的 host 对象调用的入口。通知类 op 的 id 是 0；异步 op 的 id 为正整数。
+export function dispatchHostOp(op: string, json: string, id: number): void {
+  if (isNotification(op)) {
+    if (id !== 0) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '通知类 op %{public}s 收到了请求编号 %{public}d，按通知处理', op, id);
+    }
+    try {
+      handleNotification(op, json);
+    } catch (error) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '通知类 op %{public}s 处理失败：%{public}s', op, describeError(error));
+    }
+    return;
+  }
+  if (id <= 0) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'op %{public}s 需要正整数请求编号，收到 %{public}d', op, id);
+    return;
+  }
+  runRequest(op, json).then((result: Object): void => {
+    answer(id, true, JSON.stringify(result));
+  }).catch((error: Object): void => {
+    const cancelled: boolean = error instanceof CancelledError;
+    const text: string = describeError(error);
+    hilog.error(LOG_DOMAIN, LOG_TAG, 'op %{public}s（id=%{public}d）失败：%{public}s', op, id, text);
+    const failure: ErrorResult = cancelled ? { error: text, cancelled: true } : { error: text };
+    answer(id, false, JSON.stringify(failure));
+  });
+}

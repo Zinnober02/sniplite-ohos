@@ -36,20 +36,28 @@ native 用 `napi_create_reference` 持有这个对象，装好 `snip_platform_t`
 
 ### attachSurface(surfaceId: string, windowId: number, displayId: number, kind: string): boolean
 
-XComponent 交出它的 surface 与所在窗口。`kind` 取 `main`（EntryAbility 主窗）、`overlay`（覆盖窗）、`pin`（贴图窗）、`settings`（设置窗）。
-当前（T1）没有接合成器：只在 hilog 记一行 ERROR 并返回 `false`。T2 的 `compositor.zig` 用 `OH_NativeWindow_CreateNativeWindowFromSurfaceId` 建原生窗口与交换链后替换。
+页面交出一个 surfaceId 与所属窗口。`surfaceId` 由 ArkTS 自己起（同一窗口内唯一，形如 `w<windowId>`），
+`kind` 与所在窗口的 role 相同：`main`（EntryAbility 主窗）、`overlay`、`pin`、`settings`、`record`、`confirm`、`color`。
+surface 本身来自 native 自己建的 XComponent 节点（设备没有 `libnative_window.so`，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 不可用）：
+页面用 `ContentSlot(NodeContent)` 交出节点槽位，native 在 `compositor.zig` 里登记 surfaceId 与窗口的对应关系，经 ArkUI NDK 的 SurfaceHolder 回调拿 surface，并接收 touch/mouse/key/focus/axis 事件。
+
+### setNode(surfaceId: string, nodeContent: NodeContent): boolean
+
+页面把节点槽位交给 native（必须在同一个 surfaceId 的 `attachSurface` 之后调用）。
+native 往这个 `NodeContent` 里挂自己建的 XComponent 节点并登记节点事件；节点由 native 建是平台要求（ArkTS 自建节点调 `registerNodeEvent` 报 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`）。
+surfaceId 没有登记过、或者节点创建失败时返回 `false` 并写 hilog。
 
 ### detachSurface(surfaceId: string): boolean
 
-页面销毁时调用。没有登记过的 surfaceId 返回 `false`。当前返回 `false`（T2）。
+页面销毁时调用。没有登记过的 surfaceId 返回 `false`。
 
 ### surfaceResized(surfaceId: string, width: number, height: number): boolean
 
-XComponent 尺寸变化，`width`、`height` 为非负整数像素。当前返回 `false`（T2）。
+窗口尺寸变化，`width`、`height` 为非负整数像素。native 从 SurfaceHolder 回调就能拿到尺寸，这个入口保留给其他调用方。
 
 ### windowReady(windowId: number): boolean
 
-ArkTS 在窗口显示之后（`showWindow` 完成、页面加载完）调用，native 记录窗口就绪后才向它提交帧。当前返回 `false`（T2）。
+ArkTS 在窗口显示之后（`showWindow` 完成、页面加载完、surface 与节点已交出）调用，native 以它作为可呈现的判据。主窗口由页面在 `attachSurface` 与 `setNode` 成功后调用，浮动窗口由建窗方在页面交出 surface 后调用。当前（T1）返回 `false`，T2 接入合成器后生效。
 
 ### hotkey(slot: number): boolean
 
@@ -104,14 +112,14 @@ interface Host {
 - `id`：通知类 op 为 0；异步 op 为正整数。native 从 1 起分配，跳过正在等待的编号，同时最多 64 个。ArkTS 把 id 原样交回 `hostResult(id, ok, json)`。
 - ok=true 时 `json` 是结果对象；ok=false 时是 `{"error":"...","cancelled":true|false}`。`cancelled` 只在用户取消（选择器、确认窗）时出现。
 - `host()` 抛异常：native 记 ERROR，取消该请求，不重试。
-- ArkTS 收到不认识的 op：记 ERROR；`id` 大于 0 时回 `hostResult(id, false, {"error":"unknown op"})`。
+- ArkTS 收到不认识的 op：记 ERROR；`id` 大于 0 时回 `hostResult(id, false, {"error":"unknown op: <op>"})`。
 - `json` 一律是 UTF-8 JSON 对象。整数字段是普通 JSON number。坐标与尺寸是物理像素，与 `snip_display_t.bounds` 同一套坐标系，左上原点，矩形写作 `[left, top, right, bottom]`。
 
 ## 4. op 清单（native 到 ArkTS）
 
 | op | 类别 | 请求 json | 成功结果 | 调用方 |
 | --- | --- | --- | --- | --- |
-| createWindow | 异步 | `{"role":"overlay"\|"pin"\|"settings","displayId":N,"rect":[l,t,r,b],"immersive":bool,"topmost":bool}` | `{"windowId":N}` | T2 覆盖窗、T6 贴图与设置窗 |
+| createWindow | 异步 | `{"role":"overlay"\|"pin"\|"settings"\|"record"\|"confirm"\|"color"\|任意 Role,"displayId":N,"rect":[l,t,r,b],"immersive":bool,"topmost":bool}` | `{"windowId":N}` | T2 覆盖窗与录屏条、T3 对话框窗、T6 贴图与设置窗 |
 | destroyWindow | 异步 | `{"windowId":N}` | `{}` | 同上 |
 | setWindowRect | 异步 | `{"windowId":N,"rect":[l,t,r,b]}` | `{}` | T6 贴图移动与缩放 |
 | setWindowVisible | 异步 | `{"windowId":N,"visible":bool}` | `{}` | T2、T6 |
@@ -125,21 +133,29 @@ interface Host {
 | imeCaret | 通知 | `{"displayId":N,"rect":[l,t,r,b],"visible":bool}` | 无 | T3、T4 `ime_set_caret` |
 | notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | T4、T3（自动保存结果） |
 | quit | 通知 | `{}` | 无 | `request_quit` 钩子 |
-| confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `confirm_exit` 钩子 |
-| chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `choose_color` 钩子 |
+| confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`confirm_exit`） |
+| chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`choose_color`） |
 | statusBar | 通知 | `{"visible":bool,"tooltip":"..."}` | 无 | T4 |
 
 各 op 的细节：
 
-- `createWindow`：`role=overlay` 是 `WindowType.TYPE_FLOAT` 覆盖窗，铺满 `displayId` 的屏幕，`immersive` 为真时隐藏装饰并全屏沉浸，`rect` 可省略；`role=pin` 与 `role=settings` 必须给 `rect`（物理像素，屏幕坐标），`topmost` 为真时置顶（需要 `WINDOW_TOPMOST`）。ArkTS 建窗、`showWindow` 之后回 `windowId`；那个窗口页面里的 XComponent 再经 `attachSurface` 交 surface，`kind` 与 `role` 对应。
-- `destroyWindow`：窗口原本就不存在也回 ok=true。
-- `savePath`：ArkTS 用文件保存 picker 建出目标文件，`fs.openSync(uri, READ_WRITE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
-- `pickFolder`：ArkTS 用目录 picker 选目录，做 `persistPermission` 与 `activatePermission`，把 URI 换成真实路径回给 native。
-- `windowSnapshot`：`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），对应窗口拿不到快照时该位置是 null。native 读完删除文件。
-- `hotkeys`：ArkTS 用 `inputConsumer.on('hotkeyChange')` 注册，按下时调 `sniplite.hotkey(slot)`；冲突用 `getAllSystemHotkeys()` 判定，`conflicts` 为空表示全部注册成功。
-- `imeCaret`：ArkTS 把承载输入法的可编辑节点移到 `rect` 并把焦点交给输入法，`visible=false` 时收回焦点。
-- `confirm` / `chooseColor`：op 只代表"建窗"，成功结果是窗口信息；用户的选择由 native 自绘对话框判定，不再经本 op 的 hostResult 回传。ArkTS 用请求里的 `displayId` 与 `rect`（物理像素、窗口内容区大小）建 `WindowType.TYPE_FLOAT` 窗口（role=`confirm`/`color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")` 后调 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`；建窗失败回 `hostResult(id, false, {"error":"..."})`。页面不画对话框内容。详见第 6 节。
-- `savePath`：`suggestedName` 带扩展名（`png` 或 `jpg`，由核心 `save_jpeg` 设置决定）。ArkTS 把 `newFileNames` 设为该名字，并用 `DocumentSaveOptions.fileSuffixChoices` 只允许这一个扩展名；返回的 `uri` 扩展名必须与 `suggestedName` 一致，否则 native 按保存失败处理。
+
+- `createWindow`：`role` 是任意非空字符串（`main` 保留给 EntryAbility 主窗，不能传），一律建 `WindowType.TYPE_FLOAT` 窗口：建窗后按矩形 `moveWindowTo` 加 `resize`，装 `pages/FloatWindow`，再 `showWindow`。`role=overlay` 铺满 `displayId` 的屏幕（`rect` 可省略，给了也会被整屏覆盖），`role=pin`、`role=settings`、`role=record`、`role=confirm`、`role=color` 必须给 `rect`（物理像素，屏幕坐标；录屏条是小窗）。`displayId` 省略时用主窗口所在屏幕。`immersive` 默认对 overlay 为真，其余默认假：为真时 `setWindowLayoutFullScreen(true)` 加 `setImmersiveModeEnabledState(true)`（2in1 上 `setWindowSystemBarEnable` 与 `setWindowDecorVisible` 不可用，TYPE_FLOAT 本身就无标题栏）。`topmost` 对 TYPE_FLOAT 由窗口类型保证（`setWindowTopmost` 只收主窗口），只记一行 hilog。窗口页面在 `aboutToAppear` 里以窗口编号生成 `surfaceId`（`w<windowId>`），调 `attachSurface` 与 `setNode`，`kind` 等于 `role`；建窗方等页面把 surface 与节点交出来（8 秒超时）之后回 `windowId` 并调 `windowReady`。`createWindow` 失败（包括没有 `SYSTEM_FLOAT_WINDOW` 权限导致的拒绝）回 ok=false，错误里带平台错误码与原因。
+- `destroyWindow`：窗口原本就不存在也回 ok=true；主窗口不能经它销毁（回 ok=false）。
+- `setWindowRect`：`moveWindowTo` 加 `resize`；`rect` 的宽高必须为正。
+- `setWindowVisible`：`visible=true` 调 `showWindow`，`false` 调 `minimize`（对 TYPE_FLOAT 是隐藏，`showWindow` 恢复；对主窗是最小化）。
+- `setWindowTopmost`：主窗口调 `setWindowTopmost`（需要 `WINDOW_TOPMOST`，声明的 system_grant 权限）；TYPE_FLOAT 窗口本身在普通窗口之上，按已置顶处理并写 hilog。
+- `savePath`：ArkTS 用文件保存 picker 建出目标文件，`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
+- `pickFolder`：ArkTS 用目录 picker 选目录（`initialPath` 能换成 `file://docs` 下的 URI 时作为 `defaultFilePathUri` 并开 `authMode`，否则从默认位置打开并记 WARN），做 `persistPermission`（完整模式失败退回读写并记 WARN）与 `activatePermission`，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
+- `windowList`：`window.getAllMainWindowInfo()` 的结果原样铺成 `{displayId, windowId, showing, label}`。
+- `windowSnapshot`：`window.getMainWindowSnapshot(windowIds, {useCache})`；`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），BGRA 交换通道、其他格式用 `createPixelMap` 转成 RGBA；对应窗口拿不到快照时该位置是 null。native 读完删除文件。
+- `fonts`：`UIContext.getFont().getSystemFontList()` 的字体名单。
+- `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键`（解析不出或用了 Cmd）。启动时 ArkTS 用方案第 5 节的默认表（抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、长截图 Ctrl+Shift+L 槽位 9、录屏 Ctrl+Shift+R 槽位 6、取色 Ctrl+Shift+C 槽位 5、隐藏/显示贴图 Ctrl+Shift+H 槽位 4）调同一个注册函数，冲突写 WARN。
+- `imeCaret`：ArkTS 找到 `displayId` 上承载输入法的页面（优先 kind=overlay，否则该屏窗口编号最大的页面），把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。页面上没有承载节点时写 WARN。
+- `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建 `WindowType.TYPE_FLOAT` 窗口（role 分别是 `confirm` 与 `color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
+- `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
+- `quit`：`UIAbilityContext.terminateSelf()`；失败记 ERROR。
+- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`拾影` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发核心动作。左键面板由 `StatusBarViewAbility`（type `statusBarView`）承载，系统在独立进程里起它，所以面板按钮把动作编号放进 want 参数 `snipliteAction` 启动 `EntryAbility`，主进程的 `EntryAbility.onCreate` / `onNewWant` 把它交给 `appState.requestAction`，由主窗页面装的 sink 调 `sniplite.action(command)`；右键菜单点击事件在主进程监听，直接走同一个 sink。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
 
 ## 5. 时序
 
@@ -152,6 +168,10 @@ sequenceDiagram
     N->>N: snip_core_init
     N-->>A: true
     A->>N: attachSurface(surfaceId, windowId, displayId, kind)
+    N-->>A: boolean
+    A->>N: setNode(surfaceId, nodeContent)
+    N-->>A: boolean
+    A->>N: windowReady(windowId)
     N-->>A: boolean
     Note over N: 钩子要异步等 ArkTS 时（例如 createWindow）
     N->>A: host(op, json, id)
@@ -176,21 +196,24 @@ sequenceDiagram
 
 `image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话并恢复覆盖窗）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由 T5 通过 `image.setSaveDoneHandler` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish`）。
 
+窗口被系统或用户关掉时按取消处理。
+
 ## 7. 当前实现状态与归属
 
-| 边界 | T1 结束时 | 后续实现位置 |
+| 边界 | 状态 | 实现位置 |
 | --- | --- | --- |
 | start / stop | 已实现（核心初始化、host 引用、进程状态） | — |
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
-| attachSurface / detachSurface / surfaceResized / windowReady | 显式返回 `false` 并写 hilog | T2 `compositor.zig` |
+| attachSurface / setNode / detachSurface / surfaceResized / windowReady | T1 脚手架显式返回 `false`；T2 的 `compositor.zig` 经 SurfaceHolder 接 surface 并收节点事件 | T2 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
-| op 的 ArkTS 侧实现（第 4 节全部） | 未实现；页面收到 op 记 ERROR 并按失败回复 | T4 |
+| op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets` | T4 |
+| ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏扩展 Ability | 已实现（`ohos/entry/src/main/ets/`） | T4 |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
 | 文本钩子 `text_measure` / `text_rasterize` / `list_fonts` | T3：OH_Drawing typography 输出 8 位 alpha mask，`fonts` op 回填字体族缓存 | `text.zig` |
 | 剪贴板钩子与读取 | T3：OH_Pasteboard + UDMF 写文本/图像（PixelMap，BGRA 预乘）；`clipboard.readImage` / `readText` 供 T6 贴剪贴板用，读取需要 `READ_PASTEBOARD`，未授权时显式失败并写 hilog | `clipboard.zig` |
 | 图像保存钩子 | T3：PNG/JPEG 走 OH_ImagePackerNative（按 fd 写文件），BMP 自写 32 位；自动保存按核心命名规则落在 `filesDir`（`snip_core_set_pictures`）；`image_save_dialog` 异步见第 6 节；`image.pickFolder(recording)` 供 T6 设置页 | `image.zig` |
 | 对话框钩子 `confirm_exit` / `choose_color` | T3：两阶段 + native 自绘窗，见第 6 节 | `dialogs.zig` |
-| 其余平台钩子 | 空指针，核心按空判定禁用 | 方案第 6 节与第 10 节的任务划分 |
+| 其余平台钩子 | 空指针，核心按空判定禁用；按方案第 6 节与第 10 节的任务划分逐个接入 | T2、T3、T5、T6 |
 
 ## 8. 构建与检查
 
