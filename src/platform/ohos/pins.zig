@@ -1201,3 +1201,60 @@ pub fn setDefaultTopmost(top: bool) void {
 comptime {
     if (@sizeOf(NativeSettings) != 44) @compileError("NativeSettings 的布局与 snip_settings_t 不一致");
 }
+
+// ---- 测试 ------------------------------------------------------------------
+
+test "窗口矩形随缩放变化，最小 8 像素" {
+    const rect = frameForSize(100, 50, 2.0, 10, 20);
+    try std.testing.expectEqual(@as(i32, 10), rect.left);
+    try std.testing.expectEqual(@as(i32, 20), rect.top);
+    try std.testing.expectEqual(@as(i32, 210), rect.right);
+    try std.testing.expectEqual(@as(i32, 120), rect.bottom);
+    const tiny = frameForSize(4, 4, 0.05, 0, 0);
+    try std.testing.expectEqual(@as(i32, 8), tiny.width());
+    try std.testing.expectEqual(@as(i32, 8), tiny.height());
+}
+
+test "缩放上限受单边与总像素约束" {
+    var pin = Pin{ .width = 1000, .height = 800 };
+    try std.testing.expectApproxEqAbs(@as(f32, 4.5795), clampZoom(&pin, 16.0), 0.01);
+    pin.width = 4000;
+    pin.height = 4000;
+    try std.testing.expectApproxEqAbs(@as(f32, 1.024), clampZoom(&pin, 4.0), 0.01);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.05), clampZoom(&pin, 0.001), 0.0001);
+}
+
+test "同尺寸渲染按原样拷贝" {
+    const src = [_]u32{ 0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFFFFFFFF };
+    var dst: [4]u32 = undefined;
+    scaleInto(&dst, 2, 2, &src, 2, 2);
+    try std.testing.expectEqualSlices(u32, &src, &dst);
+}
+
+test "缩放渲染保留纯色图像" {
+    const src = [_]u32{ 0xFF203040, 0xFF203040, 0xFF203040, 0xFF203040, 0xFF203040, 0xFF203040 };
+    var dst: [24]u32 = undefined;
+    scaleInto(&dst, 6, 4, &src, 3, 2);
+    for (dst) |pixel| try std.testing.expectEqual(@as(u32, 0xFF203040), pixel);
+}
+
+test "抓取角只在窗口四角" {
+    const pin = Pin{ .frame = .{ .left = 0, .top = 0, .right = 200, .bottom = 100 } };
+    try std.testing.expectEqual(Grip{ .x = 1, .y = 1 }, gripAt(&pin, 2, 2));
+    try std.testing.expectEqual(Grip{ .x = -1, .y = 1 }, gripAt(&pin, 197, 3));
+    try std.testing.expectEqual(Grip{ .x = 1, .y = -1 }, gripAt(&pin, 3, 97));
+    try std.testing.expectEqual(Grip{ .x = -1, .y = -1 }, gripAt(&pin, 197, 97));
+    try std.testing.expectEqual(Grip{}, gripAt(&pin, 100, 50));
+    try std.testing.expectEqual(Grip{}, gripAt(&pin, 2, 50));
+}
+
+test "窗口被挪回屏幕内至少留出抓取边" {
+    const pin = Pin{ .display_bounds = .{ .left = 0, .top = 0, .right = 1000, .bottom = 600 } };
+    // 屏幕右边之外只留一个抓取边的宽度，和 macOS、Windows 的算法一致。
+    const far = keepReachable(&pin, .{ .left = 5000, .top = 4000, .right = 5100, .bottom = 4100 });
+    try std.testing.expectEqual(@as(i32, 1000 + (100 - grip)), far.right);
+    try std.testing.expectEqual(@as(i32, 600 + (100 - grip)), far.bottom);
+    const near = keepReachable(&pin, .{ .left = -300, .top = -50, .right = -200, .bottom = 50 });
+    try std.testing.expectEqual(@as(i32, grip), near.right);
+    try std.testing.expectEqual(@as(i32, -50), near.top);
+}

@@ -75,7 +75,7 @@ pub fn configRead(path_z: [*:0]const u8, size: *usize) ?[*]u8 {
         return null;
     }
     size.* = used;
-    if (used == 0) std.log.warn("配置文件为空：{s}", .{std.mem.span(path_z)});
+    std.log.info("读取配置文件 {s}（{d} 字节）", .{ std.mem.span(path_z), used });
     return buffer;
 }
 

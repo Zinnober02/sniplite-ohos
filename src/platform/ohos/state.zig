@@ -390,6 +390,14 @@ pub fn sessionDisplay(index: i32) ?SessionDisplay {
     return session_displays[slot];
 }
 
+// ---- 整帧呈现 --------------------------------------------------------------
+//
+// 贴图窗与设置窗的画面去向：compositor.zig 的 Vulkan 路径在 platform.start 里挂上
+// 这个函数指针，把 width x height 的 BGRA 整帧显示到 surfaceId 对应的窗口上。
+// 为空表示呈现方还没有接上，surface.zig 会显式失败并写 hilog。
+
+pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
+
 // ---- 剪贴板读取 -----------------------------------------------------------
 //
 // 系统剪贴板的读取由 clipboard.zig 实现，platform.zig 的 start 里挂上这两个

@@ -810,6 +810,22 @@ fn findInt(json: []const u8, key: []const u8) ?i64 {
     return std.fmt.parseInt(i64, json[at..end], 10) catch null;
 }
 
+// ---- 测试 ------------------------------------------------------------------
+
+test "从 op 结果里读整数字段" {
+    try std.testing.expectEqual(@as(?i64, 42), findInt("{\"windowId\":42}", "windowId"));
+    try std.testing.expectEqual(@as(?i64, 7), findInt("{ \"windowId\" : 7 }", "windowId"));
+    try std.testing.expectEqual(@as(?i64, -3), findInt("{\"a\": -3, \"b\":1}", "a"));
+    try std.testing.expectEqual(@as(?i64, null), findInt("{}", "windowId"));
+    try std.testing.expectEqual(@as(?i64, null), findInt("{\"windowId\":\"x\"}", "windowId"));
+}
+
+test "从 op 结果里读字符串字段" {
+    try std.testing.expectEqualStrings("/data/storage/el2/base/files", findString("{\"path\":\"/data/storage/el2/base/files\"}", "path").?);
+    try std.testing.expect(findString("{}", "path") == null);
+    try std.testing.expect(findString("{\"path\":\"a\\\\b\"}", "path") == null);
+}
+
 // 从 op 结果的 json 里取一个字符串字段的值（不含两边的引号）。
 fn findString(json: []const u8, key: []const u8) ?[]const u8 {
     var quoted_buffer: [48]u8 = undefined;

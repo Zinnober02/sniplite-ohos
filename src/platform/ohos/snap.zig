@@ -91,6 +91,34 @@ fn areaOf(rect: types.Rect) i64 {
     return @as(i64, rect.width()) * @as(i64, rect.height());
 }
 
+// ---- 测试 ------------------------------------------------------------------
+
+test "候选矩形按面积从小到大插入并去重" {
+    var rects: [types.MAX_SNAP_RECTS]types.Rect = undefined;
+    var count: usize = 0;
+    addCandidate(&rects, &count, .{ .left = 0, .top = 0, .right = 100, .bottom = 100 });
+    addCandidate(&rects, &count, .{ .left = 10, .top = 10, .right = 40, .bottom = 40 });
+    addCandidate(&rects, &count, .{ .left = 10, .top = 10, .right = 40, .bottom = 40 });
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expectEqual(@as(i32, 10), rects[0].left);
+    try std.testing.expectEqual(@as(i32, 0), rects[1].left);
+    // 后一个候选必须包含前一个，核心的嵌套判定才收。
+    try std.testing.expect(rects[1].intersect(rects[0]).equals(rects[0]));
+}
+
+test "候选表满了以后仍然保持从小到大" {
+    var rects: [types.MAX_SNAP_RECTS]types.Rect = undefined;
+    var count: usize = 0;
+    for (0..types.MAX_SNAP_RECTS) |i| {
+        const side: i32 = @intCast((types.MAX_SNAP_RECTS - i) * 4);
+        addCandidate(&rects, &count, .{ .left = 0, .top = 0, .right = side, .bottom = side });
+    }
+    try std.testing.expectEqual(@as(usize, types.MAX_SNAP_RECTS), count);
+    for (1..count) |i| {
+        try std.testing.expect(rects[i].width() >= rects[i - 1].width());
+    }
+}
+
 // 平台钩子。
 pub fn snapQueryHook(
     _: ?*anyopaque,
