@@ -14,6 +14,10 @@ const std = @import("std");
 // 跨目录的源码走 Zig 构建图里的具名模块：ohos 目录之外的相对路径不允许 @import。
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const text = @import("text.zig");
+const clipboard = @import("clipboard.zig");
+const image = @import("image.zig");
+const dialogs = @import("dialogs.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -22,6 +26,9 @@ extern "c" fn snip_core_version() [*:0]const u8;
 extern "c" fn snip_core_on_hotkey(slot: u32) void;
 extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) void;
 extern "c" fn snip_core_on_action(action: c_int) void;
+extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
+extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
+extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 
 const Timespec = extern struct {
     sec: i64,
@@ -48,19 +55,59 @@ fn hdrOutput(_: ?*anyopaque, _: ?[*]const u8, _: usize, _: i32, _: ?[*]const u32
 
 // 装配钩子表并初始化核心。
 pub fn start() bool {
+    text.reset();
+    image.reset();
+    dialogs.reset();
+    dialogs.install();
+    state.clipboard_read_image = clipboard.readImage;
+    state.clipboard_read_text = clipboard.readText;
     vtable = .{
         // context 留空：钩子只使用进程内唯一的 state.runtime。
         .context = null,
         .now_ms = nowMs,
+        .text_measure = text.textMeasure,
+        .text_rasterize = text.textRasterize,
+        .list_fonts = text.listFonts,
+        .clipboard_write_image = clipboard.clipboardWriteImage,
+        .clipboard_write_text = clipboard.clipboardWriteText,
+        .image_save_file = image.imageSaveFile,
+        .image_save_dialog = image.imageSaveDialog,
+        .choose_color = dialogs.chooseColor,
+        .confirm_exit = dialogs.confirmExit,
         .hdr_output = hdrOutput,
     };
-    return snip_core_init(&vtable);
+    if (!snip_core_init(&vtable)) {
+        dialogs.reset();
+        return false;
+    }
+    // 自动保存落在应用沙箱的 files 目录（核心的 pictures 目录）。
+    snip_core_set_pictures(@ptrCast(&state.runtime.files_dir));
+    // 字体族列表是同步钩子要用的，启动时就向 ArkTS 要。
+    text.requestFonts();
+    return true;
 }
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
 pub fn stop() void {
     vtable = .{};
     snip_core_shutdown();
+    dialogs.reset();
+    image.reset();
+    text.reset();
+    state.clipboard_read_image = null;
+    state.clipboard_read_text = null;
+}
+
+// 指针输入转发：先记下触发输入（两阶段重放用），再送核心。
+pub fn onPointer(event: *const types.PointerEvent) void {
+    dialogs.notePointer(event);
+    snip_core_on_pointer(event);
+}
+
+// 键盘输入转发：同上。
+pub fn onKey(event: *const types.KeyEvent) void {
+    dialogs.noteKey(event);
+    snip_core_on_key(event);
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
@@ -90,10 +137,10 @@ pub fn action(command: u32) bool {
 
 // 输入法交来的文本。composing 为真表示预编辑（未提交）文本，核心没有对应状态，
 // 这里返回 false 表示未处理；提交文本直接送核心。
-pub fn textInput(text: []const u8, composing: bool) bool {
+pub fn textInput(utf8: []const u8, composing: bool) bool {
     if (!state.runtime.started) return false;
     if (composing) return false;
-    snip_core_on_text_input(text.ptr, text.len);
+    snip_core_on_text_input(utf8.ptr, utf8.len);
     return true;
 }
 

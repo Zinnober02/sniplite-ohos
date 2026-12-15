@@ -116,17 +116,17 @@ interface Host {
 | setWindowRect | 异步 | `{"windowId":N,"rect":[l,t,r,b]}` | `{}` | T6 贴图移动与缩放 |
 | setWindowVisible | 异步 | `{"windowId":N,"visible":bool}` | `{}` | T2、T6 |
 | setWindowTopmost | 异步 | `{"windowId":N,"topmost":bool}` | `{}` | T6 贴图置顶 |
-| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png"}` | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog` |
-| pickFolder | 异步 | `{"initialPath":"..."}` | `{"path":"/data/storage/..."}` | T3 输出目录 |
+| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png"}` | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog`（`fileSuffixChoices` 只允许 suggestedName 的扩展名） |
+| pickFolder | 异步 | `{"initialPath":"..."}` | `{"path":"/data/storage/..."}` | T3 `image.pickFolder(recording)`，由 T6 设置窗宿主动作码 9/10 调用 |
 | windowList | 异步 | `{}` | `{"windows":[{"displayId":N,"windowId":N,"showing":bool,"label":"..."}]}` | T6 `snap.zig` |
 | windowSnapshot | 异步 | `{"windowIds":[N,...],"useCache":bool}` | `{"images":[{"windowId":N,"width":W,"height":H,"stride":S,"path":"..."} \| null, ...]}` | T6 `snap.zig` |
-| fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts` |
+| fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts`（启动时发一次，缓存后同步枚举） |
 | hotkeys | 异步 | `{"bindings":[{"slot":N,"combo":"Ctrl+Shift+A"}]}` | `{"conflicts":[{"slot":N,"combo":"...","owners":["..."]}]}` | T4、T6 |
 | imeCaret | 通知 | `{"displayId":N,"rect":[l,t,r,b],"visible":bool}` | 无 | T3、T4 `ime_set_caret` |
-| notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | T4 |
+| notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | T4、T3（自动保存结果） |
 | quit | 通知 | `{}` | 无 | `request_quit` 钩子 |
-| confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close"}` | `{"confirmed":bool}` | `confirm_exit` 钩子 |
-| chooseColor | 异步 | `{"initial":"#RRGGBB"}` | `{"rgb":"#RRGGBB"}` | `choose_color` 钩子 |
+| confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `confirm_exit` 钩子 |
+| chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `choose_color` 钩子 |
 | statusBar | 通知 | `{"visible":bool,"tooltip":"..."}` | 无 | T4 |
 
 各 op 的细节：
@@ -138,8 +138,8 @@ interface Host {
 - `windowSnapshot`：`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），对应窗口拿不到快照时该位置是 null。native 读完删除文件。
 - `hotkeys`：ArkTS 用 `inputConsumer.on('hotkeyChange')` 注册，按下时调 `sniplite.hotkey(slot)`；冲突用 `getAllSystemHotkeys()` 判定，`conflicts` 为空表示全部注册成功。
 - `imeCaret`：ArkTS 把承载输入法的可编辑节点移到 `rect` 并把焦点交给输入法，`visible=false` 时收回焦点。
-- `confirm`：用户关掉对话框算 `confirmed=false`。合并进第 6 节的两阶段流程。
-- `chooseColor`：用户取消回 ok=false 加 `"cancelled":true`。
+- `confirm` / `chooseColor`：op 只代表"建窗"，成功结果是窗口信息；用户的选择由 native 自绘对话框判定，不再经本 op 的 hostResult 回传。ArkTS 用请求里的 `displayId` 与 `rect`（物理像素、窗口内容区大小）建 `WindowType.TYPE_FLOAT` 窗口（role=`confirm`/`color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")` 后调 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`；建窗失败回 `hostResult(id, false, {"error":"..."})`。页面不画对话框内容。详见第 6 节。
+- `savePath`：`suggestedName` 带扩展名（`png` 或 `jpg`，由核心 `save_jpeg` 设置决定）。ArkTS 把 `newFileNames` 设为该名字，并用 `DocumentSaveOptions.fileSuffixChoices` 只允许这一个扩展名；返回的 `uri` 扩展名必须与 `suggestedName` 一致，否则 native 按保存失败处理。
 
 ## 5. 时序
 
@@ -164,12 +164,17 @@ sequenceDiagram
 
 ## 6. 两个两阶段同步钩子
 
-`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。ArkTS 的弹窗只能异步，所以平台侧分两阶段：
+`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。弹窗是 native 自绘的 `WindowType.TYPE_FLOAT` 窗口（`role=confirm` / `color`），流程分两阶段：
 
-1. 第一次调用：立即返回 `false`（或返回未确认），同时发 `confirm`（或 `chooseColor`）op。
-2. ArkTS 答复 `hostResult`：native 记下结果，重放触发来源（`snip_exit_source_t` 对应的 Esc、右键、关闭，或对应动作的 `snip_core_on_action`）。核心第二次调用钩子时返回确认结果或选中的颜色。
+1. 第一次调用：立即返回 `false`（或返回未确认），同时发 `confirm`（或 `chooseColor`）op，请求里带 `displayId` 与物理像素 `rect`（按默认屏密度算好的居中尺寸：confirm 440x220、color 400x340 逻辑像素）。
+2. ArkTS 按 `rect` 建 `TYPE_FLOAT` 窗并 `showWindow`，页面 XComponent 走 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")`，然后 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`。窗口名就是 kind；native 的 `dialogs.zig` 在窗口 surface 上用 OH_Drawing 画整帧（`paint`），并把该窗口的指针/按键事件交给 `dialogs.pointer` / `dialogs.key`（经 `state.dialog_handlers`，T2 的 compositor 在 `attachSurface` 时按 kind 登记）。
+3. 用户做出选择（确认/取消/取色/Apply）：native 判定后发 `destroyWindow` 关窗，置位结果，再重放触发这次钩子的核心输入（T2 的 `input.zig` 经 `platform.onPointer` / `platform.onKey` 送核心，这两个入口在调用核心前记下事件；工具栏关闭按钮在指针抬起时触发，重放时先补一个同坐标的按下）。核心第二次调用钩子时返回确认结果或选中的颜色。取消不重放：第一次调用已经返回未确认，核心保持当前状态。
 
-重放与置位都在 UI 线程完成，核心代码不需要改动。
+重放与置位都在 UI 线程完成，核心代码不需要改动。确认框在 `source` 为 `esc` / `right` 时带"下次不再确认"复选框，取消勾选并确认后调 `snip_core_disable_exit_ask(source)`；取色框结果写回 `*rgb`（`0xRRGGBB`）。
+
+### 保存对话框的异步结算
+
+`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话并恢复覆盖窗）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由 T5 通过 `image.setSaveDoneHandler` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish`）。
 
 ## 7. 当前实现状态与归属
 
@@ -181,6 +186,10 @@ sequenceDiagram
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 未实现；页面收到 op 记 ERROR 并按失败回复 | T4 |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
+| 文本钩子 `text_measure` / `text_rasterize` / `list_fonts` | T3：OH_Drawing typography 输出 8 位 alpha mask，`fonts` op 回填字体族缓存 | `text.zig` |
+| 剪贴板钩子与读取 | T3：OH_Pasteboard + UDMF 写文本/图像（PixelMap，BGRA 预乘）；`clipboard.readImage` / `readText` 供 T6 贴剪贴板用，读取需要 `READ_PASTEBOARD`，未授权时显式失败并写 hilog | `clipboard.zig` |
+| 图像保存钩子 | T3：PNG/JPEG 走 OH_ImagePackerNative（按 fd 写文件），BMP 自写 32 位；自动保存按核心命名规则落在 `filesDir`（`snip_core_set_pictures`）；`image_save_dialog` 异步见第 6 节；`image.pickFolder(recording)` 供 T6 设置页 | `image.zig` |
+| 对话框钩子 `confirm_exit` / `choose_color` | T3：两阶段 + native 自绘窗，见第 6 节 | `dialogs.zig` |
 | 其余平台钩子 | 空指针，核心按空判定禁用 | 方案第 6 节与第 10 节的任务划分 |
 
 ## 8. 构建与检查
