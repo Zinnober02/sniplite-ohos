@@ -1,120 +1,134 @@
 import { common } from '@kit.AbilityKit';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { NodeContent, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { window } from '@kit.ArkUI';
 import sniplite from 'libsniplite.so';
+import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
+import {
+  clearActionSink,
+  forgetMainWindow,
+  setAbilityContext,
+  setActionSink,
+  setMainWindow,
+  setUiContext,
+} from '../common/appState';
+import { dispatchHostOp } from '../common/hostDispatch';
+import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
+import { applyStatusBar } from '../common/statusbar';
+import {
+  SnipWindow,
+  clearMainWindow,
+  forgetWindow,
+  registerMainWindow,
+  updateMainSurfaceId,
+} from '../common/windowStore';
 
-const DOMAIN = 0xD001;
-const TAG = 'Sniplite';
-
-// surface 的生命周期回调转给页面：XComponent 的控制器是一个类，页面把处理函数装进去。
-class SnipSurfaceController extends XComponentController {
-  onCreated: (surfaceId: string) => void = (surfaceId: string): void => {
-    hilog.warn(DOMAIN, TAG, '没有接住 surface %{public}s', surfaceId);
-  };
-  onChanged: (surfaceId: string, width: number, height: number) => void =
-    (surfaceId: string, width: number, height: number): void => {
-      hilog.warn(DOMAIN, TAG, '没有接住 surface %{public}s 的尺寸 %{public}d x %{public}d', surfaceId, width, height);
-    };
-  onDestroyed: (surfaceId: string) => void = (surfaceId: string): void => {
-    hilog.warn(DOMAIN, TAG, '没有接住 surface %{public}s 的销毁', surfaceId);
-  };
-
-  onSurfaceCreated(surfaceId: string): void {
-    this.onCreated(surfaceId);
-  }
-
-  onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
-    this.onChanged(surfaceId, rect.surfaceWidth, rect.surfaceHeight);
-  }
-
-  onSurfaceDestroyed(surfaceId: string): void {
-    this.onDestroyed(surfaceId);
-  }
-}
-
+// 主窗口的最小启动壳：起核心、装 host op 受理处、交出节点槽位、注册全局快捷键与状态栏托盘。
+// 界面全部由核心自绘：native 往 ContentSlot 里挂自己建的 XComponent 节点并接收输入事件。
 @Entry
 @Component
 struct Index {
-  private controller: SnipSurfaceController = new SnipSurfaceController();
+  // 交给 native 的节点槽位：native 在自己的节点上收 touch/mouse/key/focus/axis 事件。
+  private nodeContent: NodeContent = new NodeContent();
   private windowId: number = 0;
   private displayId: number = 0;
   private surfaceId: string = '';
+  private attached: boolean = false;
   private coreStarted: boolean = false;
 
   aboutToAppear(): void {
     // 页面所在窗口的上下文；getContext 已弃用，从 UIContext 取宿主上下文。
-    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    // 宿主对象：op 的分发在 T4 落地，当前核心的钩子都还是空的，不会发出 op。
-    // 真收到了就按失败回复，不让 native 侧的请求悬着。
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    setAbilityContext(context);
+    setUiContext(this.getUIContext());
+    // 宿主对象：native 调 host(op, json, id)，受理处立刻返回，异步结果经 hostResult 交回。
     const host: sniplite.Host = {
       filesDir: context.filesDir,
       host: (op: string, json: string, id: number): void => {
-        hilog.error(DOMAIN, TAG, 'host op %{public}s 尚未实现：%{public}s', op, json);
-        if (id > 0) {
-          const answered = sniplite.hostResult(id, false, '{"error":"host op 尚未实现"}');
-          if (!answered) {
-            hilog.error(DOMAIN, TAG, 'hostResult(id=%{public}d) 没有对应的请求', id);
-          }
-        }
-      }
+        dispatchHostOp(op, json, id);
+      },
     };
     this.coreStarted = sniplite.start(host);
     if (this.coreStarted) {
-      hilog.info(DOMAIN, TAG, 'sniplite.start 成功');
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
+      // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
+      setActionSink((command: number): void => {
+        const dispatched: boolean = sniplite.action(command);
+        if (dispatched) {
+          hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
+        } else {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
+        }
+      });
+      registerDefaultHotkeys().catch((error: Object): void => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, '注册默认全局快捷键失败：%{public}s', describeError(error));
+      });
+      applyStatusBar(true, '拾影').catch((error: Object): void => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, '添加状态栏托盘失败：%{public}s', describeError(error));
+      });
     } else {
-      hilog.error(DOMAIN, TAG, 'sniplite.start 失败');
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'sniplite.start 失败：核心没有初始化');
     }
-
-    this.controller.onCreated = (surfaceId: string): void => {
-      this.surfaceId = surfaceId;
-      hilog.info(DOMAIN, TAG, 'surface 已创建：%{public}s', surfaceId);
-      this.attach();
-    };
-    this.controller.onChanged = (surfaceId: string, width: number, height: number): void => {
-      const resized = sniplite.surfaceResized(surfaceId, width, height);
-      hilog.info(DOMAIN, TAG, 'surface %{public}d x %{public}d，surfaceResized=%{public}s', width, height, resized ? 'true' : 'false');
-    };
-    this.controller.onDestroyed = (surfaceId: string): void => {
-      const detached = sniplite.detachSurface(surfaceId);
-      hilog.info(DOMAIN, TAG, 'surface 已销毁 %{public}s，detachSurface=%{public}s', surfaceId, detached ? 'true' : 'false');
-    };
-
-    // 窗口与屏幕编号要从窗口属性里取；拿到以后再接 surface。
+    // 窗口与屏幕编号来自窗口属性；拿到以后再交 surface 与节点槽位。
     window.getLastWindow(context).then((mainWindow: window.Window) => {
-      const properties = mainWindow.getWindowProperties();
-      this.windowId = properties.id;
-      this.displayId = properties.displayId === undefined ? 0 : properties.displayId;
-      hilog.info(DOMAIN, TAG, '主窗口 %{public}d 在屏幕 %{public}d 上', this.windowId, this.displayId);
+      const entry: SnipWindow = registerMainWindow(mainWindow);
+      setMainWindow(mainWindow);
+      this.windowId = entry.windowId;
+      this.displayId = entry.displayId;
+      hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 %{public}d 在屏幕 %{public}d 上', this.windowId, this.displayId);
       this.attach();
-    }).catch((error: BusinessError) => {
-      hilog.error(DOMAIN, TAG, '取窗口属性失败：%{public}d %{public}s', error.code, error.message);
+    }).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '取主窗口失败：%{public}s', describeError(error));
     });
   }
 
-  // surface 与窗口编号齐了才把 surface 交给 native。
+  // 窗口编号就绪后把 surface 与节点槽位交给 native。surfaceId 由 ArkTS 起，同一窗口内唯一。
   private attach(): void {
-    if (!this.coreStarted || this.surfaceId === '' || this.windowId === 0) {
+    if (!this.coreStarted || this.attached || this.windowId === 0) {
       return;
     }
-    const attached = sniplite.attachSurface(this.surfaceId, this.windowId, this.displayId, 'main');
-    hilog.info(DOMAIN, TAG, 'attachSurface(surfaceId=%{public}s windowId=%{public}d displayId=%{public}d) → %{public}s',
+    this.surfaceId = `w${this.windowId}`;
+    const attached: boolean = sniplite.attachSurface(this.surfaceId, this.windowId, this.displayId, 'main');
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'attachSurface(main surface=%{public}s window=%{public}d display=%{public}d) → %{public}s',
       this.surfaceId, this.windowId, this.displayId, attached ? 'true' : 'false');
+    if (!attached) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '主窗口的 surface 没有登记成功，节点不交给 native');
+      return;
+    }
+    this.attached = true;
+    updateMainSurfaceId(this.windowId, this.surfaceId);
+    const bound: boolean = sniplite.setNode(this.surfaceId, this.nodeContent);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 setNode(surface=%{public}s) → %{public}s',
+      this.surfaceId, bound ? 'true' : 'false');
+    const ready: boolean = sniplite.windowReady(this.windowId);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 windowReady(%{public}d) → %{public}s', this.windowId, ready ? 'true' : 'false');
   }
 
   aboutToDisappear(): void {
-    if (this.coreStarted) {
-      const stopped = sniplite.stop();
-      this.coreStarted = !stopped;
-      hilog.info(DOMAIN, TAG, 'sniplite.stop → %{public}s', stopped ? 'true' : 'false');
+    clearActionSink();
+    unregisterAllHotkeys();
+    applyStatusBar(false, '').catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '移除状态栏托盘失败：%{public}s', describeError(error));
+    });
+    if (this.surfaceId.length > 0) {
+      const detached: boolean = sniplite.detachSurface(this.surfaceId);
+      hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 detachSurface(%{public}s) → %{public}s',
+        this.surfaceId, detached ? 'true' : 'false');
     }
+    if (this.coreStarted) {
+      const stopped: boolean = sniplite.stop();
+      this.coreStarted = !stopped;
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.stop → %{public}s', stopped ? 'true' : 'false');
+    }
+    if (this.windowId !== 0) {
+      forgetWindow(this.windowId);
+    }
+    clearMainWindow();
+    forgetMainWindow();
   }
 
   build() {
     Column() {
-      XComponent({ id: 'sniplite-surface', type: XComponentType.SURFACE, controller: this.controller })
-        .width('100%')
-        .height('100%')
+      ContentSlot(this.nodeContent)
     }
     .width('100%')
     .height('100%')
