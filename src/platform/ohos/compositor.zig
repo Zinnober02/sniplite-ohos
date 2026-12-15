@@ -2068,19 +2068,35 @@ pub fn presentSurfaceBuffer(surface_id: []const u8, pixels: [*]const u32, width:
     return true;
 }
 
-// 背景层第一次呈现时从冻结帧取整帧像素。
+// 背景层用本次抓屏的冻结帧：帧换了就重新绑定，抓屏结束后丢掉借来的指针。
 fn ensureBackground(display_index: i32) void {
     const slot = layerSlot(display_index, .background) orelse return;
     const layer = &layers[slot];
-    if (layer.cpu != null) return;
     const index: usize = @intCast(display_index);
-    const pixels = capture.framePixels(index) orelse return;
+    const pixels = capture.framePixels(index) orelse {
+        if (layer.cpu != null and !layer.cpu_owned) {
+            layer.cpu = null;
+            layer.dirty = null;
+        }
+        return;
+    };
     const size = capture.frameSize(index) orelse return;
+    if (layer.cpu != null and !layer.cpu_owned and layer.cpu.?.ptr == pixels.ptr and layer.cpu_width == size.width and layer.cpu_height == size.height) return;
     layer.cpu = @constCast(pixels);
     layer.cpu_owned = false;
     layer.cpu_width = size.width;
     layer.cpu_height = size.height;
     layer.dirty = .{ .right = size.width, .bottom = size.height };
+}
+
+// capture_end 之后调用：冻结帧会被释放，借来的指针必须放掉。
+pub fn forgetFrames() void {
+    for (&layers) |*layer| {
+        if (layer.cpu != null and !layer.cpu_owned) {
+            layer.cpu = null;
+            layer.dirty = null;
+        }
+    }
 }
 
 fn ensureStaging(g: *Gpu, bytes: usize) bool {
@@ -2542,6 +2558,11 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
         return;
     }
     if (!state.runtime.started) return;
+    if (phase != .move) {
+        std.log.info("pointer: kind={s} {s} button={d} 桌面坐标 ({d},{d}) wheel={d} 修饰 {d}", .{
+            kindName(surface.kind), @tagName(phase), @intFromEnum(button), global_x, global_y, wheel, modifiers,
+        });
+    }
     const event = types.PointerEvent{
         .kind = phase,
         .button = button,
@@ -2586,6 +2607,9 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
     }
     if (surface.kind != .overlay and surface.kind != .main) return false;
     if (!state.runtime.started) return false;
+    std.log.info("key: kind={s} virtual_key=0x{x} key={s} down={} 修饰 {d}", .{
+        kindName(surface.kind), event.virtual_key, @tagName(event.key), event.is_down, event.modifiers,
+    });
     platform.onKey(event.*);
     return true;
 }

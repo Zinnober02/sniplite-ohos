@@ -161,6 +161,7 @@ fn readPixelmap(pixelmap: ?*anyopaque, allocator: std.mem.Allocator) ?struct { p
     const min_bytes: usize = @as(usize, width) * 4;
     const stride_bytes: usize = if (row_stride <= min_bytes) min_bytes else (row_stride + 3) & ~@as(usize, 3);
     const stride_pixels: usize = stride_bytes / 4;
+    std.log.info("PixelMap {d}x{d} 行距 {d} 字节 格式 {d}", .{ width, height, row_stride, format });
     const raw = allocator.alloc(u32, stride_pixels * @as(usize, height)) catch {
         std.log.err("分配抓屏缓冲失败：{d} 字节", .{stride_bytes * height});
         return null;

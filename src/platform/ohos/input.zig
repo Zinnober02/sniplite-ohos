@@ -406,14 +406,30 @@ fn nodeEventReceiver(event: ?*anyopaque) callconv(.c) void {
         return;
     }
     if (event_type == event_area_change) return;
-    const input_event = OH_ArkUI_NodeEvent_GetInputEvent(event) orelse return;
-    switch (OH_ArkUI_UIInputEvent_GetType(input_event)) {
+    const input_event = OH_ArkUI_NodeEvent_GetInputEvent(event) orelse {
+        noteUnexpected(event_type, -1, 0);
+        return;
+    };
+    const input_type = OH_ArkUI_UIInputEvent_GetType(input_event);
+    noteUnexpected(event_type, input_type, OH_ArkUI_UIInputEvent_GetAction(input_event));
+    switch (input_type) {
         uitype_touch => dispatchTouch(index, input_event),
         uitype_mouse => dispatchMouse(index, input_event),
         uitype_axis => dispatchAxis(index, input_event),
         uitype_key => dispatchKey(index, input_event),
         else => {},
     }
+}
+
+// 只在前 16 个未识别事件上记一行，免得事件洪泛把 hilog 冲掉。
+var unexpected_logged: u32 = 0;
+
+fn noteUnexpected(event_type: c_int, input_type: c_int, action: c_int) void {
+    const expected = event_type == event_touch or event_type == event_mouse or event_type == event_hover or event_type == event_key or event_type == event_axis;
+    if (expected and input_type >= 0) return;
+    if (unexpected_logged >= 16) return;
+    unexpected_logged += 1;
+    std.log.info("节点事件 event_type={d} input_type={d} action={d}", .{ event_type, input_type, action });
 }
 
 fn dispatchTouch(index: usize, event: ?*anyopaque) void {

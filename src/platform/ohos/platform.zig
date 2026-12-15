@@ -66,6 +66,7 @@ fn captureMapCpu(_: ?*anyopaque, display_index: i32, display: *types.Display) ca
 
 fn captureEnd(_: ?*anyopaque) callconv(.c) void {
     capture.end();
+    compositor.forgetFrames();
 }
 
 fn captureRead(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
