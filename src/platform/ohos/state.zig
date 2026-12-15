@@ -335,7 +335,7 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     return false;
 }
 
-// ---- 窗口输入与帧驱动（T2 的分派表） ----------------------------------------
+// ---- 窗口输入与帧驱动（compositor 按 kind 查表） ----------------------------
 //
 // compositor 的输入分发按 surface 的 kind 查这张表：kind=pin 与 kind=settings 由本库
 // 的 pins.zig、settings_ui.zig 在 platform.start 里登记，其余种类（main、overlay）
@@ -462,16 +462,14 @@ pub fn displayInfo(index: i32) ?DisplayInfo {
     return info;
 }
 
-// ---- 控制条窗口的送显与输入 -----------------------------------------------
+// ---- 跨任务的窗口处理登记 --------------------------------------------------
 //
-// record_ui.zig 在建立录屏会话时登记三个回调，结束时置空；compositor.zig 与
-// input.zig 在 kind="record" 的窗口上直接读它们，两个文件互不 import。
+// 每种窗口（confirm / color / record 等）的绘制与输入处理由拥有它的模块登记，合成器与
+// 输入按 kind 取用。这样各任务的源文件互不引用，也能分别构建。
 
-// 把控制条整块像素填进 pixels（width×height 预乘 BGRA，行距 width）；没有内容返回 false。
+// 录屏控制条（kind = record），由录屏模块在会话建立时登记、结束时置空。
 pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
-// 控制条窗口的指针事件；x/y 是窗口内容区左上角起的物理像素，phase 取 move/down/up。返回 true 表示已消费。
 pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
-// 控制条窗口的按键；Enter 在未开始时触发开始，Escape 取消。返回 true 表示已消费。
 pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
 
 pub const RecordHandlers = struct {
@@ -482,8 +480,9 @@ pub const RecordHandlers = struct {
 
 pub var record_handlers: ?RecordHandlers = null;
 
-// compositor.zig 初始化时登记：对 kind="record" 窗口调一次 paint 并送显。
+// 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;
+
 
 comptime {
     // version、flags、filename、register_func、modname、priv_data 与四个保留字。

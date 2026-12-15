@@ -46,6 +46,7 @@ surface 本身来自 native 自己建的 XComponent 节点（设备没有 `libna
 页面把节点槽位交给 native（必须在同一个 surfaceId 的 `attachSurface` 之后调用）。
 native 往这个 `NodeContent` 里挂自己建的 XComponent 节点并登记节点事件；节点由 native 建是平台要求（ArkTS 自建节点调 `registerNodeEvent` 报 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`）。
 surfaceId 没有登记过、或者节点创建失败时返回 `false` 并写 hilog。
+设备实测（2026-12-15）：`/system/lib64` 下没有 `libnative_window.so`，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 在本机不可用，surface 只能经 ArkUI NDK 的 SurfaceHolder 取得；ArkTS 自建节点的 `registerNodeEvent` 返回 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`，因此节点由 native 建。
 
 ### detachSurface(surfaceId: string): boolean
 
@@ -229,7 +230,7 @@ sequenceDiagram
 | --- | --- | --- |
 | start / stop | 已实现（核心初始化、host 引用、进程状态） | — |
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
-| attachSurface / setNode / detachSurface / surfaceResized / windowReady | `compositor.zig` 经 SurfaceHolder 接 surface 并收节点事件；`kind=pin` 与 `kind=settings` 的 surface 记录与重画在 T6 的 `pins.zig`、`settings_ui.zig` | T2、T6 |
+| attachSurface / setNode / detachSurface / surfaceResized / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现）；`kind=pin` 与 `kind=settings` 的整帧由 T6 的 `pins.zig`、`settings_ui.zig` 在 `paint` 回调里给出，T6 的 `present_frame` 推帧由 `compositor.presentFrame` 送显 | T2、T6 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets` | T4 |
 | ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏扩展 Ability | 已实现（`ohos/entry/src/main/ets/`） | T4 |
@@ -248,9 +249,9 @@ sequenceDiagram
 
 | 接口 | 位置 | 由谁用 | 约定 |
 | --- | --- | --- | --- |
-| `state.present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool` | `state.zig` | `compositor.zig` 在 `platform.start` 挂上 `compositor.presentFrame` | 把 `width×height` 的 BGRA（实心内容，无透明区域，行距 `width`）整帧上传成该 surface 的一张纹理并 present，成功返回 `true`；surface 没 attach 或没有交换链时返回 `false` 并写 hilog。贴图窗（`pins.zig`）与设置窗（`settings_ui.zig`）每帧调它（涟漪动画期间逐帧调用）。为空时 `surface.zig` 显式失败并写一行 hilog。**不引用 `OH_NativeWindow_*`**：本机没有 `libnative_window.so`，引用它会让 `libsniplite.so` 的 NEEDED 出现它，设备上 dlopen 直接失败。 |
-| `state.window_handlers`、`state.WindowHandlers{kind, pointer, key, paint, closed}`、`state.registerWindowHandlers(handlers)` | `state.zig` | `compositor.zig` 的输入分发按 surface 的 kind 查表；本库在 `platform.start` 里登记 `pin` 与 `settings` 两项 | `pointer(kind, window_id, phase, x, y, button, wheel, modifiers) bool`：坐标是窗口内容区物理像素，phase 取 move/down/up，返回 `true` 表示已消费；`key(kind, window_id, event: *const snip_key_event_t) bool`：带 `virtual_key` 与 `modifiers`（设置页改键录制与贴图快捷键要用）；`paint(kind, window_id, width, height, pixels) bool`：把该窗口当前整帧写进 `pixels`（BGRA，行距 `width`），写完返回 `true`；`closed(kind, window_id)`：页面销毁。没有登记的 kind（`main`、`overlay`）事件照旧送核心。 |
-| `state.frame_tick: ?*const fn (now_ms: f64) void` | `state.zig` | `compositor.zig` 在每次 present 与每次输入后调一次 | 驱动设置窗的点击涟漪；没有动画时立即返回。本库在 `platform.start` 里挂上 `settings_ui.tick`。 |
+| `state.present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool` | `state.zig` | `compositor.init()`（`platform.start` 里调用）挂上 `compositor.presentFrame` | 把 `width×height` 的 BGRA（实心内容，无透明区域，行距 `width`）整帧上传成该 surface 的一张纹理并 present，成功返回 `true`；surface 没 attach 或没有交换链时返回 `false` 并写 hilog。贴图窗（`pins.zig`）与设置窗（`settings_ui.zig`）每帧调它（涟漪动画期间逐帧调用）。为空时 `surface.zig` 显式失败并写一行 hilog。**不引用 `OH_NativeWindow_*`**：本机没有 `libnative_window.so`，引用它会让 `libsniplite.so` 的 NEEDED 出现它，设备上 dlopen 直接失败。 |
+| `state.window_handlers`、`state.WindowHandlers{kind, pointer, key, paint, closed}`、`state.registerWindowHandlers(handlers)` | `state.zig` | `compositor.zig` 的输入分发与 `paintSurface` 按 surface 的 kind 查表；T6 在 `platform.start` 里登记 `pin` 与 `settings` 两项（`pins.windowHandlers()`、`settings_ui.windowHandlers()`） | `pointer(kind, window_id, phase, x, y, button, wheel, modifiers) bool`：坐标是窗口内容区物理像素，phase 取 move/down/up，返回 `true` 表示已消费；`key(kind, window_id, event: *const snip_key_event_t) bool`：带 `virtual_key` 与 `modifiers`（设置页改键录制与贴图快捷键要用）；`paint(kind, window_id, width, height, pixels) bool`：把该窗口当前整帧写进 `pixels`（BGRA，行距 `width`），写完返回 `true`；`closed(kind, window_id)`：页面销毁。没有登记的 kind（`main`、`overlay`）事件照旧送核心。 |
+| `state.frame_tick: ?*const fn (now_ms: f64) void` | `state.zig` | `compositor.pokeTicks` 在每次 present 与每次输入后调一次 | 驱动设置窗的点击涟漪；没有动画时立即返回。`platform.start` 的 `bindKindHandlers()` 挂上 `settings_ui.tick`。 |
 | `state.display_infos: [state.max_session_displays]state.DisplayInfo{id, scale, width, height, overlay_window_id}`、`state.setDisplayInfo(index, info)`、`state.setDisplayOverlayWindow(index, window_id)`、`state.clearDisplayInfo()`、`state.displayInfo(index)` | `state.zig` | `capture.zig` 在 `capture_begin` 枚举显示后登记，覆盖窗建好或销毁时更新窗口编号，`capture_end` 清空 | `id` 是原生物理屏编号（主屏就是 0），`width`/`height` 是物理像素尺寸，`overlay_window_id` 是该屏覆盖窗（`kind=overlay`）的窗口编号（`createWindow` 答复里的 `windowId`，0 表示还没有）。`snap.zig` 用它取屏幕上的可见窗口矩形，`pins.zig` 用它算贴图窗初始位置并用 `overlay_window_id` 实现 `pin_move_editor`。尺寸为零表示槽位没有登记：这两处显式失败并写 hilog。 |
 | `state.clipboard_read_image`、`state.clipboard_read_text` | `state.zig` | `clipboard.zig` 在 `platform.start` 挂上 `clipboard.readImage` / `clipboard.readText` | `readImage() ?state.ClipboardImage`：`pixels` 为 `std.heap.c_allocator` 分配的紧排 BGRA（alpha 预乘、stride 等于 width、自上而下），`readText() ?[]u8`：UTF-8 文本。调用方（`pins.zig` 的 `pin_clipboard`）用同一个 allocator 释放。读不到或没有权限时返回 `null` 并写 hilog。 |
 | `state.hooks: ?*const snip_platform_t`、`state.monotonicMs()` | `state.zig` | `platform.start` 在核心初始化前挂上钩子表；`pins.zig` 用钩子表做贴图复制（`clipboard_write_image`）与另存为（`image_save_dialog`） | `pins.zig` 的贴图命令不再经过核心。 |

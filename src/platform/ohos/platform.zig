@@ -22,6 +22,8 @@ const text = @import("text.zig");
 const clipboard = @import("clipboard.zig");
 const image = @import("image.zig");
 const dialogs = @import("dialogs.zig");
+const capture = @import("capture.zig");
+const compositor = @import("compositor.zig");
 // T6：贴图、窗口识别、配置与设置窗。
 const pins = @import("pins.zig");
 const snap = @import("snap.zig");
@@ -43,8 +45,13 @@ extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
 var vtable: types.Platform = .{};
 
-fn nowMs(_: ?*anyopaque) callconv(.c) f64 {
+// 单调时钟毫秒：钩子表与进程内的帧驱动都用它。
+pub fn nowMs() f64 {
     return state.monotonicMs();
+}
+
+fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
+    return nowMs();
 }
 
 // 本轮不做 HDR 输出：核心按 SDR 走，8 位结果照常保存与复制。
@@ -52,19 +59,67 @@ fn hdrOutput(_: ?*anyopaque, _: ?[*]const u8, _: usize, _: i32, _: ?[*]const u32
     return false;
 }
 
-// 装配钩子表并初始化核心。snap、贴图、配置与设置窗这几个钩子由本库自己实现，
-// 其余钩子留给方案第 10 节里对应的任务。
+// 抓屏与冻结帧读取（capture.zig）。
+fn captureBegin(_: ?*anyopaque, out_displays: *types.DisplayList) callconv(.c) bool {
+    return capture.begin(out_displays);
+}
+
+fn captureMapCpu(_: ?*anyopaque, display_index: i32, display: *types.Display) callconv(.c) bool {
+    return capture.mapCpu(display_index, display);
+}
+
+fn captureEnd(_: ?*anyopaque) callconv(.c) void {
+    capture.end();
+    compositor.forgetFrames();
+}
+
+fn captureRead(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
+    return capture.read(display, rect, pixels);
+}
+
+fn pickerSample(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
+    return capture.pickerSample(display, rect, pixels);
+}
+
+// 合成器钩子（compositor.zig）。
+fn layerGet(_: ?*anyopaque, display_index: i32, kind: types.LayerKind) callconv(.c) types.LayerHandle {
+    return compositor.layerGet(display_index, kind);
+}
+
+fn layerBindTexture(_: ?*anyopaque, layer: types.LayerHandle, native_texture: ?*anyopaque, width: i32, height: i32) callconv(.c) void {
+    compositor.layerBindTexture(layer, native_texture, width, height);
+}
+
+fn layerSetSolid(_: ?*anyopaque, layer: types.LayerHandle, premul_bgra: u32) callconv(.c) void {
+    compositor.layerSetSolid(layer, premul_bgra);
+}
+
+fn layerUploadDirty(_: ?*anyopaque, layer: types.LayerHandle, dirty: types.Rect, pixels: [*]const u32, full_width: i32, full_height: i32, stride: i32) callconv(.c) void {
+    compositor.layerUploadDirty(layer, dirty, pixels, full_width, full_height, stride);
+}
+
+fn layerSetBox(_: ?*anyopaque, layer: types.LayerHandle, frame: types.Rect, opacity: u8, visible: bool) callconv(.c) void {
+    compositor.layerSetBox(layer, frame, opacity, visible);
+}
+
+fn layerCommit(_: ?*anyopaque) callconv(.c) void {
+    compositor.layerCommit();
+}
+
+// 装配钩子表并初始化核心。snap、贴图、配置与设置窗这几个钩子由本库自己实现。
 pub fn start() bool {
     text.reset();
     image.reset();
     dialogs.reset();
     dialogs.install();
+    // compositor.init 挂上整帧呈现、对话框与录屏条的重画入口。
+    compositor.init();
     state.clipboard_read_image = clipboard.readImage;
     state.clipboard_read_text = clipboard.readText;
     vtable = .{
         // context 留空：钩子只使用进程内唯一的 state.runtime。
         .context = null,
-        .now_ms = nowMs,
+        .now_ms = nowMsHook,
         .text_measure = text.textMeasure,
         .text_rasterize = text.textRasterize,
         .list_fonts = text.listFonts,
@@ -75,6 +130,17 @@ pub fn start() bool {
         .choose_color = dialogs.chooseColor,
         .confirm_exit = dialogs.confirmExit,
         .hdr_output = hdrOutput,
+        .capture_begin = captureBegin,
+        .capture_map_cpu = captureMapCpu,
+        .capture_end = captureEnd,
+        .capture_read = captureRead,
+        .picker_sample = pickerSample,
+        .layer_get = layerGet,
+        .layer_bind_texture = layerBindTexture,
+        .layer_set_solid = layerSetSolid,
+        .layer_upload_dirty = layerUploadDirty,
+        .layer_set_box = layerSetBox,
+        .layer_commit = layerCommit,
         .long_capture_start = longshot.start,
         .record_start = record_ui.hookStart,
         .record_state = record_ui.hookState,
@@ -115,6 +181,8 @@ pub fn stop() void {
     record.shutdown();
     pins.shutdown();
     settings_ui.reset();
+    capture.end();
+    compositor.shutdown();
     vtable = .{};
     state.hooks = null;
     snip_core_shutdown();
@@ -126,14 +194,22 @@ pub fn stop() void {
     state.clipboard_read_text = null;
 }
 
-// 指针输入转发：先记下触发输入（两阶段重放用），再送核心。
+// ---- 核心输入入口 ---------------------------------------------------------
+//
+// 指针与键盘事件统一走这里：两阶段同步钩子（confirm_exit、choose_color）要在用户点完
+// 弹窗后重放触发本次钩子的那次输入，所以最近一次事件留在这个文件里，并交给 dialogs 记账。
+
+pub var last_pointer_event: types.PointerEvent = .{};
+pub var last_key_event: types.KeyEvent = .{};
+
 pub fn onPointer(event: types.PointerEvent) void {
+    last_pointer_event = event;
     dialogs.notePointer(&event);
     snip_core_on_pointer(&event);
 }
 
-// 键盘输入转发：同上。
 pub fn onKey(event: types.KeyEvent) void {
+    last_key_event = event;
     dialogs.noteKey(&event);
     snip_core_on_key(&event);
 }
@@ -176,16 +252,7 @@ pub fn textInput(utf8: []const u8, composing: bool) bool {
 // ---- 按窗口种类登记的处理器 -------------------------------------------------
 //
 // kind=pin 与 kind=settings 的输入与重绘由本库的 pins.zig、settings_ui.zig 处理，
-// 处理器登记在 state.zig 的 window_handlers 表里，compositor 的输入分发直接查它。
-
-pub fn registerWindowHandlers(handlers: state.WindowHandlers) bool {
-    return state.registerWindowHandlers(handlers);
-}
-
-// 帧驱动：compositor 在每次 present 与输入后回调一次，驱动设置窗的涟漪动画。
-pub fn frameTick(now_ms: f64) void {
-    if (state.frame_tick) |handler| handler(now_ms);
-}
+// 处理器登记在 state.zig 的 window_handlers 表里；compositor 的输入分发按 kind 查它。
 
 // 把本库自己实现的两种窗口的处理器登记进表里，并接上帧驱动。
 fn bindKindHandlers() void {
@@ -196,40 +263,32 @@ fn bindKindHandlers() void {
 
 // ---- surface 生命周期 ------------------------------------------------------
 //
-// kind=pin 与 kind=settings 的 surface 由本库自己呈现（surface.zig 的 CPU 提交），
-// kind=main 与 kind=overlay 留给 compositor.zig。
-
+// 所有 kind 的 surface 都由 compositor 接管（SurfaceHolder 拿 OHNativeWindow、
+// 按 kind 查 state.window_handlers 取 paint 与输入）；贴图窗与设置窗的像素由
+// pins.zig、settings_ui.zig 在 paint 回调里给出，送显走 state.present_frame。
+// ArkTS 交出 surface 的名称、窗口编号、屏幕编号与种类（overlay / pin / settings 等）。
 pub fn attachSurface(surface_id: []const u8, window_id: u32, display_id: u32, kind: []const u8) bool {
-    if (std.mem.eql(u8, kind, "pin")) return pins.attachSurface(surface_id, window_id);
-    if (std.mem.eql(u8, kind, "settings")) return settings_ui.attachSurface(surface_id, window_id);
-    std.log.err("attachSurface 尚未实现：surfaceId={s} windowId={d} displayId={d} kind={s}", .{ surface_id, window_id, display_id, kind });
-    return false;
+    return compositor.attachSurface(surface_id, window_id, display_id, kind);
+}
+
+// ArkTS 把 NodeContent 交给 native：合成器在槽位里建 XComponent 节点接管 surface 与输入。
+pub fn setNode(surface_id: []const u8, content: ?*anyopaque) bool {
+    return compositor.setNode(surface_id, content);
 }
 
 // 页面销毁时释放对应 surface；没有登记过的 surfaceId 一律返回 false。
 pub fn detachSurface(surface_id: []const u8) bool {
-    if (pins.detachSurface(surface_id)) return true;
-    if (settings_ui.detachSurface(surface_id)) return true;
-    std.log.err("detachSurface 尚未实现：surfaceId={s}", .{surface_id});
-    return false;
+    return compositor.detachSurface(surface_id);
 }
 
 // XComponent 尺寸变化：作为 layer 上传与交换链重建的依据。
 pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    if (pins.surfaceResized(surface_id, width, height)) return true;
-    if (settings_ui.surfaceResized(surface_id, width, height)) return true;
-    std.log.err("surfaceResized 尚未实现：surfaceId={s} {d}x{d}", .{ surface_id, width, height });
-    return false;
+    return compositor.surfaceResized(surface_id, width, height);
 }
 
 // 窗口已显示：native 记录窗口就绪，之后才向它提交帧。
 pub fn windowReady(window_id: u32) bool {
-    if (pins.ownsWindow(window_id) or settings_ui.ownsWindow(window_id)) {
-        std.log.debug("窗口 {d} 已显示（贴图或设置窗）", .{window_id});
-        return true;
-    }
-    std.log.err("windowReady 尚未实现：windowId={d}", .{window_id});
-    return false;
+    return compositor.windowReady(window_id);
 }
 
 // 贴图窗的命令：菜单与快捷键都走这里，命令编号见 pins.zig 的 command。
