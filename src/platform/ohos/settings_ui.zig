@@ -413,9 +413,18 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
 
 // 画一帧并交给 present_frame：先备好本进程的画布，再提交给 surface。
 fn render(pulse_frame: bool, now: ?f64) bool {
-    if (presenting) return false;
-    const s = if (attached) |*a| a else return false;
-    if (!visible) return false;
+    if (presenting) {
+        std.log.warn("设置窗 render：正在呈现，重入忽略", .{});
+        return false;
+    }
+    const s = if (attached) |*a| a else {
+        std.log.warn("设置窗 render：surface 还没接上", .{});
+        return false;
+    };
+    if (!visible) {
+        std.log.warn("设置窗 render：窗口不可见", .{});
+        return false;
+    }
     const size = canvasSize();
     if (size.width <= 0 or size.height <= 0) return false;
     const needed: usize = @as(usize, @intCast(size.width)) * @as(usize, @intCast(size.height));
@@ -429,7 +438,10 @@ fn render(pulse_frame: bool, now: ?f64) bool {
         canvas = grown;
     }
     const pixels = canvas[0..needed];
-    if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) return false;
+    if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) {
+        std.log.err("设置窗 render：画帧失败", .{});
+        return false;
+    }
     presenting = true;
     defer presenting = false;
     if (!s.present(pixels, @intCast(size.width), @intCast(size.height))) {

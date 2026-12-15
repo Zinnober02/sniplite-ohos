@@ -364,7 +364,10 @@ fn bindKindHandlers() void {
 // pins.zig、settings_ui.zig 在 paint 回调里给出，送显走 state.present_frame。
 // ArkTS 交出 surface 的名称、窗口编号、屏幕编号与种类（overlay / pin / settings 等）。
 pub fn attachSurface(surface_id: []const u8, window_id: u32, display_id: u32, kind: []const u8) bool {
-    return compositor.attachSurface(surface_id, window_id, display_id, kind);
+    if (!compositor.attachSurface(surface_id, window_id, display_id, kind)) return false;
+    // 设置窗自己出帧（present_frame）：surface 也要交给 settings_ui，它才能渲染。
+    if (std.mem.eql(u8, kind, "settings")) return settings_ui.attachSurface(surface_id, window_id);
+    return true;
 }
 
 // ArkTS 把 NodeContent 交给 native：合成器在槽位里建 XComponent 节点接管 surface 与输入。
@@ -374,6 +377,7 @@ pub fn setNode(surface_id: []const u8, content: ?*anyopaque) bool {
 
 // 页面销毁时释放对应 surface；没有登记过的 surfaceId 一律返回 false。
 pub fn detachSurface(surface_id: []const u8) bool {
+    _ = settings_ui.detachSurface(surface_id);
     return compositor.detachSurface(surface_id);
 }
 
