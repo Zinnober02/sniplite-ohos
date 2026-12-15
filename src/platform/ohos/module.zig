@@ -272,6 +272,8 @@ fn exportTranslate(env: state.napi_env, info: state.napi_callback_info) callconv
         return throwError(env, "translate", "创建返回字符串失败");
     }
     return out;
+}
+
 // pinLabel(command)：贴图菜单项的快捷键提示文字（1 复制、2 另存为，其余返回空串）。
 fn exportPinLabel(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "pinLabel", "读取参数失败");

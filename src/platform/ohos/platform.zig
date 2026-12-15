@@ -398,6 +398,8 @@ pub fn pinCommand(window_id: u32, code: u32) bool {
 pub fn translate(english: [:0]const u8, language: u32) []const u8 {
     if (language == 0) return std.mem.span(snip_core_translate(english.ptr));
     return std.mem.span(snip_core_translate_for(language, english.ptr));
+}
+
 // 贴图菜单项的快捷键提示文字（核心 snip_core_pin_label：1 复制、2 另存为，其余为空）。
 pub fn pinLabel(code: u32, buffer: *[32]u8) void {
     pins.label(code, buffer);

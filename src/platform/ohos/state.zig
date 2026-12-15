@@ -534,12 +534,7 @@ pub fn monotonicMs() f64 {
 // 后台线程用的毫秒睡眠（录屏与长截图的采集线程、轮询用）。
 extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 
-
 // 线程休眠若干毫秒（采集线程的轮询间隔与定时器共用）。
-pub fn sleepMs(ms: u64) void {
-    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = nanosleep(&req, null);
-}
 pub fn sleepMs(ms: u64) void {
     const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
     _ = nanosleep(&req, null);

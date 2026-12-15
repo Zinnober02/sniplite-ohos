@@ -41,44 +41,6 @@ extern "c" fn snip_core_is_capturing() bool;
 extern "c" fn snip_core_on_action(action: c_int) void;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
-// snip_settings_t：核心当前的设置快照。字段顺序与 snip_core.h 一致。
-const NativeSettings = extern struct {
-    show_tray: bool,
-    autostart: bool,
-    open_capture: bool,
-    yield_fullscreen: bool,
-    pin_top: bool,
-    pin_text: bool,
-    rec_border: bool,
-    rec_cursor: bool,
-    app_prefix: bool,
-    app_title: bool,
-    ocr_table: bool,
-    capture_gdi: bool,
-    fps: i32,
-    rec_quality: i32,
-    rec_kbps: i32,
-    rec_countdown: i32,
-    rec_format: i32,
-    rec_audio: i32,
-    detect_mode: i32,
-    rec_click_fx: bool,
-    hdr_output: bool,
-    ocr_enabled: bool,
-    save_jpeg: bool,
-};
-
-// ---- 平台能力 -------------------------------------------------------------
-
-// 默认屏幕的编号与尺寸统一走 state.defaultDisplay。
-
-// 可见窗口布局，快速保存「当前窗口」时取最上层窗口的矩形。
-const WindowRect = extern struct { pos_x: i32, pos_y: i32, width: u32, height: u32 };
-extern "c" fn OH_WindowManager_GetAllWindowLayoutInfoList(display_id: i64, list: *[*]WindowRect, count: *usize) i32;
-extern "c" fn OH_WindowManager_ReleaseAllWindowLayoutInfoList(list: [*]WindowRect) void;
-
-// 指针位置，剪贴板贴图按指针所在的屏幕居中放置。
-extern "c" fn OH_Input_GetPointerLocation(display_id: *i32, display_x: *f64, display_y: *f64) c_int;
 // 设置窗打开动作（SNIP_ACTION_OPEN_SETTINGS，include/snip_types.h）。
 const open_settings_action: c_int = 8;
 
@@ -686,7 +648,7 @@ pub fn pinClipboard(_: ?*anyopaque, notify_failure: bool) callconv(.c) void {
     const target = pointerTarget();
     const card = textCard(content, target) orelse {
         std.log.warn("贴剪贴板：文字排不成卡片（{d} 字节）", .{content.len});
-        if (notify_failure) notifyFailure(t(snip_core_translate("Text too long to pin")));
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Text too long to pin")));
         return;
     };
     defer allocator.free(card.pixels);
@@ -821,8 +783,8 @@ fn textCard(content: []const u8, target: PinTarget) ?TextCard {
     return .{ .pixels = pixels, .width = width, .height = height };
 }
 
-fn t(text: [*:0]const u8) [:0]const u8 {
-    return std.mem.span(text);
+fn tr(english: [*:0]const u8) [:0]const u8 {
+    return std.mem.span(english);
 }
 
 // 快速保存：整屏或最上层窗口，走核心的快速保存入口。
@@ -1323,7 +1285,7 @@ fn recognizePin(window_id: u32) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (snip_core_pin_ocr(pin.image.ptr, pin.width, pin.height)) return true;
     std.log.err("贴图 {d} 识别文字：OCR 钩子没有接上（ocr_recognize_async 为空）", .{slot});
-    notifyFailure(t(snip_core_translate("OCR unavailable")));
+    notifyFailure(tr(snip_core_translate("OCR unavailable")));
     return false;
 }
 
