@@ -14,6 +14,10 @@ const std = @import("std");
 // 跨目录的源码走 Zig 构建图里的具名模块：ohos 目录之外的相对路径不允许 @import。
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const longshot = @import("longshot.zig");
+const record = @import("record.zig");
+const record_ui = @import("record_ui.zig");
+const ui_thread = @import("ui_thread.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -53,14 +57,22 @@ pub fn start() bool {
         .context = null,
         .now_ms = nowMs,
         .hdr_output = hdrOutput,
+        .long_capture_start = longshot.start,
+        .record_start = record_ui.hookStart,
+        .record_state = record_ui.hookState,
     };
     return snip_core_init(&vtable);
 }
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
 pub fn stop() void {
+    // 先停掉录屏与长截图的采集线程，再释放核心与 UI 线程投递通道。
+    longshot.shutdown();
+    record_ui.shutdown();
+    record.shutdown();
     vtable = .{};
     snip_core_shutdown();
+    ui_thread.shutdown();
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。

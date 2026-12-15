@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const types = @import("sniplite_types");
 
 // 沙箱路径缓冲区的大小：filesDir 与拼接后的文件路径都在这个范围内。
 pub const max_path = 1024;
@@ -250,6 +251,75 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     }
     return false;
 }
+
+// ---- 显示查询（长截图与录屏控制条）----------------------------------------
+//
+// capture.zig 在 capture_begin 枚举显示、填完 snip_display_list_t 之后，按
+// snip_display_t 的下标逐项登记。longshot.zig 与 record.zig 用钩子收到的
+// display_index 查 OH 物理屏 id；record_ui.zig 用缩放与屏幕尺寸摆放控制条。
+
+pub const max_session_displays = 16;
+
+pub const DisplayInfo = struct {
+    // OH 物理屏 id，供 OH_AVScreenCapture 的 displayId 与 SetCaptureArea 使用。
+    id: u64 = 0,
+    // 屏幕缩放因子，控制条按它从逻辑尺寸换算物理像素。
+    scale: f32 = 1.0,
+    // 屏幕物理像素尺寸，控制条定位时用来夹取位置。
+    width: i32 = 0,
+    height: i32 = 0,
+};
+
+var display_infos: [max_session_displays]DisplayInfo = @splat(.{});
+var display_info_count: usize = 0;
+
+// 抓屏侧枚举显示后调用：按显示序号登记。
+pub fn setDisplayInfo(index: i32, info: DisplayInfo) void {
+    if (index < 0 or index >= max_session_displays) {
+        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
+        return;
+    }
+    const slot: usize = @intCast(index);
+    display_infos[slot] = info;
+    if (slot + 1 > display_info_count) display_info_count = slot + 1;
+}
+
+// 抓屏结束时清空登记表。
+pub fn clearDisplayInfo() void {
+    display_infos = @splat(.{});
+    display_info_count = 0;
+}
+
+// 按显示序号取登记项；没有登记过返回 null。
+pub fn displayInfo(index: i32) ?DisplayInfo {
+    if (index < 0) return null;
+    const slot: usize = @intCast(index);
+    if (slot >= display_info_count) return null;
+    return display_infos[slot];
+}
+
+// ---- 控制条窗口的送显与输入 -----------------------------------------------
+//
+// record_ui.zig 在建立录屏会话时登记三个回调，结束时置空；compositor.zig 与
+// input.zig 在 kind="record" 的窗口上直接读它们，两个文件互不 import。
+
+// 把控制条整块像素填进 pixels（width×height 预乘 BGRA，行距 width）；没有内容返回 false。
+pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
+// 控制条窗口的指针事件；x/y 是窗口内容区左上角起的物理像素，phase 取 move/down/up。返回 true 表示已消费。
+pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
+// 控制条窗口的按键；Enter 在未开始时触发开始，Escape 取消。返回 true 表示已消费。
+pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
+
+pub const RecordHandlers = struct {
+    paint: RecordPaint,
+    pointer: RecordPointer,
+    key: RecordKey,
+};
+
+pub var record_handlers: ?RecordHandlers = null;
+
+// compositor.zig 初始化时登记：对 kind="record" 窗口调一次 paint 并送显。
+pub var record_refresh: ?*const fn () callconv(.c) void = null;
 
 comptime {
     // version、flags、filename、register_func、modname、priv_data 与四个保留字。

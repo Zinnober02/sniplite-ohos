@@ -56,3 +56,15 @@ export const textInput: (text: string, composing: boolean) => boolean;
 
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
+
+/**
+ * 设备验证入口：采集 displayId 上 [left, top, right, bottom) 矩形，录制固定 5 秒后
+ * 保存到沙箱输出目录。gif 为真走 GIF 编码，否则走 MP4（H.264 + 封装器）。
+ */
+export const recordProbe: (displayId: number, left: number, top: number, right: number, bottom: number, gif: boolean) => boolean;
+
+/**
+ * 设备验证入口：采集 displayId 上 [left, top, right, bottom) 矩形，抓帧送核心拼接并
+ * 按权限状态注入滚轮，8 秒后自动收尾。不显示窗口。
+ */
+export const longProbe: (displayId: number, left: number, top: number, right: number, bottom: number) => boolean;

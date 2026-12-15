@@ -10,6 +10,8 @@
 const std = @import("std");
 const state = @import("state.zig");
 const platform = @import("platform.zig");
+const longshot = @import("longshot.zig");
+const record = @import("record.zig");
 
 // 与 ArkTS 侧 import 的库名一致：libsniplite.so 的模块名是 sniplite。
 const module_name: [*:0]const u8 = "sniplite";
@@ -69,6 +71,13 @@ fn readU32(env: state.napi_env, value: state.napi_value) ?u32 {
     var out: u32 = 0;
     if (state.napi_get_value_uint32(env, value, &out) != state.napi_ok) return null;
     return out;
+}
+
+// 物理像素坐标：非负整数，且不超过 i32 上限。
+fn readCoord(env: state.napi_env, value: state.napi_value) ?i32 {
+    const n = readU32(env, value) orelse return null;
+    if (n > std.math.maxInt(i32)) return null;
+    return @intCast(n);
 }
 
 fn readBool(env: state.napi_env, value: state.napi_value) ?bool {
@@ -230,6 +239,31 @@ fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callcon
     return booleanValue(env, resolved);
 }
 
+// recordProbe(displayId, left, top, right, bottom, gif)：设备验证入口，录制固定时长后保存。
+fn exportRecordProbe(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "recordProbe", "读取参数失败");
+    if (args.count != 6) return throwError(env, "recordProbe", "参数为 (displayId, left, top, right, bottom, gif)");
+    const display_id = readU32(env, args.values[0]) orelse return throwError(env, "recordProbe", "displayId 必须是非负整数");
+    const left = readCoord(env, args.values[1]) orelse return throwError(env, "recordProbe", "left 必须是非负整数");
+    const top = readCoord(env, args.values[2]) orelse return throwError(env, "recordProbe", "top 必须是非负整数");
+    const right = readCoord(env, args.values[3]) orelse return throwError(env, "recordProbe", "right 必须是非负整数");
+    const bottom = readCoord(env, args.values[4]) orelse return throwError(env, "recordProbe", "bottom 必须是非负整数");
+    const gif = readBool(env, args.values[5]) orelse return throwError(env, "recordProbe", "gif 必须是布尔值");
+    return booleanValue(env, record.probe(@as(u64, display_id), left, top, right, bottom, gif));
+}
+
+// longProbe(displayId, left, top, right, bottom)：设备验证入口，抓帧拼接并注入滚轮。
+fn exportLongProbe(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "longProbe", "读取参数失败");
+    if (args.count != 5) return throwError(env, "longProbe", "参数为 (displayId, left, top, right, bottom)");
+    const display_id = readU32(env, args.values[0]) orelse return throwError(env, "longProbe", "displayId 必须是非负整数");
+    const left = readCoord(env, args.values[1]) orelse return throwError(env, "longProbe", "left 必须是非负整数");
+    const top = readCoord(env, args.values[2]) orelse return throwError(env, "longProbe", "top 必须是非负整数");
+    const right = readCoord(env, args.values[3]) orelse return throwError(env, "longProbe", "right 必须是非负整数");
+    const bottom = readCoord(env, args.values[4]) orelse return throwError(env, "longProbe", "bottom 必须是非负整数");
+    return booleanValue(env, longshot.probe(@as(u64, display_id), left, top, right, bottom));
+}
+
 // ---- 模块注册 -------------------------------------------------------------
 
 fn method(comptime name: [*:0]const u8, comptime callback: state.napi_callback) state.napi_property_descriptor {
@@ -257,6 +291,8 @@ const export_table = [_]state.napi_property_descriptor{
     method("action", exportAction),
     method("textInput", exportTextInput),
     method("hostResult", exportHostResult),
+    method("recordProbe", exportRecordProbe),
+    method("longProbe", exportLongProbe),
 };
 
 // 引擎取这个模块时调用：把导出挂到模块对象上，返回值就是 ArkTS 侧 import 到的对象。

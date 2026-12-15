@@ -99,6 +99,14 @@ ArkTS 在窗口显示之后（`showWindow` 完成、页面加载完、surface �
 
 回复一个异步 op。`id` 是 `host` 收到的那个，`json` 是 UTF-8 JSON 文本（上限 16 MB）。找到等待中的请求就回调并返回 `true`；`id` 为 0 或没有等待中的请求返回 `false`（记 ERROR）。
 
+### recordProbe(displayId: number, left: number, top: number, right: number, bottom: number, gif: boolean): boolean
+
+设备验证入口，不由核心调用。用 OH_AVScreenCapture 采集物理屏 `displayId` 上的矩形 `[left, top, right, bottom)`（该屏内的物理像素，宽高至少 16）：`gif` 为真走核心 `record/gif.zig`，否则走 `libnative_media_venc.so` 的 H.264 编码与 `libnative_media_avmuxer.so` 的 MP4 封装。固定录制 5 秒后自动停止并保存到沙箱输出目录（`snip_core_output_dir(true)`，为空时 `filesDir/recordings`）。成功启动返回 `true`；核心未启动、参数非法、已有录屏会话或采集启动失败返回 `false` 并写 hilog。采集开始、输出路径与字节数写 hilog。
+
+### longProbe(displayId: number, left: number, top: number, right: number, bottom: number): boolean
+
+设备验证入口。用 OH_AVScreenCapture 连续抓帧送给核心 `snip_core_stitch_begin` / `snip_core_stitch_feed`，按权限状态注入滚轮（`OH_Input_InjectMouseEvent` 轴事件；没有 `CONTROL_DEVICE` 且弹窗未授权时先 `OH_Input_RequestInjection`）。不显示窗口。8 秒后自动收尾（取消 stitcher 并停采集）；核心 stitcher 先结束、连续两次滚动没有新增内容或授权被拒时也收尾。成功启动返回 `true`；核心未启动、参数非法、已有长截图会话或采集启动失败返回 `false` 并写 hilog。帧数、授权结果与拼接行数写 hilog。
+
 ## 3. 宿主对象与 host(op, json, id)
 
 ```ts
@@ -219,3 +227,41 @@ cd ohos && COMMAND_LINE_TOOL_PATH=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0 
 ```
 
 HAP 产物在 `ohos/entry/build/default/outputs/default/`：配了签名是 `entry-default-signed.hap`，没配签名是 `entry-default-unsigned.hap`（安装会被拒，报 9568320）。
+
+## 9. 平台内部跨模块接口（同进程，非 NAPI）
+
+T5 的 `longshot.zig`、`record.zig`、`record_ui.zig` 与 T2 的 `capture.zig`、`compositor.zig`、`input.zig` 之间不互相 `@import`，全部经 `src/platform/ohos/state.zig` 里的声明解耦；两边各自分支都能单独编译。
+
+### 显示登记（capture.zig → state.zig）
+
+`capture.zig` 在 `capture_begin` 枚举显示、填完 `snip_display_list_t` 后，按 `snip_display_t` 的下标逐项登记；`capture_end` 清空：
+
+```zig
+state.setDisplayInfo(index, .{ .id = display_id, .scale = scale_factor, .width = pixel_width, .height = pixel_height });
+state.clearDisplayInfo();
+```
+
+`longshot.zig` 与 `record.zig` 用钩子收到的 `display_index` 调 `state.displayInfo(index)` 取 OH 物理屏 id 供 `OH_AVScreenCapture` 与 `SetCaptureArea` 使用；`record_ui.zig` 用 `scale` 与屏幕尺寸摆放并缩放控制条。没有登记时显式失败并写 hilog。
+
+### 录屏控制条窗口的送显与输入（compositor.zig / input.zig ↔ record_ui.zig）
+
+`record_ui.zig` 在建立录屏会话时登记三个回调，结束时置空：
+
+```zig
+pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
+pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
+pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
+pub const RecordHandlers = struct { paint: RecordPaint, pointer: RecordPointer, key: RecordKey };
+pub var record_handlers: ?RecordHandlers = null;
+pub var record_refresh: ?*const fn () callconv(.c) void = null;
+```
+
+- `state.record_handlers.paint(width, height, pixels)`：`record_ui.zig` 用核心 `snip_core_record_bar` 把控制条画进 `pixels`（`width×height` 预乘 BGRA，行距 `width`）；返回 `false` 表示没有内容。`compositor.zig` 在 `attachSurface(kind="record")` 之后、收到送给控制条的输入之后以及 `state.record_refresh` 被调用之后调它，再把结果上传成纹理画满窗口并 present。
+- `state.record_handlers.pointer(phase, x, y)`：`input.zig` 把 `kind="record"` 窗口的指针事件（`x/y` 为窗口内容区左上角起的物理像素，`phase` 用 `types.PointerKind.move/down/up`）交给它；返回 `true` 表示已消费，不要送核心。`record_handlers` 为空时记 WARN 丢弃。
+- `state.record_handlers.key(key, is_down, modifiers)`：同一窗口的按键；Enter 在控制条未开始时触发开始，Escape 取消。返回 `true` 表示已消费。
+- `state.record_refresh`：`compositor.zig` 初始化时登记「对 `kind="record"` 窗口调 `paint` 并送显」的入口；`record_ui.zig` 在状态变化或定时器 tick 需要重画时调用它。为空只记一次 WARN。
+- `detachSurface(kind="record")` 只释放该窗口的交换链，不清 `state.record_handlers`（由 `record_ui.zig` 在会话结束时置空）。
+
+### 录屏控制条窗口（shell → ArkTS）
+
+`record_ui.zig` 建会话时调用 `createWindow`（`role="record"`），成功后 ArkTS 页面用 `attachSurface(surfaceId, windowId, displayId, "record")` 交出 surface；会话结束时调 `destroyWindow`。控制条拖动时调 `setWindowRect`。输入事件由页面里的 XComponent 回调进 `input.zig`，再按 `kind` 分流到上面的 `pointer`/`key`。保存成功后的通知用 `notify` 通知类 op，另存用 `savePath` 异步 op（native 把沙箱文件内容写进返回的 fd）。

@@ -218,6 +218,8 @@ const ohos_system_libraries = [_][]const u8{
     "native_buffer",      "pixelmap",             "image_packer",           "pasteboard",
     // SDK 26 的封装库叫 libnative_media_avmuxer.so，方案第 7 节写作 native_media_muxer。
     "ohinput",            "native_avscreen_capture", "native_media_venc",    "native_media_avmuxer",
+    // OH_AVFormat_* 在 libnative_media_core.so，OH_MD_KEY_* 在 libnative_media_codecbase.so。
+    "native_media_core",  "native_media_codecbase",
     "vulkan",
 };
 
