@@ -2335,8 +2335,10 @@ fn presentSurface(surface: *Surface) void {
             const height = @as(f32, @floatFromInt(surface.height));
             const x0 = draw.x0 / width * 2.0 - 1.0;
             const x1 = draw.x1 / width * 2.0 - 1.0;
-            const y0 = draw.y0 / height * 2.0 - 1.0;
-            const y1 = draw.y1 / height * 2.0 - 1.0;
+            // 鸿蒙的 Vulkan 表面把 NDC 的 +Y 放在屏幕上方（与常见约定相反），所以 Y 取反；
+            // 否则画面会上下镜像。
+            const y0 = 1.0 - draw.y0 / height * 2.0;
+            const y1 = 1.0 - draw.y1 / height * 2.0;
             const quad = [_]Vertex{
                 .{ .x = x0, .y = y0, .u = 0.0, .v = 0.0, .opacity = draw.opacity },
                 .{ .x = x1, .y = y0, .u = 1.0, .v = 0.0, .opacity = draw.opacity },
