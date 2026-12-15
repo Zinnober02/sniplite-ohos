@@ -395,9 +395,6 @@ fn finishConfirm(confirmed: bool) void {
         std.log.info("confirm_exit: 用户取消（继续当前操作）", .{});
         return;
     }
-    if (source != .close and !suppress) {
-        if (!snip_core_disable_exit_ask(source)) std.log.err("关闭下次退出确认的设置保存失败", .{});
-    }
     confirm_answered = true;
     const trigger = confirm_trigger;
     confirm_trigger = .none;
@@ -406,6 +403,10 @@ fn finishConfirm(confirmed: bool) void {
     if (confirm_answered != null) {
         std.log.warn("confirm_exit: 重放后没有再次调用本钩子，丢弃确认结果", .{});
         confirm_answered = null;
+    }
+    // 重放完成后再改设置：改得太早会让 leave 直接放行而不经过确认钩子。
+    if (source != .close and !suppress) {
+        if (!snip_core_disable_exit_ask(source)) std.log.err("关闭下次退出确认的设置保存失败", .{});
     }
 }
 

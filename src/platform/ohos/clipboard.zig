@@ -57,7 +57,6 @@ extern "c" fn OH_PixelmapNative_ReadPixels(pixelmap: ?*PixelmapNative, destinati
 extern "c" fn OH_PixelmapImageInfo_Create(info: *?*PixelmapImageInfo) c_int;
 extern "c" fn OH_PixelmapImageInfo_GetWidth(info: ?*PixelmapImageInfo, width: *u32) c_int;
 extern "c" fn OH_PixelmapImageInfo_GetHeight(info: ?*PixelmapImageInfo, height: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetRowStride(info: ?*PixelmapImageInfo, stride: *u32) c_int;
 extern "c" fn OH_PixelmapImageInfo_GetPixelFormat(info: ?*PixelmapImageInfo, format: *i32) c_int;
 extern "c" fn OH_PixelmapImageInfo_GetAlphaType(info: ?*PixelmapImageInfo, alpha: *i32) c_int;
 extern "c" fn OH_PixelmapImageInfo_Release(info: ?*PixelmapImageInfo) c_int;
@@ -326,12 +325,10 @@ fn readPixelmap(pixelmap: *PixelmapNative) ?state.ClipboardImage {
     }
     var width: u32 = 0;
     var height: u32 = 0;
-    var row_stride: u32 = 0;
     var format: i32 = 0;
     var alpha_type: i32 = 0;
     if (OH_PixelmapImageInfo_GetWidth(info, &width) != 0 or
         OH_PixelmapImageInfo_GetHeight(info, &height) != 0 or
-        OH_PixelmapImageInfo_GetRowStride(info, &row_stride) != 0 or
         OH_PixelmapImageInfo_GetPixelFormat(info, &format) != 0 or
         OH_PixelmapImageInfo_GetAlphaType(info, &alpha_type) != 0)
     {
@@ -346,15 +343,12 @@ fn readPixelmap(pixelmap: *PixelmapNative) ?state.ClipboardImage {
         std.log.err("剪贴板图像像素格式不支持: {d}", .{format});
         return null;
     }
-    const stride_bytes: usize = if (row_stride != 0) row_stride else @as(usize, width) * 4;
-    if (stride_bytes < @as(usize, width) * 4) {
-        std.log.err("剪贴板图像行距非法: rowStride={d} width={d}", .{ stride_bytes, width });
-        return null;
-    }
     const w: usize = width;
     const h: usize = height;
-    const raw = std.heap.c_allocator.alloc(u8, stride_bytes * h) catch {
-        std.log.err("剪贴板图像读取缓冲分配失败: {d} 字节", .{stride_bytes * h});
+    // ReadPixels 输出的是紧排像素（不带行对齐填充），大小等于 width * height * 4。
+    const row_bytes: usize = w * 4;
+    const raw = std.heap.c_allocator.alloc(u8, row_bytes * h) catch {
+        std.log.err("剪贴板图像读取缓冲分配失败: {d} 字节", .{row_bytes * h});
         return null;
     };
     defer std.heap.c_allocator.free(raw);
@@ -368,7 +362,7 @@ fn readPixelmap(pixelmap: *PixelmapNative) ?state.ClipboardImage {
         return null;
     };
     for (0..h) |y| {
-        const row = raw[y * stride_bytes ..];
+        const row = raw[y * row_bytes ..];
         for (0..w) |x| {
             const a = row[x * 4 + 3];
             const c0 = row[x * 4];

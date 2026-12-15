@@ -417,21 +417,6 @@ pub fn drawText(canvas: *Canvas, font: *const types.Font, text: []const u8, colo
     return @floatCast(OH_Drawing_TypographyGetHeight(built.typography));
 }
 
-// 按 max_width 换行后的文字高度（物理像素），对话框布局用。
-pub fn measureWrapped(font: *const types.Font, text: []const u8, max_width: f32) types.Size {
-    if (text.len == 0 or max_width <= 0.0) return .{};
-    var text_z: TextZ = .{};
-    defer text_z.deinit();
-    var built = buildTypography(font, text, 0xFFFFFFFF, &text_z) orelse return .{};
-    defer built.deinit();
-    OH_Drawing_TypographyLayout(built.typography, @floatCast(max_width));
-    const line = OH_Drawing_TypographyGetLongestLine(built.typography);
-    const height = OH_Drawing_TypographyGetHeight(built.typography);
-    if (!std.math.isFinite(line) or !std.math.isFinite(height) or height <= 0.0) return .{};
-    const width: i32 = if (line > 0.0) @intFromFloat(@ceil(line)) else 0;
-    return .{ .width = @min(width, @as(i32, @intFromFloat(@ceil(max_width)))), .height = @intFromFloat(@ceil(height)) };
-}
-
 // ---- 核心钩子 -------------------------------------------------------------
 
 pub fn textMeasure(_: ?*anyopaque, font: *const types.Font, text_utf8: [*]const u8, text_len: usize) callconv(.c) types.Size {
@@ -496,6 +481,8 @@ pub fn requestFonts() void {
     if (fonts_requested) return;
     fonts_requested = true;
     if (!state.callHost("fonts", "{}", fontsResult, null)) {
+        // 宿主暂时发不出去时允许下次 list_fonts 再试。
+        fonts_requested = false;
         std.log.warn("fonts op 发送失败（宿主未就绪）", .{});
     }
 }
