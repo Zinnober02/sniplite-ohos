@@ -2,9 +2,8 @@ import { AbilityConstant, ConfigurationConstant, StartOptions, UIAbility, Want }
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { forgetMainWindow, requestAction, setAbilityContext, setWindowStage } from '../common/appState';
+import { requestAction, setAbilityContext } from '../common/appState';
 import { applyStatusBar } from '../common/statusbar';
-import { clearMainWindow } from '../common/windowStore';
 
 // 托盘面板跑在独立的扩展进程里，它靠启动 EntryAbility 的 want 参数把动作编号带回主进程。
 function dispatchWantAction(want: Want): void {
@@ -61,8 +60,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
   }
 
-  onWindowStageCreate(windowStage: window.WindowStage): void {
-    setWindowStage(windowStage);
+  // 入口窗口只是个启动壳，不装页面：窗口阶段不写进宿主状态，宿主用的常驻窗口阶段属于 TrayAbility。
+  onWindowStageCreate(_windowStage: window.WindowStage): void {
     this.trayReady.then(() => {
       this.handOverToTrayAbility();
     });
@@ -85,8 +84,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
-    clearMainWindow();
-    forgetMainWindow();
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onWindowStageDestroy');
   }
 

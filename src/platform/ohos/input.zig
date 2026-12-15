@@ -12,6 +12,7 @@
 const std = @import("std");
 const types = @import("sniplite_types");
 const compositor = @import("compositor.zig");
+const state = @import("state.zig");
 
 // ---- libace_ndk.z.so 的 ArkUI NDK 声明 ------------------------------------
 
@@ -44,10 +45,12 @@ const event_key: c_int = 21;
 const event_axis: c_int = 25;
 
 // ArkUI_UIInputEvent_Type。
-const uitype_touch: c_int = 0;
-const uitype_mouse: c_int = 1;
+// ArkUI_UIInputEvent_Type：TOUCH=1、AXIS=2、MOUSE=3、KEY=4（见 ui_input_event.h）。
+const uitype_touch: c_int = 1;
+const uitype_mouse: c_int = 3;
 const uitype_axis: c_int = 2;
 const uitype_key: c_int = 4;
+const source_mouse: c_int = 1;
 
 // UI_TOUCH_EVENT_ACTION_*。
 const touch_cancel: c_int = 0;
@@ -148,8 +151,11 @@ extern "c" fn OH_ArkUI_NodeEvent_GetEventType(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_NodeEvent_GetInputEvent(event: ?*anyopaque) ?*anyopaque;
 extern "c" fn OH_ArkUI_NodeEvent_GetUserData(event: ?*anyopaque) ?*anyopaque;
 extern "c" fn OH_ArkUI_UIInputEvent_GetType(event: ?*anyopaque) c_int;
+extern "c" fn OH_ArkUI_UIInputEvent_GetSourceType(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_UIInputEvent_GetAction(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_PointerEvent_GetWindowX(event: ?*anyopaque) f32;
+extern "c" fn OH_ArkUI_PointerEvent_GetX(event: ?*anyopaque) f32;
+extern "c" fn OH_ArkUI_PointerEvent_GetY(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetWindowY(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetGlobalDisplayX(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetGlobalDisplayY(event: ?*anyopaque) f32;
@@ -427,6 +433,11 @@ fn keyCodeOf(key_code: c_int) types.KeyCode {
     };
 }
 
+// ArkUI 指针坐标（节点内与屏幕坐标）给的是 vp，核心与各窗口处理器要物理像素。
+fn pxOf(vp: f32) i32 {
+    return @intFromFloat(@round(vp * state.uiScale()));
+}
+
 fn mouseButton(button: c_int) types.Button {
     return switch (button) {
         mouse_button_left => .left,
@@ -461,7 +472,11 @@ fn nodeEventReceiver(event: ?*anyopaque) callconv(.c) void {
     const input_type = OH_ArkUI_UIInputEvent_GetType(input_event);
     noteUnexpected(event_type, input_type, OH_ArkUI_UIInputEvent_GetAction(input_event));
     switch (input_type) {
-        uitype_touch => dispatchTouch(index, input_event),
+        uitype_touch => {
+            // 鼠标操作会同时产生一对触摸与鼠标节点事件：触摸那套跳过，免得一次点击算两次。
+            if (OH_ArkUI_UIInputEvent_GetSourceType(input_event) == source_mouse) return;
+            dispatchTouch(index, input_event);
+        },
         uitype_mouse => dispatchMouse(index, input_event),
         uitype_axis => dispatchAxis(index, input_event),
         uitype_key => dispatchKey(index, input_event),
@@ -486,8 +501,8 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
         // 取消不走松手：核心按指针捕获丢失收尾，别的窗口按松手处理。
         compositor.onPointerCancel(
             index,
-            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
-            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
+            pxOf(OH_ArkUI_PointerEvent_GetX(event)),
+            pxOf(OH_ArkUI_PointerEvent_GetY(event)),
             modifiers,
         );
         return;
@@ -502,10 +517,10 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
         index,
         phase,
         .left,
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
         0,
     );
@@ -516,8 +531,8 @@ fn dispatchMouse(index: usize, event: ?*anyopaque) void {
     if (action == mouse_cancel) {
         compositor.onPointerCancel(
             index,
-            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
-            @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
+            pxOf(OH_ArkUI_PointerEvent_GetX(event)),
+            pxOf(OH_ArkUI_PointerEvent_GetY(event)),
             modifiers,
         );
         return;
@@ -533,10 +548,10 @@ fn dispatchMouse(index: usize, event: ?*anyopaque) void {
         index,
         phase,
         button,
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
         0,
     );
@@ -551,10 +566,10 @@ fn dispatchAxis(index: usize, event: ?*anyopaque) void {
         index,
         .wheel,
         .none,
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetWindowY(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
-        @intFromFloat(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
         delta,
     );

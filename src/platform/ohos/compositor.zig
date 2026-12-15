@@ -100,7 +100,7 @@ const aspect_color: u32 = 0x1;
 const image_view_type_2d: u32 = 1;
 const shader_stage_vertex: u32 = 0x1;
 const shader_stage_fragment: u32 = 0x10;
-const topology_triangle_strip: u32 = 5;
+const topology_triangle_list: u32 = 3;
 const polygon_mode_fill: u32 = 0;
 const cull_mode_none: u32 = 0;
 const front_face_ccw: u32 = 0;
@@ -1916,7 +1916,7 @@ fn ensurePipeline(g: *Gpu, format: u32) bool {
         .s_type = st_pipeline_input_assembly_state_create_info,
         .p_next = null,
         .flags = 0,
-        .topology = topology_triangle_strip,
+        .topology = topology_triangle_list,
         .primitive_restart = 0,
     };
     // 视口与裁剪在命令缓冲里动态设置。
@@ -2446,7 +2446,7 @@ fn presentSurface(surface: *Surface) void {
         }
     }
     if (draw_count != 0) {
-        if (!ensureVertexBuffer(g, 4 * @sizeOf(Vertex) * draw_count)) {
+        if (!ensureVertexBuffer(g, 6 * @sizeOf(Vertex) * draw_count)) {
             _ = vkEndCommandBuffer(cmd);
             return;
         }
@@ -2459,15 +2459,14 @@ fn presentSurface(surface: *Surface) void {
             // 否则画面会上下镜像。
             const y0 = 1.0 - draw.y0 / height * 2.0;
             const y1 = 1.0 - draw.y1 / height * 2.0;
-            const quad = [_]Vertex{
-                .{ .x = x0, .y = y0, .u = 0.0, .v = 0.0, .opacity = draw.opacity },
-                .{ .x = x1, .y = y0, .u = 1.0, .v = 0.0, .opacity = draw.opacity },
-                .{ .x = x0, .y = y1, .u = 0.0, .v = 1.0, .opacity = draw.opacity },
-                .{ .x = x1, .y = y1, .u = 1.0, .v = 1.0, .opacity = draw.opacity },
-            };
+            const tl = Vertex{ .x = x0, .y = y0, .u = 0.0, .v = 0.0, .opacity = draw.opacity };
+            const tr = Vertex{ .x = x1, .y = y0, .u = 1.0, .v = 0.0, .opacity = draw.opacity };
+            const bl = Vertex{ .x = x0, .y = y1, .u = 0.0, .v = 1.0, .opacity = draw.opacity };
+            const br = Vertex{ .x = x1, .y = y1, .u = 1.0, .v = 1.0, .opacity = draw.opacity };
+            const quad = [_]Vertex{ tl, tr, bl, tr, br, bl };
             const dest = g.vertex_mapped + vertex_index * @sizeOf(Vertex);
-            @memcpy(dest[0 .. 4 * @sizeOf(Vertex)], @as([*]const u8, @ptrCast(&quad))[0 .. 4 * @sizeOf(Vertex)]);
-            vertex_index += 4;
+            @memcpy(dest[0 .. 6 * @sizeOf(Vertex)], @as([*]const u8, @ptrCast(&quad))[0 .. 6 * @sizeOf(Vertex)]);
+            vertex_index += 6;
         }
     }
     const slot = &surface.slots[image_index];
@@ -2493,7 +2492,7 @@ fn presentSurface(surface: *Surface) void {
         for (draws[0..draw_count], 0..) |draw, i| {
             const set = draw.texture.set;
             vkCmdBindDescriptorSets(cmd, 0, g.pipeline_layout, 0, 1, @ptrCast(&set), 0, null);
-            vkCmdDraw(cmd, 4, 1, @intCast(i * 4), 0);
+            vkCmdDraw(cmd, 6, 1, @intCast(i * 6), 0);
         }
     }
     vkCmdEndRenderPass(cmd);
