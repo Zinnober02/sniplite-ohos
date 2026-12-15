@@ -25,7 +25,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ## 3. 目录
 
-- 仓库：`/storage/Users/currentUser/Develop/sniplite-ohos`（基线提交 77d4be2）
+- 仓库：`/storage/Users/currentUser/Develop/sniplite/sniplite-ohos`（基线提交 77d4be2）
 - 新增 `src/platform/ohos/`：平台后端与 NAPI 模块（Zig）
 - 新增 `ohos/`：HAP 工程（AppScope、entry、oh-package、签名配置）
 - 修改 `build.zig`：新增 `.ohos` 目标（Zig 0.17.1 把鸿蒙编码为 os=linux + abi=ohos，判定写成 `os_tag == .linux and abi == .ohos`）；`scripts/labels.zig` 支持新标签表 `src/platform/ohos/labels.tsv`
@@ -130,7 +130,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 ```sh
 PY=/storage/Users/currentUser/.harmonybrew/bin/python3
 $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py hello
-$PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "cd /storage/Users/currentUser/Develop/sniplite-ohos && export PATH=/storage/Users/currentUser/.harmonybrew/bin:\$PATH && zig build ohos"
+$PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "cd /storage/Users/currentUser/Develop/sniplite/sniplite-ohos && export PATH=/storage/Users/currentUser/.harmonybrew/bin:\$PATH && zig build ohos"
 ```
 
 桥端是 `/bin/sh -c`，没有 bash；`rm` 是坏壳，删除用 `mv` 或 `python3 -c "import os; os.rename(...)"`；`ok` 只表示没超时，`rc` 才是命令退出码；单条响应超过 4MB 会截断，抓日志分页。沙箱内的构建只用于快速类型检查，安装、设备命令与长构建一律走桥。

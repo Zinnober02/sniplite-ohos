@@ -4,7 +4,7 @@
 #
 # 在 agent-bridge 上跑（桥端是 /bin/sh）：
 #   python3 /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 \
-#     "sh /storage/Users/currentUser/Develop/sniplite-ohos/ohos/scripts/verify-device.sh"
+#     "sh /storage/Users/currentUser/Develop/sniplite/sniplite-ohos/ohos/scripts/verify-device.sh"
 #
 # 第 3 步要已登录的 devecocli（auth login）；未登录时脚本停在这里并打印还必须做的事，
 # 第 2 步产出的 entry-default-unsigned.hap 装不上（9568320 no signature file）。
@@ -12,7 +12,7 @@
 
 set -u
 
-repo=/storage/Users/currentUser/Develop/sniplite-ohos
+repo=/storage/Users/currentUser/Develop/sniplite/sniplite-ohos
 project="$repo/ohos"
 target=127.0.0.1:36087
 bundle=com.zinnober.shiying
