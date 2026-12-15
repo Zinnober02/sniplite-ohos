@@ -18,7 +18,7 @@ Zig NAPI 模块 libsniplite.so
 sniplite Zig 核心（原样复用：session、ui、editor、graphics、record、config、i18n）
 ```
 
-- 界面：核心自绘，保留 25 个语义层。XComponent 交出 OHNativeWindow，用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传，`layer_bind_texture` 保持零拷贝纹理绑定。
+- 界面：核心自绘，保留 25 个语义层。native 用 ArkUI NDK 自建 XComponent 节点（ArkTS 提供 NodeContent + ContentSlot，经 `setNode(surfaceId, nodeContent)` 句柄交给 native；SurfaceHolder 的 created/changed/destroyed 回调给出 OHNativeWindow 与尺寸；本机 /system/lib64 没有 libnative_window.so，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 不可用），其上用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传，`layer_bind_texture` 保持零拷贝纹理绑定。
 - 原生库：Zig 直接写 NDK 的 extern 声明并链接系统 .so，NAPI 导出（napi_module_register 走 .init_array）同样由 Zig 实现。
 - 参考实现（只参考做法，不复制代码）：`~/Develop/zed-ohos/zed/crates/zed_ohos/src/napi*`、`~/Develop/zed-ohos/zed/crates/gpui_ohos/src/ohos/*`、`~/Develop/zed-ohos/inkstone`（HAP 工程、签名配置）。平台事实见 `~/Develop/ohos-porting-notes/`。
 
@@ -35,7 +35,8 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 | 项 | 值 |
 | --- | --- |
-| bundleName | `com.sniplite.ohos` |
+| 应用名 | 拾影 |
+| bundleName | `com.zinnober.shiying` |
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
 | 版本 | versionName 2.0.0，versionCode 2000000 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
@@ -58,7 +59,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 - 覆盖窗（选图、标注、录屏条、设置）：`window.createWindow` + `WindowType.TYPE_FLOAT`，可设 `displayId` 指定屏幕，沉浸全屏，隐藏装饰。
 - 贴图窗：每个贴图一个 `TYPE_FLOAT` 窗口；XComponent 由 native 渲染缩放后的图像。
-- 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；native 拿到的是 XComponent 的 surface。
+- 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
 
 ### 全局快捷键（组合键）
 
@@ -115,7 +116,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ## 7. NAPI 边界
 
-- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出由脚手架任务定稿并写入 `docs/ohos-napi-contract.md`，至少包括：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`textInput(text, composing)`、`hostResult(id, ok, json)`。
+- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出由脚手架任务定稿并写入 `docs/ohos-napi-contract.md`，至少包括：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`textInput(text, composing)`、`hostResult(id, ok, json)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json)`，异步的 op 带请求 id，ArkTS 完成后调 `hostResult`。op 清单：`createWindow`、`destroyWindow`、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`savePath`、`pickFolder`、`windowList`、`windowSnapshot`、`fonts`、`hotkeys`、`imeCaret`、`notify`、`quit`、`confirm`、`chooseColor`、`statusBar`。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
 - 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`vulkan`。
@@ -137,7 +138,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 | 核心 + 平台库 | `zig build ohos`（产物 `zig-out/lib/libsniplite.so`） |
 | HAP | `devecocli build --product default`（或 hvigor，按脚手架任务定稿） |
 | 安装 | `hdc install -r <hap>` |
-| 启动 | `hdc shell aa start -a EntryAbility -b com.sniplite.ohos` |
+| 启动 | `hdc shell aa start -a EntryAbility -b com.zinnober.shiying` |
 | 截图验收 | `hdc shell snapshot_display -f /data/local/tmp/x.png` + `hdc file recv`，再用像素脚本核对 |
 
 ## 9. 验收标准

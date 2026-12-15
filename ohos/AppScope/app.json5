@@ -1,7 +1,7 @@
 {
   "app": {
-    "bundleName": "com.sniplite.ohos",
-    "vendor": "sniplite",
+    "bundleName": "com.zinnober.shiying",
+    "vendor": "zinnober",
     "versionCode": 2000000,
     "versionName": "2.0.0",
     "icon": "$media:layered_image",
