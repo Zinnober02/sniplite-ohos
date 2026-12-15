@@ -220,6 +220,8 @@ const ohos_system_libraries = [_][]const u8{
     "ohinput",            "native_avscreen_capture", "native_media_venc",    "native_media_avmuxer",
     // OH_AVFormat_* 在 libnative_media_core.so，OH_MD_KEY_* 在 libnative_media_codecbase.so。
     "native_media_core",  "native_media_codecbase",
+    // T3 写剪贴板图像与读取剪贴板内容要用 UDMF（OH_UdmfData/OH_UdmfRecord/OH_UdsPixelMap）。
+    "udmf",
     "vulkan",
 };
 
