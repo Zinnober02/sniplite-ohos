@@ -24,6 +24,9 @@ export const stop: () => boolean;
 /** XComponent 交出 surfaceId 与所属窗口；kind 为 main / overlay / pin / settings。 */
 export const attachSurface: (surfaceId: string, windowId: number, displayId: number, kind: string) => boolean;
 
+/** 交出页面的 NodeContent：native 在槽位里建 XComponent 节点，接管 surface 与输入。 */
+export const setNode: (surfaceId: string, nodeContent: Object) => boolean;
+
 /** XComponent 销毁时释放 surface。 */
 export const detachSurface: (surfaceId: string) => boolean;
 

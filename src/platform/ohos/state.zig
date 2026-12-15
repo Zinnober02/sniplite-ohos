@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const types = @import("sniplite_types");
 
 // 沙箱路径缓冲区的大小：filesDir 与拼接后的文件路径都在这个范围内。
 pub const max_path = 1024;
@@ -249,6 +250,62 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
         return true;
     }
     return false;
+}
+
+// ---- 跨任务的窗口处理登记 --------------------------------------------------
+//
+// 每种窗口（confirm / color / record 等）的绘制与输入处理由拥有它的模块登记，合成器与
+// 输入按 kind 取用。这样各任务的源文件互不引用，也能分别构建。
+
+// 对话框窗口（confirm / color），由 dialogs.zig 在 platform.start() 里登记。
+pub const DialogHandlers = struct {
+    pointer: ?*const fn (kind: []const u8, phase: types.PointerKind, x: i32, y: i32) bool = null,
+    key: ?*const fn (kind: []const u8, code: types.KeyCode, is_down: bool) bool = null,
+    paint: ?*const fn (kind: []const u8, width: i32, height: i32, pixels: [*]u32) bool = null,
+    closed: ?*const fn (kind: []const u8) void = null,
+};
+
+pub var dialog_handlers: ?DialogHandlers = null;
+
+// 对话框状态变化后要求重画并送显；compositor.init 填上。
+pub var dialog_refresh: ?*const fn (kind: []const u8) void = null;
+
+// 录屏控制条（kind = record），由录屏模块在会话建立时登记、结束时置空。
+pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
+pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
+pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
+
+pub const RecordHandlers = struct {
+    paint: RecordPaint,
+    pointer: RecordPointer,
+    key: RecordKey,
+};
+
+pub var record_handlers: ?RecordHandlers = null;
+
+// 要求马上重画并送显录屏条窗口；compositor.init 填上。
+pub var record_refresh: ?*const fn () callconv(.c) void = null;
+
+// 帧驱动回调：每次呈现与每次输入都会调一次，带当前单调时钟毫秒。
+pub var frame_tick: ?*const fn (now_ms: f64) void = null;
+
+// 本次抓屏的显示表，下标与 snip_display_t 的下标一致。
+pub const DisplayInfo = struct {
+    id: u32 = 0,
+    scale: f32 = 1.0,
+    width: i32 = 0,
+    height: i32 = 0,
+};
+
+pub var display_infos: [types.MAX_DISPLAYS]DisplayInfo = @splat(.{});
+
+pub fn setDisplayInfo(index: usize, info: DisplayInfo) void {
+    if (index >= types.MAX_DISPLAYS) return;
+    display_infos[index] = info;
+}
+
+pub fn clearDisplayInfo() void {
+    display_infos = @splat(.{});
 }
 
 comptime {

@@ -14,6 +14,8 @@ const std = @import("std");
 // 跨目录的源码走 Zig 构建图里的具名模块：ohos 目录之外的相对路径不允许 @import。
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const capture = @import("capture.zig");
+const compositor = @import("compositor.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -22,6 +24,8 @@ extern "c" fn snip_core_version() [*:0]const u8;
 extern "c" fn snip_core_on_hotkey(slot: u32) void;
 extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) void;
 extern "c" fn snip_core_on_action(action: c_int) void;
+extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
+extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
 
 const Timespec = extern struct {
     sec: i64,
@@ -35,10 +39,15 @@ extern "c" fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
 var vtable: types.Platform = .{};
 
-fn nowMs(_: ?*anyopaque) callconv(.c) f64 {
+// 单调时钟毫秒：钩子表与进程内的帧驱动都用它。
+pub fn nowMs() f64 {
     var ts: Timespec = undefined;
     if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
     return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
+}
+
+fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
+    return nowMs();
 }
 
 // 本轮不做 HDR 输出：核心按 SDR 走，8 位结果照常保存与复制。
@@ -46,21 +55,99 @@ fn hdrOutput(_: ?*anyopaque, _: ?[*]const u8, _: usize, _: i32, _: ?[*]const u32
     return false;
 }
 
+// 抓屏与冻结帧读取（capture.zig）。
+fn captureBegin(_: ?*anyopaque, out_displays: *types.DisplayList) callconv(.c) bool {
+    return capture.begin(out_displays);
+}
+
+fn captureMapCpu(_: ?*anyopaque, display_index: i32, display: *types.Display) callconv(.c) bool {
+    return capture.mapCpu(display_index, display);
+}
+
+fn captureEnd(_: ?*anyopaque) callconv(.c) void {
+    capture.end();
+}
+
+fn captureRead(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
+    return capture.read(display, rect, pixels);
+}
+
+fn pickerSample(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
+    return capture.pickerSample(display, rect, pixels);
+}
+
+// 合成器钩子（compositor.zig）。
+fn layerGet(_: ?*anyopaque, display_index: i32, kind: types.LayerKind) callconv(.c) types.LayerHandle {
+    return compositor.layerGet(display_index, kind);
+}
+
+fn layerBindTexture(_: ?*anyopaque, layer: types.LayerHandle, native_texture: ?*anyopaque, width: i32, height: i32) callconv(.c) void {
+    compositor.layerBindTexture(layer, native_texture, width, height);
+}
+
+fn layerSetSolid(_: ?*anyopaque, layer: types.LayerHandle, premul_bgra: u32) callconv(.c) void {
+    compositor.layerSetSolid(layer, premul_bgra);
+}
+
+fn layerUploadDirty(_: ?*anyopaque, layer: types.LayerHandle, dirty: types.Rect, pixels: [*]const u32, full_width: i32, full_height: i32, stride: i32) callconv(.c) void {
+    compositor.layerUploadDirty(layer, dirty, pixels, full_width, full_height, stride);
+}
+
+fn layerSetBox(_: ?*anyopaque, layer: types.LayerHandle, frame: types.Rect, opacity: u8, visible: bool) callconv(.c) void {
+    compositor.layerSetBox(layer, frame, opacity, visible);
+}
+
+fn layerCommit(_: ?*anyopaque) callconv(.c) void {
+    compositor.layerCommit();
+}
+
 // 装配钩子表并初始化核心。
 pub fn start() bool {
     vtable = .{
         // context 留空：钩子只使用进程内唯一的 state.runtime。
         .context = null,
-        .now_ms = nowMs,
+        .now_ms = nowMsHook,
         .hdr_output = hdrOutput,
+        .capture_begin = captureBegin,
+        .capture_map_cpu = captureMapCpu,
+        .capture_end = captureEnd,
+        .capture_read = captureRead,
+        .picker_sample = pickerSample,
+        .layer_get = layerGet,
+        .layer_bind_texture = layerBindTexture,
+        .layer_set_solid = layerSetSolid,
+        .layer_upload_dirty = layerUploadDirty,
+        .layer_set_box = layerSetBox,
+        .layer_commit = layerCommit,
     };
+    compositor.init();
     return snip_core_init(&vtable);
 }
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
 pub fn stop() void {
+    capture.end();
+    compositor.shutdown();
     vtable = .{};
     snip_core_shutdown();
+}
+
+// ---- 核心输入入口 ---------------------------------------------------------
+//
+// 指针与键盘事件统一走这里：两阶段同步钩子（confirm_exit、choose_color）要在用户点完
+// 弹窗后重放触发本次钩子的那次输入，所以最近一次事件留在这个文件里。
+
+pub var last_pointer_event: types.PointerEvent = .{};
+pub var last_key_event: types.KeyEvent = .{};
+
+pub fn onPointer(event: types.PointerEvent) void {
+    last_pointer_event = event;
+    snip_core_on_pointer(&last_pointer_event);
+}
+
+pub fn onKey(event: types.KeyEvent) void {
+    last_key_event = event;
+    snip_core_on_key(&last_key_event);
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
@@ -97,29 +184,29 @@ pub fn textInput(text: []const u8, composing: bool) bool {
     return true;
 }
 
-// XComponent 交出 surfaceId 与所属窗口：T2 的 compositor.zig 从 surfaceId 建立
-// OHNativeWindow 与 Vulkan 交换链，按 kind（overlay / pin / settings）登记。
+// ArkTS 交出 surface 的名称、窗口编号、屏幕编号与种类（overlay / pin / settings 等）。
 pub fn attachSurface(surface_id: []const u8, window_id: u32, display_id: u32, kind: []const u8) bool {
-    std.log.err("attachSurface 尚未实现：surfaceId={s} windowId={d} displayId={d} kind={s}", .{ surface_id, window_id, display_id, kind });
-    return false;
+    return compositor.attachSurface(surface_id, window_id, display_id, kind);
+}
+
+// ArkTS 把 NodeContent 交给 native：合成器在槽位里建 XComponent 节点接管 surface 与输入。
+pub fn setNode(surface_id: []const u8, content: ?*anyopaque) bool {
+    return compositor.setNode(surface_id, content);
 }
 
 // 页面销毁时释放对应 surface；没有登记过的 surfaceId 一律返回 false。
 pub fn detachSurface(surface_id: []const u8) bool {
-    std.log.err("detachSurface 尚未实现：surfaceId={s}", .{surface_id});
-    return false;
+    return compositor.detachSurface(surface_id);
 }
 
 // XComponent 尺寸变化：作为 layer 上传与交换链重建的依据。
 pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    std.log.err("surfaceResized 尚未实现：surfaceId={s} {d}x{d}", .{ surface_id, width, height });
-    return false;
+    return compositor.surfaceResized(surface_id, width, height);
 }
 
 // 窗口已显示：native 记录窗口就绪，之后才向它提交帧。
 pub fn windowReady(window_id: u32) bool {
-    std.log.err("windowReady 尚未实现：windowId={d}", .{window_id});
-    return false;
+    return compositor.windowReady(window_id);
 }
 
 // ArkTS 对一个异步 op 的答复，转给等待的请求。
