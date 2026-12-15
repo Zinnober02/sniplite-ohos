@@ -3,7 +3,7 @@
 //
 // 贴图窗与设置窗的画面去向：一个 surface 由 ArkTS 交来的 surfaceId 文本标识（形如
 // w<windowId>，不保证是数字），整帧 BGRA 像素经 state.present_frame 交给呈现方
-// （compositor.zig 的 Vulkan 交换链上传与 present）。本机没有 libnative_window.so，
+// （compositor.zig 的 Vulkan 交换链上传与 present）。surface 经 SurfaceHolder 取得，
 // 不能自己写窗口缓冲，所以这里只做 surface 的记录与格式检查。
 //
 

@@ -18,8 +18,8 @@ Zig NAPI 模块 libsniplite.so
 sniplite Zig 核心（原样复用：session、ui、editor、graphics、record、config、i18n）
 ```
 
-- 界面：核心自绘，保留 25 个语义层。native 用 ArkUI NDK 自建 XComponent 节点（ArkTS 提供 NodeContent + ContentSlot，经 `setNode(surfaceId, nodeContent)` 句柄交给 native；SurfaceHolder 的 created/changed/destroyed 回调给出 OHNativeWindow 与尺寸；本机 /system/lib64 没有 libnative_window.so，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 不可用），其上用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传，`layer_bind_texture` 保持零拷贝纹理绑定。
-- 所有窗口（overlay、pin、settings、record）的画面统一由 compositor 的 Vulkan 交换链送显（本机没有 libnative_window.so，不引用 OH_NativeWindow_*）；整帧像素经 state.presentFrame 函数指针交给 compositor 上传与 present，由 T2 在 platform.start 挂上，未挂上时显式失败并写 hilog。
+- 界面：核心自绘，保留 25 个语义层。native 用 ArkUI NDK 自建 XComponent 节点（ArkTS 提供 NodeContent + ContentSlot，经 `setNode(surfaceId, nodeContent)` 句柄交给 native；SurfaceHolder 的 created/changed/destroyed 回调给出 OHNativeWindow 与尺寸；SurfaceHolder 路线已在设备上验证，不依赖 `OH_NativeWindow_CreateNativeWindowFromSurfaceId`），其上用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传，`layer_bind_texture` 保持零拷贝纹理绑定。
+- 所有窗口（overlay、pin、settings、record）的画面统一由 compositor 的 Vulkan 交换链送显（不依赖从 surfaceId 建 OHNativeWindow 的路径）；整帧像素经 state.presentFrame 函数指针交给 compositor 上传与 present，由 T2 在 platform.start 挂上，未挂上时显式失败并写 hilog。
 - 原生库：Zig 直接写 NDK 的 extern 声明并链接系统 .so，NAPI 导出（napi_module_register 走 .init_array）同样由 Zig 实现。
 - 参考实现（只参考做法，不复制代码）：`~/Develop/zed-ohos/zed/crates/zed_ohos/src/napi*`、`~/Develop/zed-ohos/zed/crates/gpui_ohos/src/ohos/*`、`~/Develop/zed-ohos/inkstone`（HAP 工程、签名配置）。平台事实见 `~/Develop/ohos-porting-notes/`。
 
@@ -52,6 +52,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.CONTROL_DEVICE` | 长截图滚轮注入等 | system_basic，manual_settings，API 26，PC/2in1 |
 | `ohos.permission.READ_PASTEBOARD` | 读剪贴板（贴剪贴板、F3 贴图） | system_basic，user_grant，受限 ACL；PC/2in1 所有应用可申请，首次默认允许 |
 | `ohos.permission.CUSTOM_SCREEN_RECORDING` | 录屏免每次隐私弹窗 | system_basic，manual_settings，PC/2in1 |
+| `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
 受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表），构建脚本检查 profile 的 `acls.allowed-acls` 是否包含上表四条受限权限。
