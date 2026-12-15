@@ -99,15 +99,15 @@ pub fn stop() void {
 }
 
 // 指针输入转发：先记下触发输入（两阶段重放用），再送核心。
-pub fn onPointer(event: *const types.PointerEvent) void {
-    dialogs.notePointer(event);
-    snip_core_on_pointer(event);
+pub fn onPointer(event: types.PointerEvent) void {
+    dialogs.notePointer(&event);
+    snip_core_on_pointer(&event);
 }
 
 // 键盘输入转发：同上。
-pub fn onKey(event: *const types.KeyEvent) void {
-    dialogs.noteKey(event);
-    snip_core_on_key(event);
+pub fn onKey(event: types.KeyEvent) void {
+    dialogs.noteKey(&event);
+    snip_core_on_key(&event);
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
