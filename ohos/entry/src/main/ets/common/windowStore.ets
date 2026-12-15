@@ -64,6 +64,21 @@ export function registerMainWindow(win: window.Window): SnipWindow {
   return entry;
 }
 
+// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就用设置窗，它才是用户正在操作的窗口；
+// 主窗口启动后一直是最小化的，挂在它上面选择器不会出现在前台。
+export function dialogHostWindow(): window.Window | null {
+  let settings: window.Window | null = null;
+  windows.forEach((entry: SnipWindow): void => {
+    if (entry.role === 'settings') {
+      settings = entry.win;
+    }
+  });
+  if (settings !== null) {
+    return settings;
+  }
+  return mainWindowOrNull();
+}
+
 // EntryAbility 的窗口阶段销毁时摘掉主窗口的登记。
 export function clearMainWindow(): void {
   if (mainWindowId !== 0) {

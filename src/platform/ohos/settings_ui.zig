@@ -553,7 +553,8 @@ fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i3
             _ = render(false, null);
         },
     }
-    return true;
+    // 上面每一步自己已经出帧（present_frame）；返回 false 让合成器不再多送一帧。
+    return false;
 }
 
 // 按下：先交给画布，画布给出动作时执行动作，否则处理字段焦点。

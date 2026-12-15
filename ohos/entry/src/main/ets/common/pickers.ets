@@ -5,7 +5,8 @@ import { fileIo as fs, fileShare, fileUri, picker } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
-import { abilityContext, mainWindowOrNull } from './appState';
+import { abilityContext } from './appState';
+import { dialogHostWindow } from './windowStore';
 import { CancelledError, PickFolderResult, SavePathResult } from './protocol';
 
 const FOLDER_AUTHORIZATION: string = 'SystemCapability.FileManagement.AppFileService.FolderAuthorization';
@@ -19,9 +20,9 @@ function directoryMode(): number {
     fileShare.OperationMode.DELETE_MODE | fileShare.OperationMode.RENAME_MODE;
 }
 
-// 选择器显示在发起请求的窗口里：优先主窗口，主窗口还没登记时不给窗口。
+// 选择器显示在发起请求的窗口里：设置窗开着就挂在设置窗上，否则用主窗口，都没有时不给窗口。
 function makePicker(context: common.UIAbilityContext): picker.DocumentViewPicker {
-  const own: window.Window | null = mainWindowOrNull();
+  const own: window.Window | null = dialogHostWindow();
   if (own === null) {
     return new picker.DocumentViewPicker(context);
   }

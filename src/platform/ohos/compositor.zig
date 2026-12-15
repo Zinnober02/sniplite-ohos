@@ -1144,6 +1144,8 @@ const Surface = struct {
     frame_width: i32 = 0,
     frame_height: i32 = 0,
     frame_dirty: bool = false,
+    // 这一帧的像素已经由 present_frame（整帧缓冲）填好，呈现时不要再调一次 paint 回调。
+    frame_filled: bool = false,
     present_count: u32 = 0,
 
     pub fn idSlice(self: *const Surface) []const u8 {
@@ -2171,6 +2173,7 @@ pub fn presentSurfaceBuffer(surface_id: []const u8, pixels: [*]const u32, width:
     surface.frame_width = width;
     surface.frame_height = height;
     surface.frame_dirty = true;
+    surface.frame_filled = true;
     presentSurface(surface);
     return true;
 }
@@ -2371,11 +2374,19 @@ fn presentSurface(surface: *Surface) void {
             surface.frame_pixels = gpa.alloc(u32, needed) catch null;
         }
         if (surface.frame_pixels) |pixels| {
-            const filled = paintSurface(surface, pixels.ptr);
-            if (!filled) @memset(pixels, 0xFF000000);
-            surface.frame_width = @intCast(surface.width);
-            surface.frame_height = @intCast(surface.height);
-            surface.frame_dirty = true;
+            if (surface.frame_filled) {
+                // 整帧已经由 present_frame 交来（贴图窗、设置窗），直接用它，不再重画一遍。
+                surface.frame_filled = false;
+                surface.frame_width = @intCast(surface.width);
+                surface.frame_height = @intCast(surface.height);
+                surface.frame_dirty = true;
+            } else {
+                const filled = paintSurface(surface, pixels.ptr);
+                if (!filled) @memset(pixels, 0xFF000000);
+                surface.frame_width = @intCast(surface.width);
+                surface.frame_height = @intCast(surface.height);
+                surface.frame_dirty = true;
+            }
         }
     }
     var image_index: u32 = 0;
