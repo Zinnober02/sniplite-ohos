@@ -1,4 +1,4 @@
-// 窗口的创建、登记与操作：主窗口与 TYPE_FLOAT 覆盖窗、贴图窗、设置窗、录屏条、对话框窗。
+// 窗口的创建、登记与操作：主窗口、子窗口（设置窗）与 TYPE_FLOAT 覆盖窗、贴图窗、录屏条、对话框窗。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
 import { common } from '@kit.AbilityKit';
@@ -8,7 +8,8 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
-import { abilityContext, mainWindowOrNull } from './appState';
+import { abilityContext, mainWindowOrNull, windowStage } from './appState';
+import { label } from './i18n';
 import {
   JsonObject,
   SnapshotImage,
@@ -230,6 +231,65 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
   }
 }
 
+// 设置窗的启动选项：本地 SDK 的 SubWindowOptions 还没有这个字段（26.0.0 起才支持），补在接口上。
+interface SettingsSubWindowOptions extends window.SubWindowOptions {
+  zLevelAboveParentLoosened?: boolean;
+}
+
+// 设置窗是普通应用窗口：WindowStage 下的独立子窗口，带系统标题栏和三键，不需要 SYSTEM_FLOAT_WINDOW。
+// 独立子窗口在自由窗口状态下不跟随主窗口最小化，主窗口销毁时一起销毁。
+async function createSettingsWindow(displayId: number, rect: number[], what: string): Promise<SnipWindow> {
+  nameSequence += 1;
+  const options: SettingsSubWindowOptions = {
+    title: label('sniplite Preferences'),
+    decorEnabled: true,
+    isModal: false,
+    maximizeSupported: false,
+    zLevelAboveParentLoosened: true,
+  };
+  let win: window.Window | null = null;
+  let windowId: number = 0;
+  try {
+    win = await windowStage().createSubWindowWithOptions(`sniplite-settings-${nameSequence}`, options);
+    const props: window.WindowProperties = win.getWindowProperties();
+    windowId = props.id;
+    const actualDisplay: number = props.displayId === undefined ? displayId : props.displayId;
+    windows.set(windowId, { windowId: windowId, displayId: actualDisplay, role: 'settings', win: win, surfaceId: '' });
+    hilog.info(LOG_DOMAIN, LOG_TAG, '设置窗 %{public}d 已创建（子窗口 display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
+      windowId, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
+    await win.moveWindowTo(rect[0], rect[1]);
+    await win.resize(rect[2] - rect[0], rect[3] - rect[1]);
+    const storage: LocalStorage = new LocalStorage();
+    storage.setOrCreate('snipRole', 'settings');
+    storage.setOrCreate('snipWindowId', windowId);
+    storage.setOrCreate('snipDisplayId', actualDisplay);
+    await win.loadContent('pages/FloatWindow', storage);
+    await win.showWindow();
+    const surfaceId: string = await awaitPageSurface(windowId);
+    const entry: SnipWindow = { windowId: windowId, displayId: actualDisplay, role: 'settings', win: win, surfaceId: surfaceId };
+    windows.set(windowId, entry);
+    const ready: boolean = sniplite.windowReady(windowId);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '设置窗 %{public}d（display=%{public}d）已显示，surface=%{public}s，windowReady=%{public}s',
+      windowId, actualDisplay, surfaceId, ready ? 'true' : 'false');
+    return entry;
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '设置窗创建失败（display=%{public}d）：%{public}s', displayId, describeError(error));
+    if (windowId !== 0) {
+      windows.delete(windowId);
+      surfaceWaiters.delete(windowId);
+      earlySurfaces.delete(windowId);
+    }
+    if (win !== null) {
+      try {
+        await win.destroyWindow();
+      } catch (cleanup) {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '回收建到一半的设置窗 %{public}d 失败：%{public}s', windowId, describeError(cleanup));
+      }
+    }
+    throw error instanceof Error ? error as Error : new Error(describeError(error));
+  }
+}
+
 // createWindow op 的入口：role 任意字符串，overlay 铺满屏幕，其余角色必须带 rect。
 export async function createWindowFromRequest(request: JsonObject, what: string): Promise<SnipWindow> {
   const role: string = stringField(request, 'role', what);
@@ -242,6 +302,12 @@ export async function createWindowFromRequest(request: JsonObject, what: string)
   const requestedImmersive: boolean | undefined = optionalBoolField(request, 'immersive', what);
   const immersive: boolean = requestedImmersive === undefined ? role === 'overlay' : requestedImmersive;
   const topmost: boolean = optionalBoolField(request, 'topmost', what) ?? false;
+  if (role === 'settings') {
+    if (rect === undefined) {
+      throw new Error(`${what}: role=settings 必须给出 rect`);
+    }
+    return createSettingsWindow(displayId, rect, what);
+  }
   return createFloatWindow(role, displayId, rect === undefined ? null : rect, immersive, topmost, what);
 }
 

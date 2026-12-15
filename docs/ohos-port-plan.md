@@ -59,7 +59,8 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ### 窗口策略
 
-- 覆盖窗（选图、标注、录屏条、设置）：`window.createWindow` + `WindowType.TYPE_FLOAT`，可设 `displayId` 指定屏幕，沉浸全屏，隐藏装饰。
+- 覆盖窗（选图、标注、录屏条）：`window.createWindow` + `WindowType.TYPE_FLOAT`，可设 `displayId` 指定屏幕，沉浸全屏，隐藏装饰。
+- 设置窗：普通应用窗口，`WindowStage.createSubWindowWithOptions` 的独立子窗口（`decorEnabled` 标题栏、`zLevelAboveParentLoosened` 不跟随主窗口最小化），不需要 `SYSTEM_FLOAT_WINDOW`。
 - 贴图窗：每个贴图一个 `TYPE_FLOAT` 窗口；XComponent 由 native 渲染缩放后的图像。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
 
@@ -108,7 +109,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `record_start` | `OH_AVScreenCapture`（`SetCaptureArea`）+ `libnative_media_venc.so` + `libnative_media_avmuxer.so` 写 MP4；GIF 用核心 `gif.zig`；录屏条由核心 `record_bar.zig` 自绘 |
 | `choose_color` | 两阶段，见第 5 节；颜色选择用 ArkTS 系统取色或自绘面板 |
 | `confirm_exit` | 两阶段，见第 5 节 |
-| `settings_show` | ArkTS 打开设置窗（`TYPE_FLOAT`），核心 `preferences.zig` 自绘 |
+| `settings_show` | ArkTS 打开设置窗（WindowStage 独立子窗口，带系统标题栏），核心 `preferences.zig` 自绘 |
 | `config_path` / `config_read` / `config_replace` | 沙箱目录 + `sniplite.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
 | `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、隐藏/恢复覆盖窗、指针移动注入、录屏状态 |
