@@ -18,7 +18,7 @@ import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/
 import { ensureScreenCapturePermission } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
-import { applyStatusBar, refreshTrayMenu } from '../common/statusbar';
+import { applyStatusBar, noteTrayPresent, refreshTrayMenu, wireTrayListeners } from '../common/statusbar';
 import {
   SnipWindow,
   clearMainWindow,
@@ -62,6 +62,9 @@ struct Index {
       // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
       sniplite.setSystem(systemLanguageId(), systemDark());
       noteCoreStarted();
+      // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
+      noteTrayPresent();
+      wireTrayListeners();
       refreshTrayMenu();
       // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
       setActionSink((command: number): void => {
@@ -74,9 +77,6 @@ struct Index {
       });
       registerDefaultHotkeys().catch((error: Object): void => {
         hilog.error(LOG_DOMAIN, LOG_TAG, '注册默认全局快捷键失败：%{public}s', describeError(error));
-      });
-      applyStatusBar(true, '拾影').catch((error: Object): void => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '添加状态栏托盘失败：%{public}s', describeError(error));
       });
     } else {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'sniplite.start 失败：核心没有初始化');

@@ -448,6 +448,8 @@ pub const WindowHandlers = struct {
     paint: ?*const fn (kind: []const u8, window_id: u32, width: i32, height: i32, pixels: [*]u32) bool = null,
     // 窗口页面已经被 ArkTS 销毁。
     closed: ?*const fn (kind: []const u8, window_id: u32) void = null,
+    // surface 尺寸变了（交换链按新尺寸重建）：自己出帧的窗口按新尺寸重画。
+    resized: ?*const fn (kind: []const u8, window_id: u32, surface_id: []const u8, width: i32, height: i32) void = null,
 };
 
 pub var window_handlers: [8]?WindowHandlers = @splat(null);

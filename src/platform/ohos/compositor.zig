@@ -1557,6 +1557,10 @@ fn resizeSurface(surface: *Surface, width: u32, height: u32) void {
     surface.height = height;
     if (!createSwapchain(g, surface)) return;
     std.log.info("surface {s}: 交换链 {d}x{d} 格式 {d}", .{ surface.idSlice(), width, height, surface.format });
+    // 自己出帧的窗口（设置窗、贴图窗）拿到的画布尺寸必须与交换链一致，先通知它重画。
+    if (windowHandlersFor(surface.kind)) |entry| {
+        if (entry.resized) |handler| handler(kindName(surface.kind), surface.window_id, surface.idSlice(), @intCast(width), @intCast(height));
+    }
     presentSurface(surface);
 }
 

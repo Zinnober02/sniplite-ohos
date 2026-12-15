@@ -1,6 +1,8 @@
 // host(op, json, id) 的受理处：解析请求、分派到各实现、把结果或错误经 hostResult 交回 native。
 // native 在 UI 线程同步调用这里；这里立刻返回，异步工作完成后调 hostResult。
 
+import { common, Want, wantConstant } from '@kit.AbilityKit';
+import { fileUri } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -147,8 +149,32 @@ function systemFontFamilies(): string[] {
 }
 
 // 异步 op 的实现：成功回结果对象，失败抛出（CancelledError 带 cancelled 标记）。
+// 交给系统打开一段链接（浏览器）或一个路径（文件管理器）。
+async function openWithSystem(want: Want, what: string): Promise<void> {
+  const context: common.UIAbilityContext = abilityContext();
+  await context.startAbility(want);
+  hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s 已交给系统打开', what);
+}
+
 async function runRequest(op: string, json: string): Promise<Object> {
   const request: JsonObject = parseJsonObject(json, op);
+  if (op === 'openLink') {
+    const url: string = stringField(request, 'url', op);
+    const want: Want = { action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url };
+    await openWithSystem(want, `openLink ${url}`);
+    const done: EmptyResult = {};
+    return done;
+  }
+  if (op === 'openPath') {
+    const path: string = stringField(request, 'path', op);
+    const uri: string = fileUri.getUriFromPath(path);
+    // 沙箱里的目录与文件要让文件管理器能打开，得带上 URI 的读写授权。
+    const flags: number = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION;
+    const want: Want = { action: 'ohos.want.action.viewData', uri: uri, flags: flags };
+    await openWithSystem(want, `openPath ${path}`);
+    const done: EmptyResult = {};
+    return done;
+  }
   if (op === 'createWindow') {
     const created: SnipWindow = await createWindowFromRequest(request, op);
     const result: WindowIdResult = { windowId: created.windowId };

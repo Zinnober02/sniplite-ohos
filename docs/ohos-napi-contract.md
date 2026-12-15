@@ -162,6 +162,8 @@ interface Host {
 | confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`confirm_exit`） |
 | chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`choose_color`） |
 | statusBar | 通知 | `{"visible":bool,"tooltip":"..."}` | 无 | T4 |
+| openLink | 异步 | `{"url":"https://..."}` | `{}` | T6 设置窗「项目主页」「手动检查更新」 |
+| openPath | 异步 | `{"path":"/data/storage/..."}` | `{}` | T6 设置窗「打开所在文件夹」「打开配置文件」 |
 
 各 op 的细节：
 
@@ -181,7 +183,9 @@ interface Host {
 - `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建 `WindowType.TYPE_FLOAT` 窗口（role 分别是 `confirm` 与 `color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
 - `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
 - `quit`：`UIAbilityContext.terminateSelf()`；失败记 ERROR。
-- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`拾影` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发核心动作。标题走 `translate`（主进程按核心语言；左键面板在扩展进程里按系统语言传 `language` 编号），`titleKeys` 是标签表里的英文原文（`Capture`、`Pin Clipboard`、`Scrolling capture`、`Record Screen`、`Color Picker`、`Show All Pins` / `Hide All Pins`、`Close All Pins`、`Preferences`）。左键面板由 `StatusBarViewAbility`（type `statusBarView`）承载，系统在独立进程里起它，所以面板按钮把动作编号放进 want 参数 `snipliteAction` 启动 `EntryAbility`，主进程的 `EntryAbility.onCreate` / `onNewWant` 把它交给 `appState.requestAction`，由主窗页面装的 sink 调 `sniplite.action(command)`；右键菜单点击事件在主进程监听，直接走同一个 sink。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
+- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。托盘图标由入口 `EntryAbility` 在启动常驻 `TrayAbility` 之前添加（常驻窗口的 `excludeFromDock` 要求已绑定托盘图标）；常驻窗口的页面 `Index` 只挂事件监听并刷新菜单。图标是 rawfile 里的 24vp 白黑两张 SVG；右键菜单项按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8、退出 9）派发核心动作，左键只派发打开设置（8）。标题走 `translate`：`titleKeys` 是标签表里的英文原文（`Capture`、`Pin Clipboard`、`Scrolling capture`、`Record Screen`、`Color Picker`、`Show All Pins` / `Hide All Pins`、`Close All Pins`、`Preferences`、`Quit`），核心启动前按系统语言取，启动后用 `updateStatusBarMenu` 按核心配置语言刷新一次。左键用空 `abilityName` 的 `quickOperation`，系统只发 `statusBarIconClick` 事件。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
+- `openLink`：`startAbility` 带 `ohos.want.action.viewData`、`entity.system.browsable` 与 `uri`，交给系统浏览器或默认处理应用打开链接。
+- `openPath`：用 `fileUri.getUriFromPath` 把沙箱路径换成 URI，`startAbility` 带 `ohos.want.action.viewData` 与 `FLAG_AUTH_READ_URI_PERMISSION | FLAG_AUTH_WRITE_URI_PERMISSION` 打开；文件由系统选应用（配置文件用文本编辑器打开），目录交文件管理器（鸿蒙的文件管理器无法浏览应用沙箱目录时会拒绝，错误在文件管理器的 hilog 里）。
 
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；`surfaceResized` 按新尺寸重画，页面销毁走 `detachSurface`。
 - `windowList` 与 `windowSnapshot` 没有调用方：`window.getAllMainWindowInfo()`（以及 native 的 `OH_WindowManager_GetAllMainWindowInfo`）只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 改用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形；两个 op 留给以后需要窗口截图的地方。

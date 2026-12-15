@@ -227,6 +227,28 @@ fn openLinkReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
     }
 }
 
+// openPath：让系统打开目录或文件（文件管理器等）。
+fn sendOpenPath(path: []const u8) void {
+    var quoted: [state.max_path + 16]u8 = undefined;
+    const quoted_path = state.jsonQuote(&quoted, path) orelse {
+        std.log.err("路径超出 {d} 字节缓冲：{s}", .{ quoted.len, path });
+        return;
+    };
+    var buffer: [state.max_path + 32]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"path\":{s}}}", .{quoted_path}) catch return;
+    if (!state.callHost("openPath", json, openPathReply, null)) {
+        std.log.err("发出 openPath 失败：{s}", .{json});
+        notifyFailure("无法打开文件管理器");
+    }
+}
+
+fn openPathReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
+    if (!ok) {
+        std.log.warn("打开路径失败：{s}", .{json});
+        notifyFailure("无法打开文件管理器");
+    }
+}
+
 // op 结果的答复：按请求种类结算，失败一律写 hilog。
 fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     const request = requestOf(ctx) orelse {
@@ -413,18 +435,9 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
 
 // 画一帧并交给 present_frame：先备好本进程的画布，再提交给 surface。
 fn render(pulse_frame: bool, now: ?f64) bool {
-    if (presenting) {
-        std.log.warn("设置窗 render：正在呈现，重入忽略", .{});
-        return false;
-    }
-    const s = if (attached) |*a| a else {
-        std.log.warn("设置窗 render：surface 还没接上", .{});
-        return false;
-    };
-    if (!visible) {
-        std.log.warn("设置窗 render：窗口不可见", .{});
-        return false;
-    }
+    if (presenting) return false;
+    const s = if (attached) |*a| a else return false;
+    if (!visible) return false;
     const size = canvasSize();
     if (size.width <= 0 or size.height <= 0) return false;
     const needed: usize = @as(usize, @intCast(size.width)) * @as(usize, @intCast(size.height));
@@ -438,10 +451,7 @@ fn render(pulse_frame: bool, now: ?f64) bool {
         canvas = grown;
     }
     const pixels = canvas[0..needed];
-    if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) {
-        std.log.err("设置窗 render：画帧失败", .{});
-        return false;
-    }
+    if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) return false;
     presenting = true;
     defer presenting = false;
     if (!s.present(pixels, @intCast(size.width), @intCast(size.height))) {
@@ -543,7 +553,16 @@ fn blendMask(dst: []u32, dst_stride: i32, left: i32, top: i32, mask: []const u8,
 
 // 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
 pub fn windowHandlers() state.WindowHandlers {
-    return .{ .kind = "settings", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
+    return .{ .kind = "settings", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed, .resized = onResizeDispatch };
+}
+
+// 交换链尺寸变化：画布跟着改，之后每帧都按 surface 的尺寸画。
+fn onResizeDispatch(_: []const u8, window: u32, surface_id: []const u8, width: i32, height: i32) void {
+    if (!ownsWindow(window)) return;
+    if (width <= 0 or height <= 0) return;
+    surface_size = .{ .width = width, .height = height };
+    _ = surface_id;
+    _ = render(false, null);
 }
 
 fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, _: u32) bool {
@@ -725,7 +744,7 @@ fn handleAction(action: u32) void {
                 return;
             }
             std.log.info("设置窗：配置目录 {s}", .{dir});
-            notifyInfo("配置目录：{s}", .{dir});
+            sendOpenPath(dir);
         },
         act_open_ini_file => {
             var buffer: [state.max_path]u8 = undefined;
@@ -736,7 +755,7 @@ fn handleAction(action: u32) void {
                 return;
             }
             std.log.info("设置窗：配置文件 {s}", .{buffer[0..length]});
-            notifyInfo("配置文件：{s}", .{buffer[0..length]});
+            sendOpenPath(buffer[0..length]);
         },
         act_choose_save_dir => _ = image.pickFolder(false),
         act_choose_rec_dir => _ = image.pickFolder(true),

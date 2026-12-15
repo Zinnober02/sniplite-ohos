@@ -2,7 +2,7 @@ import { AbilityConstant, ConfigurationConstant, StartOptions, UIAbility, Want }
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { requestAction, setAbilityContext } from '../common/appState';
+import { requestAction } from '../common/appState';
 import { applyStatusBar } from '../common/statusbar';
 
 // 托盘面板跑在独立的扩展进程里，它靠启动 EntryAbility 的 want 参数把动作编号带回主进程。
@@ -43,10 +43,12 @@ export default class EntryAbility extends UIAbility {
     } catch (error) {
       hilog.error(LOG_DOMAIN, LOG_TAG, '设置颜色模式失败：%{public}s', describeError(error));
     }
-    setAbilityContext(this.context);
+    // 入口 Ability 启动完就退出，不把它的上下文写进宿主状态：常驻窗口在 TrayAbility 里，
+    // 宿主后续的 startAbility 必须用那个还活着的上下文。
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
     dispatchWantAction(want);
-    this.trayReady = applyStatusBar(true, '拾影').catch((error: Object): void => {
+    // 常驻窗口的 excludeFromDock 要求已经绑定托盘图标，所以托盘由这里添加（入口 Ability 的上下文）。
+    this.trayReady = applyStatusBar(true, '拾影', this.context).catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '添加状态栏托盘失败：%{public}s', describeError(error));
     });
   }

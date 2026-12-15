@@ -10,7 +10,7 @@
 
 ```
 ArkTS 最小外壳（无界面逻辑）
-  EntryAbility / XComponent 页面 / 权限申请 / 窗口创建 / 全局快捷键 / 文件选择器 / 状态栏扩展 / IME 承载
+  EntryAbility（启动壳）、TrayAbility（常驻窗口）/ XComponent 页面 / 权限申请 / 窗口创建 / 全局快捷键 / 文件选择器 / 状态栏托盘 / IME 承载
         | N-API（C ABI，Zig 侧直接导出，没有 C/C++ 胶水）
 Zig NAPI 模块 libsniplite.so
   src/platform/ohos/*.zig（实现 snip_platform_t 全部钩子）+ 静态链接 libsniplite_core.a
@@ -120,7 +120,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 ## 7. NAPI 边界
 
 - ArkTS → native：`import sniplite from 'libsniplite.so'`。导出由脚手架任务定稿并写入 `docs/ohos-napi-contract.md`，至少包括：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`textInput(text, composing)`、`hostResult(id, ok, json)`。
-- native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json)`，异步的 op 带请求 id，ArkTS 完成后调 `hostResult`。op 清单：`createWindow`、`destroyWindow`、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`savePath`、`pickFolder`、`windowList`、`windowSnapshot`、`fonts`、`hotkeys`、`imeCaret`、`notify`、`quit`、`confirm`、`chooseColor`、`statusBar`。
+- native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json)`，异步的 op 带请求 id，ArkTS 完成后调 `hostResult`。op 清单：`createWindow`、`destroyWindow`、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`savePath`、`pickFolder`、`windowList`、`windowSnapshot`、`fonts`、`hotkeys`、`imeCaret`、`notify`、`quit`、`confirm`、`chooseColor`、`statusBar`、`openLink`、`openPath`。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
 - 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`vulkan`。
 

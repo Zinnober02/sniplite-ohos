@@ -910,7 +910,14 @@ pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
 
 // 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
 pub fn windowHandlers() state.WindowHandlers {
-    return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
+    return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed, .resized = onResizeDispatch };
+}
+
+// 交换链尺寸变化：按新尺寸重画一帧。
+fn onResizeDispatch(_: []const u8, window: u32, surface_id: []const u8, width: i32, height: i32) void {
+    if (width <= 0 or height <= 0) return;
+    if (findSlotByWindow(window) == null) return;
+    _ = surfaceResized(surface_id, @intCast(width), @intCast(height));
 }
 
 // 这个窗口编号是否是某个贴图窗。

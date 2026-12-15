@@ -118,13 +118,21 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   return groups;
 }
 
+// 托盘图标由入口 Ability 添加（要在常驻窗口创建之前绑定好），因此常驻 Ability 的页面里
+// trayAdded 是各自模块的状态：这里由页面告诉本模块图标已经在。
+export function noteTrayPresent(): void {
+  trayAdded = true;
+}
+
+// 常驻 Ability 的页面挂上托盘事件监听（点击与右键菜单），并刷新一次菜单文字。
+export function wireTrayListeners(): void {
+  ensureMenuListener();
+  ensureIconClickListener();
+}
+
 // 核心启动、语言确定之后刷新一次右键菜单：菜单文字在 addToStatusBar 时就写进去了，
 // 那时核心还没启动，标签是按系统语言取的，可能与 sniplite.ini 里的语言设置不同。
 export function refreshTrayMenu(): void {
-  if (!trayAdded) {
-    hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单刷新：图标尚未注册');
-    return;
-  }
   const groups: statusBarManager.StatusBarGroupMenu[] = menuGroups();
   statusBarManager.updateStatusBarMenu(abilityContext(), groups);
   const titles: string[] = [];
@@ -181,11 +189,16 @@ function updateTooltip(context: common.UIAbilityContext, tooltip: string): void 
 }
 
 // 添加或移除状态栏图标；已经添加过时只更新提示。设备不支持状态栏接入时写日志并跳过。
-export async function applyStatusBar(visible: boolean, tooltip: string): Promise<void> {
-  if (!hasAbilityContext()) {
+// context 可以由入口 Ability 传入：托盘图标要在常驻窗口创建之前绑定，那时宿主上下文还没就绪。
+export async function applyStatusBar(visible: boolean, tooltip: string, contextOverride?: common.UIAbilityContext): Promise<void> {
+  let context: common.UIAbilityContext;
+  if (contextOverride !== undefined) {
+    context = contextOverride;
+  } else if (hasAbilityContext()) {
+    context = abilityContext();
+  } else {
     throw new Error('状态栏：UIAbilityContext 还没有就绪');
   }
-  const context: common.UIAbilityContext = abilityContext();
   if (!visible) {
     if (!trayAdded) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标本来就没有添加，无需移除');
