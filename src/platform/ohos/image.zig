@@ -11,40 +11,14 @@ const types = @import("sniplite_types");
 const state = @import("state.zig");
 const clipboard = @import("clipboard.zig");
 const dialogs = @import("dialogs.zig");
+const sys = @import("sys.zig");
 
 // ---- 核心导出 -------------------------------------------------------------
-
-const CoreSettings = extern struct {
-    show_tray: bool,
-    autostart: bool,
-    open_capture: bool,
-    yield_fullscreen: bool,
-    pin_top: bool,
-    pin_text: bool,
-    rec_border: bool,
-    rec_cursor: bool,
-    app_prefix: bool,
-    app_title: bool,
-    ocr_table: bool,
-    capture_gdi: bool,
-    fps: i32,
-    rec_quality: i32,
-    rec_kbps: i32,
-    rec_countdown: i32,
-    rec_format: i32,
-    rec_audio: i32,
-    detect_mode: i32,
-    rec_click_fx: bool,
-    hdr_output: bool,
-    ocr_enabled: bool,
-    save_jpeg: bool,
-};
 
 extern "c" fn snip_core_output_dir(recording: bool) [*:0]const u8;
 extern "c" fn snip_core_file_stem(date: *const [6]u16, out: [*]u8, capacity: usize) bool;
 extern "c" fn snip_core_file_suffix(index: u32, out: *[5]u8) bool;
 extern "c" fn snip_core_set_output_dir(recording: bool, path: [*:0]const u8) bool;
-extern "c" fn snip_core_settings() CoreSettings;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
 // ---- OH_ImagePackerNative -------------------------------------------------
@@ -520,7 +494,7 @@ pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels:
         std.log.err("image_save_dialog 参数非法: {d}x{d} stride={d}", .{ width, height, stride_pixels });
         return false;
     }
-    const settings = snip_core_settings();
+    const settings = sys.settings();
     const format: types.ImageFormat = if (settings.save_jpeg) .jpeg else .png;
     save_format = format;
     var stem_buf: [96]u8 = undefined;

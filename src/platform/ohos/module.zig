@@ -105,6 +105,12 @@ fn booleanValue(env: state.napi_env, value: bool) state.napi_value {
     return out;
 }
 
+fn stringValue(env: state.napi_env, text: []const u8) state.napi_value {
+    var out: state.napi_value = null;
+    if (state.napi_create_string_utf8(env, text.ptr, text.len, &out) != state.napi_ok) return undefinedValue(env);
+    return out;
+}
+
 // 抛 JS Error 并返回 undefined。参数或状态错误走这条路，调用方看到的是异常。
 fn throwError(env: state.napi_env, comptime function: []const u8, comptime message: []const u8) state.napi_value {
     // 名字与描述都是编译期字面量，直接组成一条 C 字符串。
@@ -238,14 +244,24 @@ fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv
 }
 
 // pinCommand(windowId, command)：贴图窗的菜单与快捷键命令。command 取值见
-// docs/ohos-napi-contract.md：1 复制、2 另存为、3 编辑、4 原始尺寸、5 置顶、
-// 6 关闭、7 关闭全部、20..23 旋转与翻转。
+// docs/ohos-napi-contract.md 第 2 节：1 复制、2 另存为、3 编辑、4 识别文字、
+// 5 原始尺寸、6 默认置顶、7 置顶、8 关闭、9 关闭全部、10 打开设置、20..23 旋转与翻转。
 fn exportPinCommand(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "pinCommand", "读取参数失败");
     if (args.count != 2) return throwError(env, "pinCommand", "参数为 (windowId, command)");
     const window_id = readU32(env, args.values[0]) orelse return throwError(env, "pinCommand", "windowId 必须是非负整数");
     const command = readU32(env, args.values[1]) orelse return throwError(env, "pinCommand", "command 必须是非负整数");
     return booleanValue(env, platform.pinCommand(window_id, command));
+}
+
+// pinLabel(command)：贴图菜单项的快捷键提示文字（1 复制、2 另存为，其余返回空串）。
+fn exportPinLabel(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "pinLabel", "读取参数失败");
+    if (args.count != 1) return throwError(env, "pinLabel", "参数为 (command)");
+    const command = readU32(env, args.values[0]) orelse return throwError(env, "pinLabel", "command 必须是非负整数");
+    var buffer: [32]u8 = @splat(0);
+    platform.pinLabel(command, &buffer);
+    return stringValue(env, std.mem.sliceTo(&buffer, 0));
 }
 
 // hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。
@@ -315,6 +331,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("action", exportAction),
     method("textInput", exportTextInput),
     method("pinCommand", exportPinCommand),
+    method("pinLabel", exportPinLabel),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),
     method("longProbe", exportLongProbe),

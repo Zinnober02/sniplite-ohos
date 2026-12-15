@@ -80,7 +80,3 @@ fn warnSinkMissing() void {
     std.log.err("整帧呈现路径还没有挂上：state.present_frame 为空（需要 compositor 的 Vulkan 上传与交换链）", .{});
 }
 
-// 呈现方挂上以后重新允许提示，platform 启动时调用。
-pub fn resetWarnings() void {
-    sink_warned = false;
-}

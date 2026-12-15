@@ -11,22 +11,7 @@
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
-
-// WindowManager_Rect：窗口在屏幕上的位置与尺寸（物理像素）。
-const WindowRect = extern struct {
-    pos_x: i32,
-    pos_y: i32,
-    width: u32,
-    height: u32,
-};
-
-// 窗口管理服务的返回值。
-const ok: i32 = 0;
-
-extern "c" fn OH_WindowManager_GetAllWindowLayoutInfoList(display_id: i64, list: *[*]WindowRect, count: *usize) i32;
-extern "c" fn OH_WindowManager_ReleaseAllWindowLayoutInfoList(list: [*]WindowRect) void;
-
-// 抓屏侧登记的显示：系统 displayId 与物理像素尺寸。
+const sys = @import("sys.zig");
 
 // 吸附查询：把包含指针位置的可见窗口矩形交给核心。最内层在最前，整屏在最后，
 // 核心的滚轮按这个顺序向外扩大选区。
@@ -40,19 +25,13 @@ pub fn snapQueryAsync(
         std.log.err("snap: 显示 {d} 没有登记 displayId，无法查询窗口矩形", .{display_index});
         return;
     };
-    var list: [*]WindowRect = undefined;
-    var count: usize = 0;
-    const rc = OH_WindowManager_GetAllWindowLayoutInfoList(@intCast(slot.id), &list, &count);
-    if (rc != ok) {
-        std.log.err("snap: 取屏幕 {d} 的窗口布局失败，返回码 {d}", .{ slot.id, rc });
-        return;
-    }
-    defer OH_WindowManager_ReleaseAllWindowLayoutInfoList(list);
+    const list = sys.windowLayouts(slot.id) orelse return;
+    defer sys.releaseWindowLayouts(list);
 
     var rects: [types.MAX_SNAP_RECTS]types.Rect = undefined;
     var rect_count: usize = 0;
     // 接口按窗口层级从高到低给出矩形，只保留指针所在的那几个。
-    for (list[0..count]) |window| {
+    for (list) |window| {
         const rect = types.Rect{
             .left = window.pos_x,
             .top = window.pos_y,

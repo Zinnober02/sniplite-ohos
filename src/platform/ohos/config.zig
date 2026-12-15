@@ -136,6 +136,8 @@ pub fn configReplace(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool
         return false;
     }
     std.log.info("已写入配置文件 {s}（{d} 字节）", .{ path, size });
+    // 设置已经写回文件：平台层借此把新的全局快捷键表发给 ArkTS（改键重启后生效）。
+    if (state.after_config_replace) |notify| notify();
     return true;
 }
 

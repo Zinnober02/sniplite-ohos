@@ -10,8 +10,11 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const surface = @import("surface.zig");
+const sys = @import("sys.zig");
 // 选目录走 image.zig（它负责 pickFolder op、权限激活与 snip_core_set_output_dir）。
 const image = @import("image.zig");
+// 配置目录与配置文件的位置（动作 2、3 显示给用户）。
+const config = @import("config.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -59,11 +62,6 @@ extern "c" fn snip_core_output_dir(recording: bool) [*:0]const u8;
 extern "c" fn snip_core_is_dark_theme() bool;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
-// 默认屏幕与像素密度。
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(density: *f32) c_int;
 
 // 路径是否存在（access 的 F_OK）。
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
@@ -89,6 +87,9 @@ var layout_scale: f32 = 1.0;
 // 屏幕密度在开窗时取一次，逐帧重画不再重复查询。
 var density: f32 = 1.0;
 var animating: bool = false;
+// 正在把帧交给呈现方：present 内部会回调帧驱动（compositor 的 pokeTicks），
+// 重入的 tick 直接返回，避免 render → present → tick → render 递归。
+var presenting: bool = false;
 var field_focused: bool = false;
 var draft: [1024]u8 = undefined;
 var draft_len: usize = 0;
@@ -115,6 +116,7 @@ pub fn reset() void {
     layout_scale = 1.0;
     density = 1.0;
     animating = false;
+    presenting = false;
     field_focused = false;
     draft_len = 0;
     draft_field = 0;
@@ -123,35 +125,6 @@ pub fn reset() void {
 
 // ---- 屏幕参数 --------------------------------------------------------------
 
-const Display = struct { id: u64, bounds: types.Rect };
-
-fn defaultDisplay() ?Display {
-    var id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&id) != 0) {
-        std.log.err("设置窗：取默认屏幕编号失败", .{});
-        return null;
-    }
-    var width: i32 = 0;
-    var height: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&width) != 0 or
-        OH_NativeDisplayManager_GetDefaultDisplayHeight(&height) != 0 or
-        width <= 0 or height <= 0)
-    {
-        std.log.err("设置窗：取默认屏幕尺寸失败", .{});
-        return null;
-    }
-    return .{ .id = id, .bounds = .{ .left = 0, .top = 0, .right = width, .bottom = height } };
-}
-
-// 屏幕的像素密度（逻辑像素到物理像素的倍数）。
-fn screenDensity() f32 {
-    var value: f32 = 1.0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(&value) != 0 or value <= 0.0) {
-        std.log.warn("设置窗：取屏幕密度失败，按 1.0 算", .{});
-        return 1.0;
-    }
-    return value;
-}
 
 // ---- host op --------------------------------------------------------------
 
@@ -206,11 +179,52 @@ fn sendImeCaret(visible_now: bool) void {
     }
 }
 
-// 失败提示走 notify 通知类 op。
-fn notifyFailure(message: [:0]const u8) void {
-    var buffer: [512]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":\"{s}\",\"level\":\"error\"}}", .{message}) catch return;
+// 通知走 notify 通知类 op（ArkTS 侧不需要答复）。文本按 JSON 规则转义。
+fn notify(level: []const u8, message: []const u8) void {
+    var quoted: [512]u8 = undefined;
+    const quoted_text = state.jsonQuote(&quoted, message) orelse {
+        std.log.err("通知文本超出 {d} 字节缓冲：{s}", .{ quoted.len, message });
+        return;
+    };
+    var buffer: [768]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted_text, level }) catch return;
     if (!state.callHost("notify", json, null, null)) std.log.err("发出 notify 失败：{s}", .{message});
+}
+
+fn notifyFailure(message: []const u8) void {
+    notify("error", message);
+}
+
+// 按格式拼一条 info 通知。
+fn notifyInfo(comptime format: []const u8, args: anytype) void {
+    var buffer: [512]u8 = undefined;
+    const message = std.fmt.bufPrint(&buffer, format, args) catch {
+        std.log.err("通知文本超出 {d} 字节缓冲", .{buffer.len});
+        return;
+    };
+    notify("info", message);
+}
+
+// openLink：让 ArkTS 用浏览器打开链接（动作 1「项目主页」与动作 13「手动检查更新」）。
+fn sendOpenLink(url: []const u8) void {
+    var quoted: [256]u8 = undefined;
+    const quoted_url = state.jsonQuote(&quoted, url) orelse {
+        std.log.err("链接超出 {d} 字节缓冲：{s}", .{ quoted.len, url });
+        return;
+    };
+    var buffer: [384]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"url\":{s}}}", .{quoted_url}) catch return;
+    if (!state.callHost("openLink", json, openLinkReply, null)) {
+        std.log.err("发出 openLink 失败：{s}", .{json});
+        notifyFailure("无法打开浏览器");
+    }
+}
+
+fn openLinkReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
+    if (!ok) {
+        std.log.warn("打开链接失败：{s}", .{json});
+        notifyFailure("无法打开浏览器");
+    }
 }
 
 // op 结果的答复：按请求种类结算，失败一律写 hilog。
@@ -226,7 +240,9 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
                 std.log.err("创建设置窗失败：{s}", .{json});
                 return;
             }
-            const created = findInt(json, "windowId") orelse {
+            var reply = state.parseReply(json) orelse return;
+            defer reply.deinit();
+            const created = reply.int("windowId") orelse {
                 std.log.err("建窗结果里没有 windowId：{s}", .{json});
                 return;
             };
@@ -267,14 +283,14 @@ pub fn show() void {
         std.log.warn("设置窗还在创建中", .{});
         return;
     }
-    const display = defaultDisplay() orelse return;
-    density = screenDensity();
+    const display = sys.defaultDisplay() orelse return;
+    density = display.density;
     const want_w: i32 = @intFromFloat(@round(logical_width * density));
     const want_h: i32 = @intFromFloat(@round(logical_height * density));
-    const width = @max(1, @min(want_w, display.bounds.width()));
-    const height = @max(1, @min(want_h, display.bounds.height()));
-    const left = display.bounds.left + @divTrunc(display.bounds.width() - width, 2);
-    const top = display.bounds.top + @divTrunc(display.bounds.height() - height, 2);
+    const width = @max(1, @min(want_w, display.width));
+    const height = @max(1, @min(want_h, display.height));
+    const left = @divTrunc(display.width - width, 2);
+    const top = @divTrunc(display.height - height, 2);
     frame = .{ .left = left, .top = top, .right = left + width, .bottom = top + height };
     display_id = display.id;
     if (!sendCreate()) return;
@@ -397,6 +413,7 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
 
 // 画一帧并交给 present_frame：先备好本进程的画布，再提交给 surface。
 fn render(pulse_frame: bool, now: ?f64) bool {
+    if (presenting) return false;
     const s = if (attached) |*a| a else return false;
     if (!visible) return false;
     const size = canvasSize();
@@ -413,6 +430,8 @@ fn render(pulse_frame: bool, now: ?f64) bool {
     }
     const pixels = canvas[0..needed];
     if (!drawFrame(pixels, size.width, size.height, pulse_frame, now)) return false;
+    presenting = true;
+    defer presenting = false;
     if (!s.present(pixels, @intCast(size.width), @intCast(size.height))) {
         std.log.err("设置窗：提交 {d}x{d} 帧失败", .{ size.width, size.height });
         return false;
@@ -426,9 +445,9 @@ fn layoutScaleFor(width: i32) f32 {
     return @min(@max(density, 1.0), fit);
 }
 
-// 逐帧回调：只有点击涟漪在动的时候才重画。
+// 逐帧回调：只有点击涟漪在动的时候才重画；present 内部回调进来的重入直接返回。
 pub fn tick(now_ms: f64) void {
-    if (!visible or !animating) return;
+    if (presenting or !visible or !animating) return;
     _ = render(true, now_ms);
 }
 
@@ -670,9 +689,42 @@ fn dropLastCodepoint() void {
 
 // ---- 画布动作 --------------------------------------------------------------
 
-// 执行画布给出的动作编号。平台没有对应能力的动作显式失败并写 hilog。
+// 设置页的项目主页与更新页面地址（与 macOS、Windows 的平台层一致）。
+const repo_url = "https://github.com/MrTangLuyao/sniplite";
+const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
+
+// 执行画布给出的动作编号。
+//
+// 鸿蒙版不适用、只能显式提示的动作：
+//   8 检查更新、12 安装更新：应用由应用市场更新，应用内没有下载与安装通道；
+//   11 改配置目录：配置固定在应用沙箱的 files 目录，应用无法改写到别处；
+//   14 安装 OCR、15 删除 OCR：鸿蒙版没有接 OCR 模块。
+// 这些动作写一行 hilog 并弹一条错误提示，用户能看到原因。
 fn handleAction(action: u32) void {
     switch (action) {
+        act_open_github => sendOpenLink(repo_url),
+        act_manual_update => sendOpenLink(releases_url),
+        act_open_config_dir => {
+            const dir = state.runtime.filesDir();
+            if (dir.len == 0) {
+                std.log.err("设置窗：应用沙箱目录还没有登记，无法显示配置目录", .{});
+                notifyFailure("配置目录未知");
+                return;
+            }
+            std.log.info("设置窗：配置目录 {s}", .{dir});
+            notifyInfo("配置目录：{s}", .{dir});
+        },
+        act_open_ini_file => {
+            var buffer: [state.max_path]u8 = undefined;
+            const length = config.configPath(&buffer, buffer.len);
+            if (length == 0) {
+                std.log.err("设置窗：取配置路径失败", .{});
+                notifyFailure("配置路径未知");
+                return;
+            }
+            std.log.info("设置窗：配置文件 {s}", .{buffer[0..length]});
+            notifyInfo("配置文件：{s}", .{buffer[0..length]});
+        },
         act_choose_save_dir => _ = image.pickFolder(false),
         act_choose_rec_dir => _ = image.pickFolder(true),
         act_apply_field => applyField(),
@@ -680,25 +732,17 @@ fn handleAction(action: u32) void {
             resetFieldDraft();
             _ = render(false, null);
         },
-        act_open_github, act_manual_update => {
-            std.log.err("设置窗：鸿蒙侧还没有打开外部链接的能力（动作 {d}）", .{action});
-            notifyFailure("暂不支持打开链接");
-        },
-        act_open_config_dir, act_open_ini_file => {
-            std.log.err("设置窗：鸿蒙侧还没有打开文件管理器的能力（动作 {d}）", .{action});
-            notifyFailure("暂不支持打开配置文件位置");
-        },
         act_choose_config_dir => {
-            std.log.err("设置窗：鸿蒙侧的配置固定放在应用沙箱 files 目录，不支持改配置目录", .{});
+            std.log.warn("设置窗：鸿蒙版的配置固定在应用沙箱 files 目录，不支持改配置目录", .{});
             notifyFailure("配置目录固定为应用沙箱目录");
         },
         act_check_update, act_install_update => {
-            std.log.err("设置窗：鸿蒙侧还没有接上更新检查（动作 {d}）", .{action});
-            notifyFailure("暂不支持检查更新");
+            std.log.warn("设置窗：鸿蒙版由应用市场更新，动作 {d} 不适用", .{action});
+            notifyFailure("鸿蒙版请通过应用市场更新");
         },
         act_install_ocr, act_remove_ocr => {
-            std.log.err("设置窗：本轮不做 OCR，动作 {d} 不可用", .{action});
-            notifyFailure("本轮不做 OCR");
+            std.log.warn("设置窗：鸿蒙版没有接 OCR 模块，动作 {d} 不可用", .{action});
+            notifyFailure("鸿蒙版暂不支持文字识别");
         },
         else => std.log.err("设置窗：不认识的动作编号 {d}", .{action}),
     }
@@ -787,52 +831,36 @@ fn t(text: [*:0]const u8) [:0]const u8 {
     return std.mem.span(text);
 }
 
-// ---- 结果解析 --------------------------------------------------------------
-
-// 从 op 结果的 json 里取一个整数字段。
-fn findInt(json: []const u8, key: []const u8) ?i64 {
-    var quoted_buffer: [48]u8 = undefined;
-    const quoted = std.fmt.bufPrint(&quoted_buffer, "\"{s}\"", .{key}) catch return null;
-    var at = std.mem.indexOf(u8, json, quoted) orelse return null;
-    at += quoted.len;
-    while (at < json.len and (json[at] == ' ' or json[at] == ':' or json[at] == '\t')) at += 1;
-    var end = at;
-    if (end < json.len and json[end] == '-') end += 1;
-    const digits_start = end;
-    while (end < json.len and std.ascii.isDigit(json[end])) end += 1;
-    if (end == digits_start) return null;
-    return std.fmt.parseInt(i64, json[at..end], 10) catch null;
-}
 
 // ---- 测试 ------------------------------------------------------------------
 
-test "从 op 结果里读整数字段" {
-    try std.testing.expectEqual(@as(?i64, 42), findInt("{\"windowId\":42}", "windowId"));
-    try std.testing.expectEqual(@as(?i64, 7), findInt("{ \"windowId\" : 7 }", "windowId"));
-    try std.testing.expectEqual(@as(?i64, -3), findInt("{\"a\": -3, \"b\":1}", "a"));
-    try std.testing.expectEqual(@as(?i64, null), findInt("{}", "windowId"));
-    try std.testing.expectEqual(@as(?i64, null), findInt("{\"windowId\":\"x\"}", "windowId"));
+test "op 答复里的整数字段" {
+    var one = state.parseReply("{\"windowId\":42}") orelse return error.ParseFailed;
+    defer one.deinit();
+    try std.testing.expectEqual(@as(?i64, 42), one.int("windowId"));
+    try std.testing.expectEqual(@as(?i64, null), one.int("missing"));
+
+    var spaced = state.parseReply("{ \"windowId\" : 7 }") orelse return error.ParseFailed;
+    defer spaced.deinit();
+    try std.testing.expectEqual(@as(?i64, 7), spaced.int("windowId"));
+
+    var negative = state.parseReply("{\"a\": -3, \"b\":1}") orelse return error.ParseFailed;
+    defer negative.deinit();
+    try std.testing.expectEqual(@as(?i64, -3), negative.int("a"));
+
+    var wrong = state.parseReply("{\"windowId\":\"x\"}") orelse return error.ParseFailed;
+    defer wrong.deinit();
+    try std.testing.expectEqual(@as(?i64, null), wrong.int("windowId"));
 }
 
-test "从 op 结果里读字符串字段" {
-    try std.testing.expectEqualStrings("/data/storage/el2/base/files", findString("{\"path\":\"/data/storage/el2/base/files\"}", "path").?);
-    try std.testing.expect(findString("{}", "path") == null);
-    try std.testing.expect(findString("{\"path\":\"a\\\\b\"}", "path") == null);
-}
+test "op 答复里的字符串字段与转义" {
+    var one = state.parseReply("{\"path\":\"/data/storage/el2/base/files\"}") orelse return error.ParseFailed;
+    defer one.deinit();
+    try std.testing.expectEqualStrings("/data/storage/el2/base/files", one.string("path") orelse return error.NoField);
+    try std.testing.expect(one.string("missing") == null);
 
-// 从 op 结果的 json 里取一个字符串字段的值（不含两边的引号）。
-fn findString(json: []const u8, key: []const u8) ?[]const u8 {
-    var quoted_buffer: [48]u8 = undefined;
-    const quoted = std.fmt.bufPrint(&quoted_buffer, "\"{s}\"", .{key}) catch return null;
-    var at = std.mem.indexOf(u8, json, quoted) orelse return null;
-    at += quoted.len;
-    while (at < json.len and (json[at] == ' ' or json[at] == ':' or json[at] == '\t')) at += 1;
-    if (at >= json.len or json[at] != '"') return null;
-    at += 1;
-    const start = at;
-    while (at < json.len and json[at] != '"') : (at += 1) {
-        if (json[at] == '\\') return null; // 带转义的路径不在预期内
-    }
-    if (at >= json.len) return null;
-    return json[start..at];
+    // 带转义的路径按 JSON 规则解出来。
+    var escaped = state.parseReply("{\"path\":\"a\\\\b\"}") orelse return error.ParseFailed;
+    defer escaped.deinit();
+    try std.testing.expectEqualStrings("a\\b", escaped.string("path") orelse return error.NoField);
 }

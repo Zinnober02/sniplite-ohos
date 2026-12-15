@@ -25,13 +25,10 @@ pub const napi_callback_info = ?*anyopaque;
 pub const napi_status = c_int;
 pub const napi_ok: napi_status = 0;
 
-// napi_valuetype 的取值。
-pub const napi_undefined: c_int = 0;
-pub const napi_null: c_int = 1;
+// napi_valuetype 的取值（3 与 5 平台层用不到，不声明）。
 pub const napi_boolean: c_int = 2;
 pub const napi_number: c_int = 3;
 pub const napi_string: c_int = 4;
-pub const napi_symbol: c_int = 5;
 pub const napi_object: c_int = 6;
 pub const napi_function: c_int = 7;
 
@@ -80,7 +77,6 @@ pub extern "c" fn napi_delete_reference(env: napi_env, reference: napi_ref) napi
 pub extern "c" fn napi_get_named_property(env: napi_env, object: napi_value, utf8name: [*:0]const u8, result: *napi_value) napi_status;
 pub extern "c" fn napi_call_function(env: napi_env, recv: napi_value, function: napi_value, argc: usize, argv: [*]const napi_value, result: ?*napi_value) napi_status;
 pub extern "c" fn napi_throw_error(env: napi_env, code: ?[*:0]const u8, message: [*:0]const u8) napi_status;
-pub extern "c" fn napi_throw_type_error(env: napi_env, code: ?[*:0]const u8, message: [*:0]const u8) napi_status;
 
 // ---- HiLog ---------------------------------------------------------------
 
@@ -235,6 +231,106 @@ pub fn jsonQuote(out: []u8, text: []const u8) ?[]u8 {
     return out[0..n];
 }
 
+// ---- host op 答复的解析 ----------------------------------------------------
+//
+// op 的答复是 JSON 文本。解析用 std.json，字符串字段指向解析树的内存，
+// 用完调 Reply.deinit()。
+
+pub const Reply = struct {
+    parsed: std.json.Parsed(std.json.Value),
+
+    pub fn deinit(self: *Reply) void {
+        self.parsed.deinit();
+    }
+
+    // 整数字段；没有这个字段或它不是 JSON 整数时返回 null。
+    pub fn int(self: Reply, key: []const u8) ?i64 {
+        const object = switch (self.parsed.value) {
+            .object => |o| o,
+            else => return null,
+        };
+        const value = object.get(key) orelse return null;
+        return switch (value) {
+            .integer => |n| n,
+            else => null,
+        };
+    }
+
+    // 字符串字段；没有这个字段或它不是字符串时返回 null。
+    pub fn string(self: Reply, key: []const u8) ?[]const u8 {
+        const object = switch (self.parsed.value) {
+            .object => |o| o,
+            else => return null,
+        };
+        const value = object.get(key) orelse return null;
+        return switch (value) {
+            .string => |s| s,
+            else => null,
+        };
+    }
+
+    // 数组字段；没有这个字段或它不是数组时返回 null。
+    pub fn array(self: Reply, key: []const u8) ?[]std.json.Value {
+        const object = switch (self.parsed.value) {
+            .object => |o| o,
+            else => return null,
+        };
+        const value = object.get(key) orelse return null;
+        return switch (value) {
+            .array => |items| items.items,
+            else => null,
+        };
+    }
+};
+
+// 解析 op 的答复文本；不是合法 JSON 时写 hilog 并返回 null。
+pub fn parseReply(json: []const u8) ?Reply {
+    const parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, json, .{}) catch |err| {
+        std.log.err("op 答复不是合法 JSON（{s}）：{s}", .{ @errorName(err), json });
+        return null;
+    };
+    return .{ .parsed = parsed };
+}
+
+// 从 JSON 对象值里取字符串字段。
+pub fn objectString(value: std.json.Value, key: []const u8) ?[]const u8 {
+    const object = switch (value) {
+        .object => |o| o,
+        else => return null,
+    };
+    const field = object.get(key) orelse return null;
+    return switch (field) {
+        .string => |s| s,
+        else => null,
+    };
+}
+
+// 从 JSON 对象值里取整数字段。
+pub fn objectInt(value: std.json.Value, key: []const u8) ?i64 {
+    const object = switch (value) {
+        .object => |o| o,
+        else => return null,
+    };
+    const field = object.get(key) orelse return null;
+    return switch (field) {
+        .integer => |n| n,
+        else => null,
+    };
+}
+
+// 从 JSON 对象值里取字符串数组字段。
+pub fn objectStrings(value: std.json.Value, key: []const u8) ?[]std.json.Value {
+    const object = switch (value) {
+        .object => |o| o,
+        else => return null,
+    };
+    const field = object.get(key) orelse return null;
+    return switch (field) {
+        .array => |items| items.items,
+        else => null,
+    };
+}
+
 // 保持 ArkTS host 对象引用并记录沙箱目录。调用方负责只调用一次。
 pub fn attachHost(env: napi_env, host: napi_value, files_dir: []const u8) bool {
     std.debug.assert(!runtime.started);
@@ -387,12 +483,24 @@ pub fn monotonicMs() f64 {
     return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
 }
 
+extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
+
+// 线程休眠若干毫秒（采集线程的轮询间隔与定时器共用）。
+pub fn sleepMs(ms: u64) void {
+    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
+    _ = nanosleep(&req, null);
+}
+
 // ---- 平台钩子表 -----------------------------------------------------------
 //
 // platform.zig 在 start 时把装配好的钩子表挂在这里，供 pins.zig 这类模块取用
 // 平台能力（贴图命令要写剪贴板、打开保存对话框）。核心关闭后清空。
 
 pub var hooks: ?*const types.Platform = null;
+
+// 配置文件成功写入后的通知：配置重写意味着设置变了，平台层用它把新的全局快捷键表
+// 重新发给 ArkTS（hotkeys op）。核心关闭后清空。
+pub var after_config_replace: ?*const fn () void = null;
 
 
 // ---- 整帧呈现 --------------------------------------------------------------
@@ -441,11 +549,6 @@ pub fn setDisplayInfo(index: usize, info: DisplayInfo) void {
     if (info.overlay_window_id == 0 and overlay != 0) display_infos[index].overlay_window_id = overlay;
 }
 
-// 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
-pub fn setDisplayOverlayWindow(index: usize, window_id: u32) void {
-    if (index >= max_session_displays) return;
-    display_infos[index].overlay_window_id = window_id;
-}
 
 // 抓屏结束时清空登记表。
 pub fn clearDisplayInfo() void {
