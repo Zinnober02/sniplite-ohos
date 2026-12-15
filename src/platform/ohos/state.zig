@@ -335,48 +335,131 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     return false;
 }
 
-// ---- 显示登记（抓屏、长截图、录屏控制条共用）-------------------------------
+// ---- 窗口输入与帧驱动（compositor 按 kind 查表） ----------------------------
 //
-// capture.zig 在 capture_begin 枚举显示、填完 snip_display_list_t 之后按显示序号登记；
-// longshot.zig 与 record_ui.zig 用钩子收到的 display_index 查 OH 物理屏 id 与屏幕尺寸。
+// compositor 的输入分发按 surface 的 kind 查这张表：kind=pin 与 kind=settings 由本库
+// 的 pins.zig、settings_ui.zig 在 platform.start 里登记，其余种类（main、overlay）
+// 没有登记，事件照旧送核心。签名与 T2 在 state.zig 里的声明保持一致。
+
+pub const WindowHandlers = struct {
+    kind: []const u8,
+    // 窗口内容区物理像素坐标的指针事件；返回 true 表示已消费，不再送核心。
+    // wheel 是滚轮的竖直增量，与 snip_pointer_event_t 的 wheel_delta_y 同单位。
+    pointer: ?*const fn (kind: []const u8, window_id: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
+    // 归一化的键盘事件（带 virtual_key 与 modifiers）；返回 true 表示已消费。
+    key: ?*const fn (kind: []const u8, window_id: u32, event: *const types.KeyEvent) bool = null,
+    // 把该窗口当前的整帧写进 pixels（BGRA，行距 width）；写完返回 true。
+    paint: ?*const fn (kind: []const u8, window_id: u32, width: i32, height: i32, pixels: [*]u32) bool = null,
+    // 窗口页面已经被 ArkTS 销毁。
+    closed: ?*const fn (kind: []const u8, window_id: u32) void = null,
+};
+
+pub var window_handlers: [8]?WindowHandlers = @splat(null);
+
+// 登记一种窗口的处理器；同 kind 再次登记会覆盖。
+pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
+    for (&window_handlers) |*entry| {
+        const existing = entry.* orelse {
+            entry.* = handlers;
+            return true;
+        };
+        if (!std.mem.eql(u8, existing.kind, handlers.kind)) continue;
+        entry.* = handlers;
+        return true;
+    }
+    std.log.err("窗口种类 {s} 的处理器表已满", .{handlers.kind});
+    return false;
+}
+
+// 帧驱动回调：设置窗的点击涟漪要逐帧重画，compositor 在每次 present 与输入后调它。
+pub var frame_tick: ?*const fn (now_ms: f64) void = null;
+
+// ---- 单调时钟 --------------------------------------------------------------
+
+const Timespec = extern struct { sec: i64, nsec: i64 };
+const clock_monotonic: c_int = 1;
+extern "c" fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
+
+// 单调时钟毫秒值：核心的 now_ms 钩子与平台自己的动画计时共用。
+pub fn monotonicMs() f64 {
+    var ts: Timespec = undefined;
+    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
+    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
+}
+
+// ---- 平台钩子表 -----------------------------------------------------------
+//
+// platform.zig 在 start 时把装配好的钩子表挂在这里，供 pins.zig 这类模块取用
+// 平台能力（贴图命令要写剪贴板、打开保存对话框）。核心关闭后清空。
+
+pub var hooks: ?*const types.Platform = null;
+
+
+// ---- 整帧呈现 --------------------------------------------------------------
+//
+// 贴图窗与设置窗的画面去向：compositor.zig 的 Vulkan 路径在 platform.start 里挂上
+// 这个函数指针，把 width x height 的 BGRA 整帧显示到 surfaceId 对应的窗口上。
+// 为空表示呈现方还没有接上，surface.zig 会显式失败并写 hilog。
+
+pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
+
+// ---- 显示查询（抓屏、长截图、录屏、窗口识别共用）--------------------------
+//
+// capture.zig 在 capture_begin 枚举显示、填完 snip_display_list_t 之后，按
+// snip_display_t 的下标逐项登记（setDisplayInfo 或直接写 display_infos）。
+// longshot.zig 与 record.zig 用钩子收到的 display_index 查 OH 物理屏 id，
+// record_ui.zig 用缩放与屏幕尺寸摆放控制条，snap.zig 与 pins.zig 用 displayId、
+// 物理像素尺寸与覆盖窗编号。capture_end 时由 clearDisplayInfo 清空。
+
+// 与核心的 snip_display_list_t 同一上限：display_infos 的下标对得上 snip_display_t。
+pub const max_session_displays = types.MAX_DISPLAYS;
 
 pub const DisplayInfo = struct {
-    // OH 物理屏 id，供 OH_AVScreenCapture 的 displayId 与 SetCaptureArea 使用。
+    // OH 物理屏 id，供 OH_AVScreenCapture 的 displayId、SetCaptureArea 与
+    // OH_WindowManager_GetAllWindowLayoutInfoList 使用。主屏的编号就是 0。
     id: u64 = 0,
-    // 屏幕缩放因子，控制条按它从逻辑尺寸换算物理像素。
+    // 屏幕缩放因子，控制条与设置窗按它从逻辑尺寸换算物理像素。
     scale: f32 = 1.0,
-    // 屏幕物理像素尺寸，控制条定位时用来夹取位置。
+    // 屏幕物理像素尺寸，控制条与贴图定位时用来夹取位置。
     width: i32 = 0,
     height: i32 = 0,
-    // 该屏覆盖窗的 windowId；0 表示覆盖窗还没建好。
+    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还没有建好。
     overlay_window_id: u32 = 0,
 };
 
-pub var display_infos: [types.MAX_DISPLAYS]DisplayInfo = @splat(.{});
-var display_info_count: usize = 0;
+pub var display_infos: [max_session_displays]DisplayInfo = @splat(.{});
 
-// 抓屏侧枚举显示后调用：按显示序号登记。
+// 抓屏侧枚举显示后调用：按显示序号登记（下标与 snip_display_t 一致）。
 pub fn setDisplayInfo(index: usize, info: DisplayInfo) void {
-    if (index >= types.MAX_DISPLAYS) {
-        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, types.MAX_DISPLAYS });
+    if (index >= max_session_displays) {
+        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
         return;
     }
+    const overlay = display_infos[index].overlay_window_id;
     display_infos[index] = info;
-    if (index + 1 > display_info_count) display_info_count = index + 1;
+    // 覆盖窗编号可能先于显示项到达，重建显示项时保留它。
+    if (info.overlay_window_id == 0 and overlay != 0) display_infos[index].overlay_window_id = overlay;
+}
+
+// 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
+pub fn setDisplayOverlayWindow(index: usize, window_id: u32) void {
+    if (index >= max_session_displays) return;
+    display_infos[index].overlay_window_id = window_id;
 }
 
 // 抓屏结束时清空登记表。
 pub fn clearDisplayInfo() void {
     display_infos = @splat(.{});
-    display_info_count = 0;
 }
 
-// 按显示序号取登记项；没有登记过返回 null。
+// 按显示序号取登记项；尺寸为零表示该槽位没有登记（capture_end 会清零）。
 pub fn displayInfo(index: i32) ?DisplayInfo {
     if (index < 0) return null;
     const slot: usize = @intCast(index);
-    if (slot >= display_info_count) return null;
-    return display_infos[slot];
+    if (slot >= max_session_displays) return null;
+    const info = display_infos[slot];
+    if (info.width <= 0 or info.height <= 0) return null;
+    return info;
 }
 
 // ---- 跨任务的窗口处理登记 --------------------------------------------------
@@ -400,40 +483,7 @@ pub var record_handlers: ?RecordHandlers = null;
 // 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;
 
-// 把一帧 BGRA 送显到 surface_id 对应的窗口（贴图窗、设置窗用）；compositor.init 填上。
-pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
 
-// 其它窗口（pin、settings 等）按种类登记的处理函数；不引用 compositor 的模块直接填这张表。
-// pointer 带窗口编号、按钮、滚轮与修饰键（贴图有多个窗口，设置页要核对自己的窗口）；
-// key 给完整事件（virtual_key 与 modifiers 用于改键录制与贴图快捷键）；
-// paint 把该窗口当前的整帧写进 pixels（BGRA，行距 = width），写完返回 true。
-pub const WindowHandlers = struct {
-    kind: []const u8,
-    pointer: ?*const fn (kind: []const u8, window_id: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
-    key: ?*const fn (kind: []const u8, window_id: u32, event: *const types.KeyEvent) bool = null,
-    paint: ?*const fn (kind: []const u8, window_id: u32, width: i32, height: i32, pixels: [*]u32) bool = null,
-    closed: ?*const fn (kind: []const u8, window_id: u32) void = null,
-};
-
-pub var window_handlers: [8]?WindowHandlers = @splat(null);
-
-pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
-    for (&window_handlers) |*slot| {
-        const entry = slot.* orelse continue;
-        if (!std.mem.eql(u8, entry.kind, handlers.kind)) continue;
-        slot.* = handlers;
-        return true;
-    }
-    for (&window_handlers) |*slot| {
-        if (slot.* != null) continue;
-        slot.* = handlers;
-        return true;
-    }
-    return false;
-}
-
-// 帧驱动回调：每次呈现与每次输入都会调一次，带当前单调时钟毫秒。
-pub var frame_tick: ?*const fn (now_ms: f64) void = null;
 comptime {
     // version、flags、filename、register_func、modname、priv_data 与四个保留字。
     if (@sizeOf(napi_module) != 72) @compileError("napi_module 必须是 72 字节");

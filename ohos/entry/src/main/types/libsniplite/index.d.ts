@@ -54,6 +54,13 @@ export const action: (command: number) => boolean;
 /** 输入法文本；composing 为真表示预编辑（未提交）文本。 */
 export const textInput: (text: string, composing: boolean) => boolean;
 
+/**
+ * 贴图窗的命令（贴图页面里的菜单与快捷键都走它）。command 取值：1 复制、2 另存为、
+ * 3 编辑、4 恢复原始尺寸、5 切换置顶、6 关闭这张贴图、7 关闭全部贴图、
+ * 20..23 顺时针旋转、逆时针旋转、水平翻转、垂直翻转。
+ */
+export const pinCommand: (windowId: number, command: number) => boolean;
+
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
 

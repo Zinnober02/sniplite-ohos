@@ -5,9 +5,9 @@
 //
 // 方案第 6 节的钩子按文件分给后续任务：抓屏与合成在 capture.zig、compositor.zig，
 // 输入在 input.zig，文本、剪贴板、图像、对话框在 text.zig、clipboard.zig、image.zig、
-// dialogs.zig，长截图与录屏在 longshot.zig、record.zig，贴图、窗口识别与配置在
-// pins.zig、snap.zig、config.zig。它们接入前，对应钩子留空：核心对每个钩子都有
-// 空指针判定，留空即禁用该功能，不会假装成功。
+// dialogs.zig，长截图与录屏在 longshot.zig、record.zig，贴图、窗口识别、配置与
+// 设置窗在 pins.zig、snap.zig、config.zig、settings_ui.zig。它们接入前，对应钩子留空：
+// 核心对每个钩子都有空指针判定，留空即禁用该功能，不会假装成功。
 //
 
 const std = @import("std");
@@ -24,6 +24,11 @@ const image = @import("image.zig");
 const dialogs = @import("dialogs.zig");
 const capture = @import("capture.zig");
 const compositor = @import("compositor.zig");
+// T6：贴图、窗口识别、配置与设置窗。
+const pins = @import("pins.zig");
+const snap = @import("snap.zig");
+const config = @import("config.zig");
+const settings_ui = @import("settings_ui.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -36,23 +41,13 @@ extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 
-const Timespec = extern struct {
-    sec: i64,
-    nsec: i64,
-};
-
-// Linux 的 CLOCK_MONOTONIC，librt 与 musl 里的取值相同。
-const clock_monotonic: c_int = 1;
-extern "c" fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
 var vtable: types.Platform = .{};
 
 // 单调时钟毫秒：钩子表与进程内的帧驱动都用它。
 pub fn nowMs() f64 {
-    var ts: Timespec = undefined;
-    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
-    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
+    return state.monotonicMs();
 }
 
 fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
@@ -111,12 +106,13 @@ fn layerCommit(_: ?*anyopaque) callconv(.c) void {
     compositor.layerCommit();
 }
 
-// 装配钩子表并初始化核心。
+// 装配钩子表并初始化核心。snap、贴图、配置与设置窗这几个钩子由本库自己实现。
 pub fn start() bool {
     text.reset();
     image.reset();
     dialogs.reset();
     dialogs.install();
+    // compositor.init 挂上整帧呈现、对话框与录屏条的重画入口。
     compositor.init();
     state.clipboard_read_image = clipboard.readImage;
     state.clipboard_read_text = clipboard.readText;
@@ -148,8 +144,25 @@ pub fn start() bool {
         .long_capture_start = longshot.start,
         .record_start = record_ui.hookStart,
         .record_state = record_ui.hookState,
+        .snap_query_async = snap.snapQueryHook,
+        .pin_create = pins.pinCreate,
+        .pin_toggle_all = pins.pinToggleAll,
+        .pin_move_editor = pins.pinMoveEditor,
+        .pin_clipboard = pins.pinClipboard,
+        .pin_close_all = pins.pinCloseAll,
+        .quick_save = pins.quickSave,
+        .config_path = config.configPathHook,
+        .config_read = config.configReadHook,
+        .config_replace = config.configReplaceHook,
+        .settings_show = settings_ui.settingsShowHook,
     };
+    // 钩子表要在核心初始化前交给需要回调平台能力的模块（贴图的复制与另存为），
+    // 贴图窗与设置窗的输入处理器与帧驱动也要在这里登记。
+    state.hooks = &vtable;
+    settings_ui.reset();
+    bindKindHandlers();
     if (!snip_core_init(&vtable)) {
+        state.hooks = null;
         dialogs.reset();
         return false;
     }
@@ -166,9 +179,12 @@ pub fn stop() void {
     longshot.shutdown();
     record_ui.shutdown();
     record.shutdown();
+    pins.shutdown();
+    settings_ui.reset();
     capture.end();
     compositor.shutdown();
     vtable = .{};
+    state.hooks = null;
     snip_core_shutdown();
     ui_thread.shutdown();
     dialogs.reset();
@@ -224,14 +240,32 @@ pub fn action(command: u32) bool {
 }
 
 // 输入法交来的文本。composing 为真表示预编辑（未提交）文本，核心没有对应状态，
-// 这里返回 false 表示未处理；提交文本直接送核心。
+// 这里返回 false 表示未处理；提交文本直接送核心。设置窗的路径字段在编辑时截留这段文本。
 pub fn textInput(utf8: []const u8, composing: bool) bool {
     if (!state.runtime.started) return false;
     if (composing) return false;
+    if (settings_ui.onText(utf8)) return true;
     snip_core_on_text_input(utf8.ptr, utf8.len);
     return true;
 }
 
+// ---- 按窗口种类登记的处理器 -------------------------------------------------
+//
+// kind=pin 与 kind=settings 的输入与重绘由本库的 pins.zig、settings_ui.zig 处理，
+// 处理器登记在 state.zig 的 window_handlers 表里；compositor 的输入分发按 kind 查它。
+
+// 把本库自己实现的两种窗口的处理器登记进表里，并接上帧驱动。
+fn bindKindHandlers() void {
+    _ = state.registerWindowHandlers(pins.windowHandlers());
+    _ = state.registerWindowHandlers(settings_ui.windowHandlers());
+    state.frame_tick = settings_ui.tick;
+}
+
+// ---- surface 生命周期 ------------------------------------------------------
+//
+// 所有 kind 的 surface 都由 compositor 接管（SurfaceHolder 拿 OHNativeWindow、
+// 按 kind 查 state.window_handlers 取 paint 与输入）；贴图窗与设置窗的像素由
+// pins.zig、settings_ui.zig 在 paint 回调里给出，送显走 state.present_frame。
 // ArkTS 交出 surface 的名称、窗口编号、屏幕编号与种类（overlay / pin / settings 等）。
 pub fn attachSurface(surface_id: []const u8, window_id: u32, display_id: u32, kind: []const u8) bool {
     return compositor.attachSurface(surface_id, window_id, display_id, kind);
@@ -255,6 +289,12 @@ pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
 // 窗口已显示：native 记录窗口就绪，之后才向它提交帧。
 pub fn windowReady(window_id: u32) bool {
     return compositor.windowReady(window_id);
+}
+
+// 贴图窗的命令：菜单与快捷键都走这里，命令编号见 pins.zig 的 command。
+pub fn pinCommand(window_id: u32, code: u32) bool {
+    if (!state.runtime.started) return false;
+    return pins.command(window_id, code);
 }
 
 // ArkTS 对一个异步 op 的答复，转给等待的请求。
