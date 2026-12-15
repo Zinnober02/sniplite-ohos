@@ -164,16 +164,9 @@ const Timespec = extern struct {
     sec: i64,
     nsec: i64,
 };
-const clock_monotonic: c_int = 1;
-extern "c" fn clock_gettime(clock_id: c_int, ts: *Timespec) c_int;
 extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 
-fn nowMs() f64 {
-    var ts: Timespec = undefined;
-    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
-    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
-}
-
+// 单调时钟统一走 state.monotonicMs，这里只留休眠。
 fn sleepMs(ms: u64) void {
     const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
     _ = nanosleep(&req, null);
@@ -346,7 +339,7 @@ fn feedFrame(frame: *Frame) void {
         session.rows = frame.height;
         session.last_rows = session.rows;
         session.misses = 0;
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         std.log.info("长截图第一帧 {d}x{d} region=[{d},{d},{d},{d}]", .{ frame.width, frame.height, session.region.left, session.region.top, session.region.right, session.region.bottom });
         return;
     }
@@ -477,14 +470,14 @@ fn scrollStep() void {
             const center_y = session.region.top + @divTrunc(session.region.height(), 2);
             std.log.info("滚轮注入成功：displayId={d} point=({d},{d}) notches={d}", .{ session.display_id, center_x, center_y, notches });
         }
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
     }
     if (ret == input_permission_denied) {
         std.log.warn("滚轮注入没有权限，改为申请注入授权", .{});
         session.inject_authorized = false;
         session.inject_requested = false;
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
     }
     session.inject_failures += 1;
@@ -492,7 +485,7 @@ fn scrollStep() void {
     if (session.inject_failures >= 5) {
         abortSession(true);
     } else {
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
     }
 }
 
@@ -554,7 +547,7 @@ fn onUiStateChange(code: i32) void {
 }
 
 fn onUiTick() void {
-    const now = nowMs();
+    const now = state.monotonicMs();
     if (session.probe and now >= session.deadline_ms) {
         finishProbe();
         return;
@@ -709,7 +702,7 @@ fn begin(display_id: u64, region: types.Rect, as_probe: bool) bool {
         .capture = capture,
         .display_id = display_id,
         .region = region,
-        .deadline_ms = if (as_probe) nowMs() + probe_duration_ms else 0,
+        .deadline_ms = if (as_probe) state.monotonicMs() + probe_duration_ms else 0,
     };
     const start_ret = OH_AVScreenCapture_StartScreenCapture(capture);
     if (start_ret != 0) {

@@ -59,11 +59,7 @@ extern "c" fn snip_core_output_dir(recording: bool) [*:0]const u8;
 extern "c" fn snip_core_is_dark_theme() bool;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
-// 默认屏幕与像素密度。
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(density: *f32) c_int;
+// 默认屏幕与像素密度统一走 state.defaultDisplay / state.uiScale。
 
 // 路径是否存在（access 的 F_OK）。
 extern "c" fn access(path: [*:0]const u8, mode: c_int) c_int;
@@ -126,31 +122,17 @@ pub fn reset() void {
 const Display = struct { id: u64, bounds: types.Rect };
 
 fn defaultDisplay() ?Display {
-    var id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&id) != 0) {
-        std.log.err("设置窗：取默认屏幕编号失败", .{});
-        return null;
-    }
-    var width: i32 = 0;
-    var height: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&width) != 0 or
-        OH_NativeDisplayManager_GetDefaultDisplayHeight(&height) != 0 or
-        width <= 0 or height <= 0)
-    {
+    const display = state.defaultDisplay();
+    if (display.width <= 0 or display.height <= 0) {
         std.log.err("设置窗：取默认屏幕尺寸失败", .{});
         return null;
     }
-    return .{ .id = id, .bounds = .{ .left = 0, .top = 0, .right = width, .bottom = height } };
+    return .{ .id = display.id, .bounds = .{ .left = 0, .top = 0, .right = display.width, .bottom = display.height } };
 }
 
-// 屏幕的像素密度（逻辑像素到物理像素的倍数）。
+// 屏幕的像素密度（逻辑像素到物理像素的倍数）：与其它模块同源，见 state.uiScale。
 fn screenDensity() f32 {
-    var value: f32 = 1.0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(&value) != 0 or value <= 0.0) {
-        std.log.warn("设置窗：取屏幕密度失败，按 1.0 算", .{});
-        return 1.0;
-    }
-    return value;
+    return state.uiScale();
 }
 
 // ---- host op --------------------------------------------------------------

@@ -81,17 +81,10 @@ extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 
 const o_rdonly: c_int = 0;
 const Timespec = extern struct { sec: i64, nsec: i64 };
-const clock_monotonic: c_int = 1;
-extern "c" fn clock_gettime(clock_id: c_int, ts: *Timespec) c_int;
 
-fn nowMs() f64 {
-    var ts: Timespec = undefined;
-    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
-    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
-}
-
+// 单调时钟统一走 state.monotonicMs。
 fn nowMsU64() u64 {
-    return @intFromFloat(nowMs());
+    return @intFromFloat(state.monotonicMs());
 }
 
 fn sleepMs(ms: u64) void {

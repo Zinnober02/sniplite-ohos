@@ -39,19 +39,15 @@ extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) v
 extern "c" fn snip_core_on_action(action: c_int) void;
 extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
+extern "c" fn snip_core_pointer_capture_lost() void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
 var vtable: types.Platform = .{};
 
-// 单调时钟毫秒：钩子表与进程内的帧驱动都用它。
-pub fn nowMs() f64 {
-    return state.monotonicMs();
-}
-
 fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
-    return nowMs();
+    return state.monotonicMs();
 }
 
 // 本轮不做 HDR 输出：核心按 SDR 走，8 位结果照常保存与复制。
@@ -212,6 +208,12 @@ pub fn onKey(event: types.KeyEvent) void {
     last_key_event = event;
     dialogs.noteKey(&event);
     snip_core_on_key(&event);
+}
+
+// 指针捕获丢失（触摸取消、窗口失焦）：核心按「这不是一次点击」处理，
+// 正在进行的拖拽与框选就地收尾。
+pub fn pointerCaptureLost() void {
+    snip_core_pointer_capture_lost();
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
