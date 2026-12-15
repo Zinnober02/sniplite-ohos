@@ -141,6 +141,17 @@ var confirm_hover: ConfirmHit = .none;
 var confirm_pressed: ConfirmHit = .none;
 var confirm_trigger: SavedInput = .none;
 
+// 外部流程（长截图）的确认结果回调：确认后由它重放自己的触发（再调 snip_core_stitch_can_leave），
+// 没有注册时按普通覆盖窗会话重放最后一次核心输入。
+pub const ConfirmDoneHandler = *const fn (confirmed: bool, source: types.ExitSource, ctx: ?*anyopaque) void;
+var confirm_done_handler: ?ConfirmDoneHandler = null;
+var confirm_done_ctx: ?*anyopaque = null;
+
+pub fn setConfirmDoneHandler(handler: ?ConfirmDoneHandler, ctx: ?*anyopaque) void {
+    confirm_done_handler = handler;
+    confirm_done_ctx = ctx;
+}
+
 fn confirmTitle() [:0]const u8 {
     return std.mem.span(snip_core_translate(if (confirm_editing) "Discard changes and leave the editor?" else "Leave this capture?"));
 }
@@ -393,16 +404,27 @@ fn finishConfirm(confirmed: bool) void {
     if (!confirmed) {
         confirm_trigger = .none;
         std.log.info("confirm_exit: 用户取消（继续当前操作）", .{});
+        if (confirm_done_handler) |handler| handler(false, source, confirm_done_ctx);
         return;
     }
     confirm_answered = true;
     const trigger = confirm_trigger;
     confirm_trigger = .none;
-    std.log.info("confirm_exit: 用户确认退出，重放触发源 source={s}", .{@tagName(source)});
-    replay(trigger);
-    if (confirm_answered != null) {
-        std.log.warn("confirm_exit: 重放后没有再次调用本钩子，丢弃确认结果", .{});
-        confirm_answered = null;
+    if (confirm_done_handler) |handler| {
+        // 长截图等外部流程自己重放触发；回调里会再调 can_leave 进入本钩子消费结果。
+        std.log.info("confirm_exit: 用户确认退出，交给注册的回调重放 source={s}", .{@tagName(source)});
+        handler(true, source, confirm_done_ctx);
+        if (confirm_answered != null) {
+            std.log.warn("confirm_exit: 回调后没有再次调用本钩子，丢弃确认结果", .{});
+            confirm_answered = null;
+        }
+    } else {
+        std.log.info("confirm_exit: 用户确认退出，重放触发源 source={s}", .{@tagName(source)});
+        replay(trigger);
+        if (confirm_answered != null) {
+            std.log.warn("confirm_exit: 重放后没有再次调用本钩子，丢弃确认结果", .{});
+            confirm_answered = null;
+        }
     }
     // 重放完成后再改设置：改得太早会让 leave 直接放行而不经过确认钩子。
     if (source != .close and !suppress) {
@@ -930,6 +952,8 @@ pub fn reset() void {
     confirm_trigger = .none;
     confirm_hover = .none;
     confirm_pressed = .none;
+    confirm_done_handler = null;
+    confirm_done_ctx = null;
     color_active = false;
     color_answered = null;
     color_window = 0;

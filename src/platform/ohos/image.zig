@@ -362,6 +362,11 @@ pub fn setSaveDoneHandler(handler: ?SaveDoneHandler, ctx: ?*anyopaque) void {
     save_done_ctx = ctx;
 }
 
+// 保存对话框是否正在等 savePath 答复；长截图宿主在 stitch_finish 返回 false 后据此决定保持等待还是放开重试。
+pub fn saveDialogPending() bool {
+    return save_pending;
+}
+
 fn tempPath() ?[:0]const u8 {
     const dir = state.runtime.filesDir();
     if (dir.len == 0) {
