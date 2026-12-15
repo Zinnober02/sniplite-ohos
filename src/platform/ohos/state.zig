@@ -286,6 +286,35 @@ pub var record_handlers: ?RecordHandlers = null;
 // 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;
 
+// 把一帧 BGRA 送显到 surface_id 对应的窗口（贴图窗、设置窗用）；compositor.init 填上。
+pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
+
+// 其它窗口（pin、settings 等）按种类登记的处理函数；不引用 compositor 的模块直接填这张表。
+pub const WindowHandlers = struct {
+    kind: []const u8,
+    pointer: ?*const fn (kind: []const u8, phase: types.PointerKind, x: i32, y: i32) bool = null,
+    key: ?*const fn (kind: []const u8, code: types.KeyCode, is_down: bool) bool = null,
+    paint: ?*const fn (kind: []const u8, width: i32, height: i32, pixels: [*]u32) bool = null,
+    closed: ?*const fn (kind: []const u8) void = null,
+};
+
+pub var window_handlers: [8]?WindowHandlers = @splat(null);
+
+pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
+    for (&window_handlers) |*slot| {
+        const entry = slot.* orelse continue;
+        if (!std.mem.eql(u8, entry.kind, handlers.kind)) continue;
+        slot.* = handlers;
+        return true;
+    }
+    for (&window_handlers) |*slot| {
+        if (slot.* != null) continue;
+        slot.* = handlers;
+        return true;
+    }
+    return false;
+}
+
 // 帧驱动回调：每次呈现与每次输入都会调一次，带当前单调时钟毫秒。
 pub var frame_tick: ?*const fn (now_ms: f64) void = null;
 

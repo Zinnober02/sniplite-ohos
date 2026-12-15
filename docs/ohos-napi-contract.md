@@ -36,8 +36,14 @@ native 用 `napi_create_reference` 持有这个对象，装好 `snip_platform_t`
 
 ### attachSurface(surfaceId: string, windowId: number, displayId: number, kind: string): boolean
 
-XComponent 交出它的 surface 与所在窗口。`kind` 取 `main`（EntryAbility 主窗）、`overlay`（覆盖窗）、`pin`（贴图窗）、`settings`（设置窗）。
-当前（T1）没有接合成器：只在 hilog 记一行 ERROR 并返回 `false`。T2 的 `compositor.zig` 用 `OH_NativeWindow_CreateNativeWindowFromSurfaceId` 建原生窗口与交换链后替换。
+ArkTS 交出窗口名、窗口编号、屏幕编号与窗口种类。`kind` 取 `main`（EntryAbility 主窗）、`overlay`（覆盖窗，核心的 25 个语义层画在这里）、`pin`（贴图窗）、`settings`（设置窗）、`confirm` 与 `color`（T3 的对话框窗）、`record`（T5 的录屏控制条）。
+`surfaceId` 由 ArkTS 起名（同一进程内唯一即可，例如 `"w" + windowId`），native 以它为键登记；`displayId` 是窗口所在屏幕的 `displayId`，合成器据此把 surface 映射到 `capture_begin` 的屏幕表。`overlay` 与 `main` 两类呈现核心的语义层，其余种类走整帧绘制（`confirm`/`color` 由 dialogs 的画回调，`record` 由录屏模块的 `paint`，`pin`/`settings` 由各自模块的 `presentSurfaceBuffer` 或 `paint`）。登记成功返回 `true`；surfaceId 为空或表已满返回 `false` 并写 hilog。
+
+### setNode(surfaceId: string, nodeContent: NodeContent): boolean
+
+ArkTS 把页面的 `NodeContent`（`@kit.ArkUI` 的 `NodeContent` 实例，页面用 `ContentSlot(nodeContent)` 占位）交给 native。native 在槽位里建 XComponent 节点，从 `OH_ArkUI_SurfaceHolder` 的 created/changed/destroyed 回调拿 `OHNativeWindow` 与尺寸，并在该节点上注册 touch/mouse/key/focus/axis 事件。必须在 `attachSurface` 之后调用，同一个 surfaceId 只接一次；surfaceId 未知、槽位已被占用或节点创建失败时返回 `false` 并写 hilog。
+
+设备实测（2026-12-15）：`/system/lib64` 下没有 `libnative_window.so`，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 在本机不可用，所以 surface 只能经 ArkUI NDK 的 SurfaceHolder 取得；而 ArkTS 自建节点的 `registerNodeEvent` 返回 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`，因此节点由 native 建。
 
 ### detachSurface(surfaceId: string): boolean
 
@@ -177,9 +183,12 @@ sequenceDiagram
 | --- | --- | --- |
 | start / stop | 已实现（核心初始化、host 引用、进程状态） | — |
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
-| attachSurface / detachSurface / surfaceResized / windowReady | 显式返回 `false` 并写 hilog | T2 `compositor.zig` |
+| attachSurface / setNode / detachSurface / surfaceResized / windowReady | 已实现（compositor.zig 登记 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现） | — |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 未实现；页面收到 op 记 ERROR 并按失败回复 | T4 |
+| 抓屏钩子 `capture_begin` / `capture_map_cpu` / `capture_end` / `capture_read` / `picker_sample` | 已实现（capture.zig：冻结帧 BGRA、多屏几何、取色片读冻结帧；每屏用 `createWindow` op 申请覆盖窗、`capture_end` 时 `destroyWindow`） | — |
+| 合成器钩子 `layer_get` / `layer_bind_texture` / `layer_set_solid` / `layer_upload_dirty` / `layer_set_box` / `layer_commit` | 已实现（compositor.zig：Vulkan 交换链，25 个语义层各一张 `B8G8R8A8_UNORM` 纹理，脏矩形走 staging 上传，`layer_commit` 合成并 present） | — |
+| 指针与键盘事件 | 已实现（input.zig：native 建的 XComponent 节点上注册 NODE_TOUCH/MOUSE/HOVER/FOCUS/BLUR/KEY/AXIS，翻译成 `snip_pointer_event_t` / `snip_key_event_t` 经 `platform.onPointer` / `platform.onKey` 送核心） | — |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
 | 其余平台钩子 | 空指针，核心按空判定禁用 | 方案第 6 节与第 10 节的任务划分 |
 

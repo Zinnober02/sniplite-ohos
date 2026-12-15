@@ -894,6 +894,18 @@ fn createGpu() ?*Gpu {
     }
     var queue: VkQueue = null;
     vkGetDeviceQueue(device, chosen_family, 0, &queue);
+    const pool_info = CommandPoolCreateInfo{
+        .s_type = st_command_pool_create_info,
+        .p_next = null,
+        .flags = command_pool_create_reset,
+        .family_index = chosen_family,
+    };
+    var cmd_pool: u64 = 0;
+    const pool_result = vkCreateCommandPool(device, &pool_info, null, &cmd_pool);
+    if (pool_result != vk_success) {
+        vkFailed("vkCreateCommandPool", pool_result);
+        return null;
+    }
 
     gpu = .{
         .instance = instance,
@@ -901,7 +913,7 @@ fn createGpu() ?*Gpu {
         .device = device,
         .queue = queue,
         .family = chosen_family,
-        .cmd_pool = 0,
+        .cmd_pool = cmd_pool,
         .pipeline = 0,
         .pipeline_format = 0,
         .pipeline_layout = 0,
@@ -1186,12 +1198,18 @@ pub fn bindKind(kind: []const u8, handlers: KindHandlers) bool {
     return false;
 }
 
-fn handlersFor(kind: Kind) ?KindEntry {
+fn handlersFor(kind: Kind) ?KindHandlers {
     ensureDialogKinds(kind);
     const name = kindName(kind);
     for (kinds) |entry| {
         if (entry.name_len == 0) continue;
-        if (std.mem.eql(u8, entry.name[0..entry.name_len], name)) return entry;
+        if (std.mem.eql(u8, entry.name[0..entry.name_len], name)) return entry.handlers;
+    }
+    // 由 state 表登记的窗口（pin、settings 等）。
+    for (state.window_handlers) |maybe| {
+        const entry = maybe orelse continue;
+        if (!std.mem.eql(u8, entry.kind, name)) continue;
+        return .{ .pointer = entry.pointer, .key = entry.key, .paint = entry.paint, .closed = entry.closed };
     }
     return null;
 }
@@ -1244,6 +1262,16 @@ fn recordRefresh() callconv(.c) void {
 pub fn init() void {
     state.dialog_refresh = dialogRefresh;
     state.record_refresh = recordRefresh;
+    state.present_frame = presentFrame;
+}
+
+// 贴图窗与设置窗把自己的整帧 BGRA 交给合成器送显。
+pub fn presentFrame(surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool {
+    if (pixels.len < @as(usize, @intCast(width)) * @as(usize, @intCast(height))) {
+        std.log.err("presentFrame: 缓冲 {d} 像素小于 {d}x{d}", .{ pixels.len, width, height });
+        return false;
+    }
+    return presentSurfaceBuffer(surface_id, pixels.ptr, width, height);
 }
 
 // 录屏窗口出现或有新内容时请录屏模块画一帧。
@@ -1304,7 +1332,7 @@ fn releaseSurface(index: usize) void {
     const surface = &surfaces[index];
     if (!surface.used) return;
     if (handlersFor(surface.kind)) |entry| {
-        if (entry.handlers.closed) |closed| closed(kindName(surface.kind));
+        if (entry.closed) |closed| closed(kindName(surface.kind));
     }
     destroySwapchain(surface);
     if (surface.frame.image != 0) {
@@ -1343,7 +1371,12 @@ pub fn setNode(surface_id: []const u8, content: ?*anyopaque) bool {
         std.log.warn("setNode: surface {s} 已经绑定过节点", .{surface_id});
         return false;
     }
-    const binding = input.bindSurface(content, index) orelse {
+    // ArkTS 给的是 NodeContent 的 napi 对象，先换成 ArkUI 的句柄。
+    const content_handle = input.contentFromNapi(state.runtime.env, content) orelse {
+        std.log.err("setNode: surface={s} 的 nodeContent 不是 NodeContent 对象", .{surface_id});
+        return false;
+    };
+    const binding = input.bindSurface(content_handle, index) orelse {
         std.log.err("setNode: 建 XComponent 节点失败，surface={s}", .{surface_id});
         return false;
     };
@@ -2019,7 +2052,7 @@ pub fn refreshKind(kind_text: []const u8) void {
     for (&surfaces) |*surface| {
         if (!surface.used or surface.kind != kind) continue;
         if (handlersFor(kind)) |entry| {
-            if (entry.handlers.paint != null) surface.frame_dirty = true;
+            if (entry.paint != null) surface.frame_dirty = true;
         }
         if (kind == .record) surface.frame_dirty = true;
         presentSurface(surface);
@@ -2197,7 +2230,7 @@ fn presentSurface(surface: *Surface) void {
     const g = if (gpu) |*found| found else return;
     if (surface.cmd == null) return;
     const entry_handlers: ?KindHandlers = blk: {
-        if (handlersFor(surface.kind)) |entry| break :blk entry.handlers;
+        if (handlersFor(surface.kind)) |entry| break :blk entry;
         break :blk null;
     };
     const padded = surface.kind == .overlay or surface.kind == .main;
@@ -2228,8 +2261,6 @@ fn presentSurface(surface: *Surface) void {
             }
         }
     }
-    _ = vkWaitForFences(g.device, 1, @ptrCast(&surface.fence), 1, std.math.maxInt(u64));
-    _ = vkResetFences(g.device, 1, @ptrCast(&surface.fence));
     var image_index: u32 = 0;
     const acquired = vkAcquireNextImageKHR(g.device, surface.swapchain, std.math.maxInt(u64), surface.image_available, 0, &image_index);
     if (acquired == vk_error_out_of_date) {
@@ -2364,6 +2395,9 @@ fn presentSurface(surface: *Surface) void {
         .signal_count = 1,
         .signals = @ptrCast(&surface.render_finished),
     };
+    // 提交前才复位栅栏：中间任何提前返回都不会留下一个永不触发的栅栏。
+    _ = vkWaitForFences(g.device, 1, @ptrCast(&surface.fence), 1, std.math.maxInt(u64));
+    _ = vkResetFences(g.device, 1, @ptrCast(&surface.fence));
     if (vkQueueSubmit(g.queue, 1, @ptrCast(&submit), surface.fence) != vk_success) {
         std.log.err("vkQueueSubmit 失败", .{});
         return;
@@ -2503,7 +2537,7 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
         return;
     }
     if (handlersFor(surface.kind)) |entry| {
-        if (entry.handlers.pointer) |handler| {
+        if (entry.pointer) |handler| {
             if (handler(kindName(surface.kind), phase, win_x, win_y)) {
                 surface.frame_dirty = true;
                 presentSurface(surface);
@@ -2543,7 +2577,7 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
         return true;
     }
     if (handlersFor(surface.kind)) |entry| {
-        if (entry.handlers.key) |handler| {
+        if (entry.key) |handler| {
             if (handler(kindName(surface.kind), event.key, event.is_down)) {
                 surface.frame_dirty = true;
                 presentSurface(surface);
