@@ -59,8 +59,20 @@ function chooseTarget(displayId: number): ImeTarget | null {
 }
 
 // 把光标交给某个屏幕上的承载节点；同一个屏幕上其余节点收回焦点。没有承载节点返回 false。
-export function setImeCaret(displayId: number, rect: ImeRect | null): boolean {
-  const chosen: ImeTarget | null = chooseTarget(displayId);
+// windowId 大于 0 时只认那个窗口的承载节点（设置窗等指定窗口的输入法）；0 表示按屏幕挑。
+export function setImeCaret(displayId: number, rect: ImeRect | null, windowId: number): boolean {
+  let chosen: ImeTarget | null = null;
+  if (windowId > 0) {
+    for (let index = 0; index < targets.length; index++) {
+      if (targets[index].windowId === windowId) {
+        chosen = targets[index];
+        break;
+      }
+    }
+  }
+  if (chosen === null) {
+    chosen = chooseTarget(displayId);
+  }
   if (chosen === null) {
     return false;
   }

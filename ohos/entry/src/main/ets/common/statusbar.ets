@@ -8,24 +8,44 @@ import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { abilityContext, hasAbilityContext, requestAction } from './appState';
+import { label, labelFor } from './i18n';
 
 // 左键弹窗与右键菜单共用的一组动作；command 与 core/action.zig 的 Action 编号一致。
+// 标题走核心 i18n 的原生标签表：titleKeys 是表里的英文原文，两个键表示二选一的动作（显示/隐藏）。
 export interface TrayAction {
   code: string;
-  title: string;
+  titleKeys: string[];
   command: number;
 }
 
 export const TRAY_ACTIONS: TrayAction[] = [
-  { code: 'capture', title: '截图', command: 0 },
-  { code: 'pin_clipboard', title: '贴图', command: 2 },
-  { code: 'long_capture', title: '长截图', command: 5 },
-  { code: 'record_screen', title: '录屏', command: 11 },
-  { code: 'color_pick', title: '取色', command: 4 },
-  { code: 'toggle_pins', title: '隐藏/显示贴图', command: 3 },
-  { code: 'close_pins', title: '关闭全部贴图', command: 15 },
-  { code: 'open_settings', title: '设置', command: 8 },
+  { code: 'capture', titleKeys: ['Capture'], command: 0 },
+  { code: 'pin_clipboard', titleKeys: ['Pin Clipboard'], command: 2 },
+  { code: 'long_capture', titleKeys: ['Scrolling capture'], command: 5 },
+  { code: 'record_screen', titleKeys: ['Record Screen'], command: 11 },
+  { code: 'color_pick', titleKeys: ['Color Picker'], command: 4 },
+  { code: 'toggle_pins', titleKeys: ['Show All Pins', 'Hide All Pins'], command: 3 },
+  { code: 'close_pins', titleKeys: ['Close All Pins'], command: 15 },
+  { code: 'open_settings', titleKeys: ['Preferences'], command: 8 },
 ];
+
+// 主进程里的标题：按核心当前语言（sniplite.ini 的设置）。
+export function trayActionTitle(action: TrayAction): string {
+  const parts: string[] = [];
+  for (let index = 0; index < action.titleKeys.length; index++) {
+    parts.push(label(action.titleKeys[index]));
+  }
+  return parts.join(' / ');
+}
+
+// 状态栏面板的扩展进程里核心没有启动，读不到配置的语言：调用方传系统语言编号进来。
+export function trayActionTitleFor(action: TrayAction, language: number): string {
+  const parts: string[] = [];
+  for (let index = 0; index < action.titleKeys.length; index++) {
+    parts.push(labelFor(language, action.titleKeys[index]));
+  }
+  return parts.join(' / ');
+}
 
 const TRAY_TITLE: string = '拾影';
 const QUICK_OPERATION_HEIGHT_VP: number = 320;
@@ -90,7 +110,7 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
       notifyOnly: true,
     };
     const item: statusBarManager.StatusBarMenuItem = {
-      title: action.title,
+      title: trayActionTitle(action),
       menuCode: action.code,
       menuAction: menuAction,
     };

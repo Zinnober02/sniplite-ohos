@@ -89,10 +89,14 @@ function handleNotification(op: string, json: string): void {
     const displayId: number = intField(request, 'displayId', op);
     const rect: number[] = rectField(request, 'rect', op);
     const visible: boolean = boolField(request, 'visible', op);
+    // windowId 是可选的：设置窗等指定窗口的输入法节点，省略时按屏幕挑承载页面。
+    const requestedWindow: number | undefined = optionalIntField(request, 'windowId', op);
+    const windowId: number = requestedWindow === undefined ? 0 : requestedWindow;
     const caret: ImeRect = { left: rect[0], top: rect[1], right: rect[2], bottom: rect[3] };
-    const accepted: boolean = setImeCaret(displayId, visible ? caret : null);
+    const accepted: boolean = setImeCaret(displayId, visible ? caret : null, windowId);
     if (!accepted) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'imeCaret：屏幕 %{public}d 上没有承载输入法的页面', displayId);
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'imeCaret：屏幕 %{public}d（windowId=%{public}d）上没有承载输入法的页面',
+        displayId, windowId);
     }
     return;
   }

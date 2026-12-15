@@ -16,7 +16,7 @@
 
 约定：
 
-- 所有导出返回 `boolean`。参数个数或类型不对就抛 JS Error（`napi_throw_error`，消息以入口名开头）；运行期失败返回 `false` 并写一行 hilog。
+- 所有导出返回 `boolean`（唯一例外是 `translate`，它返回字符串）。参数个数或类型不对就抛 JS Error（`napi_throw_error`，消息以入口名开头）；运行期失败返回 `false` 并写一行 hilog。
 - 所有导出只在 UI 线程调用。native 不在别的线程调 ArkTS；别处的异步工作完成后经 `hostResult` 回到 UI 线程。
 - 核心未启动时 `hotkey`、`action`、`textInput`、`hostResult` 返回 `false`，`stop` 是空操作。
 - 核心没有提供的能力让对应钩子保持空指针，核心按空判定禁用该功能（方案第 6 节）。
@@ -109,6 +109,10 @@ ArkTS 在窗口显示之后（`showWindow` 完成、页面加载完、surface �
 
 未启动、窗口编号不认识或命令编号不认识时返回 `false` 并写 hilog。旋转与翻转用核心的 `snip_core_pin_transform`，窗口按新宽高重画。
 
+### translate(text: string, language?: number): string
+
+标签翻译：传入核心 i18n 原生标签表（`src/platform/ohos/labels.tsv`）里的英文原文，返回译文。这是唯一返回字符串的导出（其余导出返回 boolean）。`language` 省略或为 0 时用核心当前语言（`sniplite.ini` 的设置，`snip_core_translate`）；否则是 `core/config.zig` 的 `Language` 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文，`snip_core_translate_for`）。标签表里没有这条英文时返回英文原文；状态栏面板的扩展进程里核心没有启动、读不到配置语言，此时调用方传语言编号进来。参数类型不对抛 Error。
+
 ### hostResult(id: number, ok: boolean, json: string): boolean
 
 回复一个异步 op。`id` 是 `host` 收到的那个，`json` 是 UTF-8 JSON 文本（上限 16 MB）。找到等待中的请求就回调并返回 `true`；`id` 为 0 或没有等待中的请求返回 `false`（记 ERROR）。
@@ -173,15 +177,17 @@ interface Host {
 - `windowSnapshot`：`window.getMainWindowSnapshot(windowIds, {useCache})`；`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），BGRA 交换通道、其他格式用 `createPixelMap` 转成 RGBA；对应窗口拿不到快照时该位置是 null。native 读完删除文件。
 - `fonts`：`UIContext.getFont().getSystemFontList()` 的字体名单。
 - `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键`（解析不出或用了 Cmd）。启动时 ArkTS 用方案第 5 节的默认表（抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、长截图 Ctrl+Shift+L 槽位 9、录屏 Ctrl+Shift+R 槽位 6、取色 Ctrl+Shift+C 槽位 5、隐藏/显示贴图 Ctrl+Shift+H 槽位 4）调同一个注册函数，冲突写 WARN。
-- `imeCaret`：ArkTS 找到 `displayId` 上承载输入法的页面（优先 kind=overlay，否则该屏窗口编号最大的页面），把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。页面上没有承载节点时写 WARN。
+- `imeCaret`：请求里可带 `windowId`（设置窗的字段编辑会带），ArkTS 先找那个窗口页面里的承载节点；没有 `windowId` 或那个窗口没有承载节点时，找到 `displayId` 上承载输入法的页面（优先 kind=overlay，否则该屏窗口编号最大的页面）。把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。页面上没有承载节点时写 WARN。
 - `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建 `WindowType.TYPE_FLOAT` 窗口（role 分别是 `confirm` 与 `color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
 - `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
 - `quit`：`UIAbilityContext.terminateSelf()`；失败记 ERROR。
-- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`拾影` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发核心动作。左键面板由 `StatusBarViewAbility`（type `statusBarView`）承载，系统在独立进程里起它，所以面板按钮把动作编号放进 want 参数 `snipliteAction` 启动 `EntryAbility`，主进程的 `EntryAbility.onCreate` / `onNewWant` 把它交给 `appState.requestAction`，由主窗页面装的 sink 调 `sniplite.action(command)`；右键菜单点击事件在主进程监听，直接走同一个 sink。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
+- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`拾影` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发核心动作。标题走 `translate`（主进程按核心语言；左键面板在扩展进程里按系统语言传 `language` 编号），`titleKeys` 是标签表里的英文原文（`Capture`、`Pin Clipboard`、`Scrolling capture`、`Record Screen`、`Color Picker`、`Show All Pins` / `Hide All Pins`、`Close All Pins`、`Preferences`）。左键面板由 `StatusBarViewAbility`（type `statusBarView`）承载，系统在独立进程里起它，所以面板按钮把动作编号放进 want 参数 `snipliteAction` 启动 `EntryAbility`，主进程的 `EntryAbility.onCreate` / `onNewWant` 把它交给 `appState.requestAction`，由主窗页面装的 sink 调 `sniplite.action(command)`；右键菜单点击事件在主进程监听，直接走同一个 sink。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
 
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；`surfaceResized` 按新尺寸重画，页面销毁走 `detachSurface`。
 - `windowList` 与 `windowSnapshot` 没有调用方：`window.getAllMainWindowInfo()`（以及 native 的 `OH_WindowManager_GetAllMainWindowInfo`）只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 改用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形；两个 op 留给以后需要窗口截图的地方。
-- `imeCaret` 的请求里带 `windowId`（设置窗的路径字段编辑时发），ArkTS 可以据此优先使用该窗口页面里的承载节点。
+- `imeCaret` 的请求里带 `windowId`（设置窗的路径字段编辑时发），ArkTS 据此优先使用该窗口页面里的承载节点。
+- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单项就是 `pinCommand` 支持的 11 条（1 复制、2 另存为、3 编辑、4 恢复原始尺寸、5 置顶、6 关闭、7 关闭全部、20..23 旋转与翻转），标题走 `translate`（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
+- 启动顺序：主页面 `start(host)` 成功后注册默认热键与状态栏，交出主窗口的 surface 与节点，然后查 `CUSTOM_SCREEN_CAPTURE`：没授予就 `requestPermissionsFromUser`；权限流程结束后最小化主窗口（主窗口只是 native 渲染的宿主，常驻的是托盘与全局快捷键），并弹一条 toast（已授予：标签 `拾影 is ready: Ctrl+Shift+A to capture`；未授予：`拾影 is ready, but screen capture permission is missing`），提示文字经 `translate` 取译文。页面再次显示（用户从任务栏或托盘召回）时重新最小化。
 
 ## 5. 时序
 
@@ -232,7 +238,8 @@ sequenceDiagram
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
 | attachSurface / setNode / detachSurface / surfaceResized / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现）；`kind=pin` 与 `kind=settings` 的整帧由 T6 的 `pins.zig`、`settings_ui.zig` 在 `paint` 回调里给出，T6 的 `present_frame` 推帧由 `compositor.presentFrame` 送显 | T2、T6 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
-| op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets` | T4 |
+| op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets`，标签翻译在 `i18n.ets`（`translate` 导出） | T4 |
+| 贴图窗菜单（右键与「⋯」悬浮按钮）、托盘/面板与贴图菜单的本地化文字、启动后最小化主窗口并弹提示 | 已实现（`pages/FloatWindow.ets`、`common/pinMenu.ets`、`common/statusbar.ets`、`common/i18n.ets`、`pages/Index.ets`）；`translate` 导出在 `module.zig` / `platform.zig`，标签行在 `src/platform/ohos/labels.tsv` | T4 |
 | ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏扩展 Ability | 已实现（`ohos/entry/src/main/ets/`） | T4 |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
 | 文本钩子 `text_measure` / `text_rasterize` / `list_fonts` | T3：OH_Drawing typography 输出 8 位 alpha mask，`fonts` op 回填字体族缓存 | `text.zig` |

@@ -1,7 +1,8 @@
 import { common, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { TRAY_ACTIONS, TrayAction } from '../common/statusbar';
+import { TRAY_ACTIONS, TrayAction, trayActionTitleFor } from '../common/statusbar';
+import { systemLanguageId } from '../common/i18n';
 
 // 状态栏图标左键弹窗的操作面板。它跑在独立的扩展进程里（<bundle>:statusBarView），
 // 核心在主进程，所以每个按钮启动主进程的 EntryAbility 并把动作编号放进 want 参数。
@@ -30,8 +31,11 @@ function requestTrayAction(context: common.UIExtensionContext, action: TrayActio
 @Component
 struct StatusBarPage {
   private context: common.UIExtensionContext | null = null;
+  // 扩展进程里核心没有启动，标签按系统语言取核心 i18n 的译文。
+  private language: number = 1;
 
   aboutToAppear(): void {
+    this.language = systemLanguageId();
     const storage: LocalStorage | undefined = this.getUIContext().getSharedLocalStorage();
     if (storage === undefined) {
       hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏面板没有共享的 LocalStorage，动作无法派发');
@@ -55,7 +59,7 @@ struct StatusBarPage {
         .width('100%')
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Start }) {
         ForEach(TRAY_ACTIONS, (action: TrayAction) => {
-          Button(action.title)
+          Button(trayActionTitleFor(action, this.language))
             .fontSize(13)
             .height(32)
             .margin(4)

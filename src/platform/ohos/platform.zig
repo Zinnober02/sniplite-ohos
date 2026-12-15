@@ -41,6 +41,8 @@ extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
 extern "c" fn snip_core_pointer_capture_lost() void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
+extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
+extern "c" fn snip_core_translate_for(lang: u32, english: [*:0]const u8) [*:0]const u8;
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
@@ -297,6 +299,14 @@ pub fn windowReady(window_id: u32) bool {
 pub fn pinCommand(window_id: u32, code: u32) bool {
     if (!state.runtime.started) return false;
     return pins.command(window_id, code);
+}
+
+// 菜单与托盘标签走核心的 i18n 标签表。language 为 0 用核心当前语言（按 sniplite.ini 的设置）；
+// 其余按 config.Language 的编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文）。
+// 状态栏面板的扩展进程里核心没有启动，读不到配置语言，调用方从系统语言算编号传进来。
+pub fn translate(english: [:0]const u8, language: u32) []const u8 {
+    if (language == 0) return std.mem.span(snip_core_translate(english.ptr));
+    return std.mem.span(snip_core_translate_for(language, english.ptr));
 }
 
 // ArkTS 对一个异步 op 的答复，转给等待的请求。

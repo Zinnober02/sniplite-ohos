@@ -70,3 +70,6 @@ Enter the full path of an existing folder.	请输入已有文件夹的完整路�
 Markdown	Markdown	Markdown	Markdown	Markdown	Markdown	Markdown	Markdown
 拾影 update	拾影 有新版本	拾影 有新版本	拾影 の新バージョン	拾影 새 버전	Mise à jour de 拾影	拾影-Update	Actualización de 拾影
 %s is out. Click to update.	%s 已发布，点这里更新。	%s 已發布，點這裡更新。	%s が公開されました。クリックで更新できます。	%s 출시. 클릭하여 업데이트하세요.	%s est disponible. Cliquez pour mettre à jour.	%s ist da. Zum Aktualisieren klicken.	%s disponible. Haz clic para actualizar.
+Scrolling capture	长截图	長截圖	スクロールキャプチャ	스크롤 캡처	Capture défilante	Scrollaufnahme	Captura con desplazamiento
+拾影 is ready: Ctrl+Shift+A to capture	拾影已启动：Ctrl+Shift+A 截图	拾影已啟動：Ctrl+Shift+A 截圖	拾影 を起動しました: Ctrl+Shift+A でキャプチャ	拾影 실행됨: Ctrl+Shift+A 캡처	拾影 est prêt : Ctrl+Shift+A pour capturer	拾影 ist bereit: Ctrl+Shift+A zum Aufnehmen	拾影 está listo: Ctrl+Shift+A para capturar
+拾影 is ready, but screen capture permission is missing	拾影已启动：没有截屏权限，截图不可用	拾影已啟動：沒有截屏權限，截圖不可用	拾影 を起動しましたが、画面キャプチャの権限がありません	拾影 실행됨: 화면 캡처 권한이 없습니다	拾影 est prêt, mais l’autorisation de capture d’écran manque	拾影 ist bereit, aber die Berechtigung zur Bildschirmaufnahme fehlt	拾影 está listo, pero falta el permiso de captura de pantalla
