@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const types = @import("sniplite_types");
 
 // 沙箱路径缓冲区的大小：filesDir 与拼接后的文件路径都在这个范围内。
 pub const max_path = 1024;
@@ -250,6 +251,161 @@ pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     }
     return false;
 }
+
+// ---- 窗口种类的输入分派 -----------------------------------------------------
+//
+// capture 与 input 拿到某个 surface 的事件后按 kind 查表：kind=pin 与 kind=settings
+// 由本库的 pins.zig、settings_ui.zig 处理，其余种类（main、overlay）交回给抓屏与
+// 合成一方。表放在这里，两边都不必在合并前引用对方的文件。
+
+pub const KindHandlers = struct {
+    context: ?*anyopaque = null,
+    // 窗口内物理像素坐标的指针事件；返回 true 表示已消费。
+    // wheel 是滚轮的竖直增量，与 snip_pointer_event_t 的 wheel_delta_y 同单位。
+    pointer: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
+    // 归一化的键盘事件；返回 true 表示已消费。
+    key: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8, event: *const types.KeyEvent) bool = null,
+    // 窗口页面已经被 ArkTS 销毁。
+    closed: ?*const fn (ctx: ?*anyopaque, window_id: u32, kind: []const u8) void = null,
+};
+
+const kind_slots = 4;
+const KindEntry = struct { kind: []const u8 = "", handlers: KindHandlers = .{} };
+var kinds: [kind_slots]KindEntry = @splat(.{});
+
+// 登记一种窗口的处理器；同一种类再次登记会覆盖。
+pub fn bindKind(kind: []const u8, handlers: KindHandlers) bool {
+    for (&kinds) |*entry| {
+        if (entry.kind.len != 0 and !std.mem.eql(u8, entry.kind, kind)) continue;
+        entry.* = .{ .kind = kind, .handlers = handlers };
+        return true;
+    }
+    std.log.err("窗口种类 {s} 的处理器表已满", .{kind});
+    return false;
+}
+
+fn kindHandlers(kind: []const u8) ?KindHandlers {
+    for (kinds) |entry| {
+        if (entry.kind.len == 0) continue;
+        if (std.mem.eql(u8, entry.kind, kind)) return entry.handlers;
+    }
+    return null;
+}
+
+// 指针事件：交给该类窗口的处理器，返回 true 表示已经消费，不再送核心。
+pub fn dispatchPointer(window_id: u32, kind: []const u8, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
+    const handlers = kindHandlers(kind) orelse return false;
+    const pointer = handlers.pointer orelse return false;
+    return pointer(handlers.context, window_id, kind, phase, x, y, button, wheel, modifiers);
+}
+
+// 键盘事件：同上。
+pub fn dispatchKey(window_id: u32, kind: []const u8, event: *const types.KeyEvent) bool {
+    const handlers = kindHandlers(kind) orelse return false;
+    const key = handlers.key orelse return false;
+    return key(handlers.context, window_id, kind, event);
+}
+
+// 窗口页面销毁：只有登记过处理器的种类才收这条通知。
+pub fn dispatchClosed(window_id: u32, kind: []const u8) void {
+    const handlers = kindHandlers(kind) orelse return;
+    const closed = handlers.closed orelse return;
+    closed(handlers.context, window_id, kind);
+}
+
+// 周期性回调：设置窗的点击涟漪要逐帧重画，compositor 的呈现与输入路径调它。
+pub var tick_handler: ?*const fn (now_ms: f64) void = null;
+
+pub fn feedTick(now_ms: f64) void {
+    if (tick_handler) |handler| handler(now_ms);
+}
+
+// ---- 单调时钟 --------------------------------------------------------------
+
+const Timespec = extern struct { sec: i64, nsec: i64 };
+const clock_monotonic: c_int = 1;
+extern "c" fn clock_gettime(clock: c_int, ts: *Timespec) c_int;
+
+// 单调时钟毫秒值：核心的 now_ms 钩子与平台自己的动画计时共用。
+pub fn monotonicMs() f64 {
+    var ts: Timespec = undefined;
+    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
+    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
+}
+
+// ---- 平台钩子表 -----------------------------------------------------------
+//
+// platform.zig 在 start 时把装配好的钩子表挂在这里，供 pins.zig 这类模块取用
+// 平台能力（贴图命令要写剪贴板、打开保存对话框）。核心关闭后清空。
+
+pub var hooks: ?*const types.Platform = null;
+
+// ---- 会话显示登记表 -------------------------------------------------------
+//
+// 抓屏侧在 capture_begin 里为每个显示登记系统 displayId、屏幕矩形与覆盖窗编号，
+// capture_end 时清空。窗口识别（snap.zig）取 displayId 与屏幕尺寸，
+// 贴图编辑（pins.zig 的 pin_move_editor）取覆盖窗编号与矩形。
+
+pub const max_session_displays = 16;
+
+pub const SessionDisplay = struct {
+    display_id: u64 = 0,
+    // 屏幕在全局坐标系里的矩形（物理像素）。
+    bounds: types.Rect = .{},
+    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还未创建。
+    overlay_window_id: u32 = 0,
+};
+
+var session_displays: [max_session_displays]SessionDisplay = @splat(.{});
+var session_display_count: usize = 0;
+
+// 按显示序号登记一项，抓屏侧每建一屏就调用一次。
+pub fn registerSessionDisplay(index: usize, entry: SessionDisplay) void {
+    if (index >= max_session_displays) {
+        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
+        return;
+    }
+    session_displays[index] = entry;
+    if (index + 1 > session_display_count) session_display_count = index + 1;
+}
+
+// 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
+pub fn setOverlayWindow(index: usize, window_id: u32) bool {
+    if (index >= session_display_count) return false;
+    session_displays[index].overlay_window_id = window_id;
+    return true;
+}
+
+// 抓屏结束时清空登记表。
+pub fn clearSessionDisplays() void {
+    session_displays = @splat(.{});
+    session_display_count = 0;
+}
+
+// 按显示序号取登记项；没有登记过返回 null。
+pub fn sessionDisplay(index: i32) ?SessionDisplay {
+    if (index < 0) return null;
+    const slot: usize = @intCast(index);
+    if (slot >= session_display_count) return null;
+    return session_displays[slot];
+}
+
+// ---- 剪贴板读取 -----------------------------------------------------------
+//
+// 系统剪贴板的读取由 clipboard.zig 实现，platform.zig 的 start 里挂上这两个
+// 函数，贴图的 pin_clipboard 从这里取用。函数指针为空表示还没有接线。
+
+// 一张剪贴板图像：紧排 BGRA、行序自上而下、stride 等于 width。
+pub const ClipboardImage = struct {
+    pixels: []u32,
+    width: i32,
+    height: i32,
+};
+
+// 返回的内存都由 std.heap.c_allocator 分配，调用方用同一个 allocator 释放；
+// 没有对应数据或读不到时返回 null。
+pub var clipboard_read_image: ?*const fn () ?ClipboardImage = null;
+pub var clipboard_read_text: ?*const fn () ?[]u8 = null;
 
 comptime {
     // version、flags、filename、register_func、modname、priv_data 与四个保留字。

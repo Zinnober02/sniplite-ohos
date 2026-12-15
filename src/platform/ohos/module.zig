@@ -216,6 +216,17 @@ fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv
     return booleanValue(env, platform.textInput(text, composing));
 }
 
+// pinCommand(windowId, command)：贴图窗的菜单与快捷键命令。command 取值见
+// docs/ohos-napi-contract.md：1 复制、2 另存为、3 编辑、4 原始尺寸、5 置顶、
+// 6 关闭、7 关闭全部、20..23 旋转与翻转。
+fn exportPinCommand(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "pinCommand", "读取参数失败");
+    if (args.count != 2) return throwError(env, "pinCommand", "参数为 (windowId, command)");
+    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "pinCommand", "windowId 必须是非负整数");
+    const command = readU32(env, args.values[1]) orelse return throwError(env, "pinCommand", "command 必须是非负整数");
+    return booleanValue(env, platform.pinCommand(window_id, command));
+}
+
 // hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。
 fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "hostResult", "读取参数失败");
@@ -256,6 +267,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("hotkey", exportHotkey),
     method("action", exportAction),
     method("textInput", exportTextInput),
+    method("pinCommand", exportPinCommand),
     method("hostResult", exportHostResult),
 };
 
