@@ -1,8 +1,9 @@
-import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, ConfigurationConstant, StartOptions, UIAbility, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { forgetMainWindow, requestAction, setAbilityContext, setWindowStage } from '../common/appState';
+import { applyStatusBar } from '../common/statusbar';
 import { clearMainWindow } from '../common/windowStore';
 
 // 托盘面板跑在独立的扩展进程里，它靠启动 EntryAbility 的 want 参数把动作编号带回主进程。
@@ -24,7 +25,19 @@ function dispatchWantAction(want: Want): void {
   requestAction(command);
 }
 
+// 常驻 Ability 的启动选项：主窗口不进 Dock（托盘图标是常驻入口），窗口从最小化状态开始。
+// 本地 SDK 的 StartOptions 声明里没有 windowCreateParams 字段，用对象断言传下去。
+const TRAY_START_OPTIONS: StartOptions = {
+  windowCreateParams: { excludeFromDock: true, minimizeOnStart: true },
+} as StartOptions;
+
+const TRAY_ABILITY: string = 'TrayAbility';
+const TRAY_MODULE: string = 'entry';
+
 export default class EntryAbility extends UIAbility {
+  // 托盘图标要在常驻 Ability 的窗口创建之前就绑定好（excludeFromDock 要求已绑定托盘图标）。
+  private trayReady: Promise<void> = Promise.resolve();
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
@@ -34,6 +47,9 @@ export default class EntryAbility extends UIAbility {
     setAbilityContext(this.context);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
     dispatchWantAction(want);
+    this.trayReady = applyStatusBar(true, '拾影').catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '添加状态栏托盘失败：%{public}s', describeError(error));
+    });
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -47,13 +63,24 @@ export default class EntryAbility extends UIAbility {
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
     setWindowStage(windowStage);
-    windowStage.loadContent('pages/Index', (error) => {
-      if (error.code) {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '主页面加载失败：%{public}s', JSON.stringify(error));
-        return;
-      }
-      // 权限申请、隐藏主窗口与启动提示由主页面按顺序完成（要先申请权限再提示）。
-      hilog.info(LOG_DOMAIN, LOG_TAG, '主页面已加载');
+    this.trayReady.then(() => {
+      this.handOverToTrayAbility();
+    });
+  }
+
+  // 入口 Ability 不显示窗口：把常驻窗口交给 TrayAbility，自己退出。
+  private handOverToTrayAbility(): void {
+    const want: Want = {
+      bundleName: this.context.applicationInfo.name,
+      moduleName: TRAY_MODULE,
+      abilityName: TRAY_ABILITY,
+    };
+    const options: StartOptions = TRAY_START_OPTIONS;
+    this.context.startAbility(want, options).then(() => {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '常驻 Ability 已启动，入口 Ability 退出');
+      return this.context.terminateSelf();
+    }).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '启动常驻 Ability 失败：%{public}s', describeError(error));
     });
   }
 

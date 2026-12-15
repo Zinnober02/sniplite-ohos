@@ -66,18 +66,20 @@
             ]
           }
         ]
+      },
+      {
+        // 常驻窗口：由 EntryAbility 用 StartOptions 的 windowCreateParams 启动，不进 Dock。
+        "name": "TrayAbility",
+        "srcEntry": "./ets/entryability/TrayAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": false
       }
     ],
     "extensionAbilities": [
-      {
-        // 状态栏图标左键弹窗的扩展 Ability：点托盘图标时系统起它并加载操作面板页。
-        "name": "StatusBarViewAbility",
-        "srcEntry": "./ets/statusbarviewability/StatusBarViewAbility.ets",
-        "icon": "$media:startIcon",
-        "description": "$string:StatusBarViewAbility_desc",
-        "type": "statusBarView",
-        "exported": true
-      },
       {
         "name": "EntryBackupAbility",
         "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",

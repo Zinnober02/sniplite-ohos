@@ -45,6 +45,7 @@ extern "c" fn snip_core_pointer_capture_lost() void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 extern "c" fn snip_core_translate_for(lang: u32, english: [*:0]const u8) [*:0]const u8;
+extern "c" fn snip_core_set_system(language: u32, dark: bool) void;
 extern "c" fn snip_core_hotkey_label(slot: u32, out: *[32]u8) void;
 
 
@@ -398,6 +399,13 @@ pub fn pinCommand(window_id: u32, code: u32) bool {
 pub fn translate(english: [:0]const u8, language: u32) []const u8 {
     if (language == 0) return std.mem.span(snip_core_translate(english.ptr));
     return std.mem.span(snip_core_translate_for(language, english.ptr));
+}
+
+// 系统语言（1..8，见 config.Language）与系统深色：核心的自动语言与自动主题都取这两个值。
+// ArkTS 在 start 之后调用一次，其它平台在进程启动时同样设置。
+pub fn setSystem(language: u32, dark: bool) void {
+    snip_core_set_system(language, dark);
+    std.log.info("系统语言 {d}、系统深色 {} 已交给核心", .{ language, dark });
 }
 
 // 贴图菜单项的快捷键提示文字（核心 snip_core_pin_label：1 复制、2 另存为，其余为空）。

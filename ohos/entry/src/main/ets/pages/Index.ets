@@ -14,7 +14,7 @@ import {
   setUiContext,
   uiContext,
 } from '../common/appState';
-import { label } from '../common/i18n';
+import { label, systemDark, systemLanguageId } from '../common/i18n';
 import { ensureScreenCapturePermission } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
@@ -43,8 +43,6 @@ struct Index {
   private surfaceId: string = '';
   private attached: boolean = false;
   private coreStarted: boolean = false;
-  // 启动流程（申请权限、隐藏主窗口、提示）走过之后，页面每次重新显示都再收起来一次。
-  private startupDone: boolean = false;
 
   aboutToAppear(): void {
     // 页面所在窗口的上下文；getContext 已弃用，从 UIContext 取宿主上下文。
@@ -61,6 +59,8 @@ struct Index {
     this.coreStarted = sniplite.start(host);
     if (this.coreStarted) {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
+      // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
+      sniplite.setSystem(systemLanguageId(), systemDark());
       // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
       setActionSink((command: number): void => {
         const dispatched: boolean = sniplite.action(command);
@@ -96,7 +96,6 @@ struct Index {
   // 启动顺序：先申请 CUSTOM_SCREEN_CAPTURE（没有就弹权限窗口），再最小化主窗口，最后给一条启动提示。
   private async finishStartup(context: common.UIAbilityContext): Promise<void> {
     const captureGranted: boolean = await ensureScreenCapturePermission(context);
-    this.startupDone = true;
     this.hideMainWindow();
     this.showStartupToast(captureGranted);
   }
@@ -126,13 +125,6 @@ struct Index {
       hilog.info(LOG_DOMAIN, LOG_TAG, '启动提示：%{public}s', message);
     } catch (error) {
       hilog.error(LOG_DOMAIN, LOG_TAG, '启动提示显示失败：%{public}s', describeError(error));
-    }
-  }
-
-  // 用户从托盘或任务栏再把主窗口叫出来时也收起来，不留一个空窗口在桌面上。
-  onPageShow(): void {
-    if (this.startupDone) {
-      this.hideMainWindow();
     }
   }
 

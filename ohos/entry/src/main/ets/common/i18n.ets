@@ -1,10 +1,12 @@
 // 菜单与托盘的标签文字全走核心 i18n 的原生标签表：传入表里的英文原文，取当前语言的译文。
 // 核心原样返回英文的情况：标签表里没有这条英文，或者扩展进程里核心没有启动、读不到配置的语言。
 
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { i18n } from '@kit.LocalizationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
+import { abilityContext } from './appState';
 
 // 核心当前语言（按 sniplite.ini 的设置；核心未启动时是英文）。
 export function label(english: string): string {
@@ -14,6 +16,11 @@ export function label(english: string): string {
 // 指定核心 config.Language 的编号：1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文。
 export function labelFor(language: number, english: string): string {
   return sniplite.translate(english, language);
+}
+
+// 系统深色：配置里 theme 为自动时核心按这个值判定深浅。
+export function systemDark(): boolean {
+  return abilityContext().config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
 }
 
 // 系统语言换成核心 config.Language 的编号。扩展进程里核心没有启动，读不到配置文件里的语言设置，

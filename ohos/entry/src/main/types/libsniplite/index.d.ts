@@ -69,6 +69,12 @@ export const pinCommand: (windowId: number, command: number) => boolean;
  */
 export const translate: (text: string, language?: number) => string;
 
+/**
+ * 系统语言（core/config.zig 的 Language 编号）与系统深色。
+ * 核心在 language=system / theme=auto 时按这两个值解析；必须在 start 之后调用。
+ */
+export const setSystem: (language: number, dark: boolean) => boolean;
+
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
 

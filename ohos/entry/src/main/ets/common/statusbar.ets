@@ -7,7 +7,8 @@ import { image } from '@kit.ImageKit';
 import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
-import { abilityContext, hasAbilityContext, requestAction } from './appState';
+import { window } from '@kit.ArkUI';
+import { abilityContext, hasAbilityContext, mainWindowOrNull, requestAction } from './appState';
 import { label, labelFor } from './i18n';
 
 // 左键弹窗与右键菜单共用的一组动作；command 与 core/action.zig 的 Action 编号一致。
@@ -49,10 +50,7 @@ export function trayActionTitleFor(action: TrayAction, language: number): string
 }
 
 const TRAY_TITLE: string = '拾影';
-const QUICK_OPERATION_HEIGHT_VP: number = 372;
-const STATUS_BAR_VIEW_ABILITY: string = 'StatusBarViewAbility';
 const ENTRY_ABILITY: string = 'EntryAbility';
-const MODULE_NAME: string = 'entry';
 
 let trayAdded: boolean = false;
 let lastTooltip: string = '';
@@ -132,6 +130,34 @@ function ensureMenuListener(): void {
   statusBarManager.on('rightMenuClick', listener);
 }
 
+// 托盘图标左键：把主窗口重新显示出来（启动后主窗口是最小化的）。
+function onIconClick(): void {
+  const main: window.Window | null = mainWindowOrNull();
+  if (main === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '托盘图标左键：主窗口还没有登记');
+    return;
+  }
+  main.showWindow().then(() => {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '托盘图标左键：主窗口已打开');
+  }).catch((error: Object): void => {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '托盘图标左键：打开主窗口失败：%{public}s', describeError(error));
+  });
+}
+
+let iconClickListener: ((eventData: emitter.EventData) => void) | null = null;
+
+function ensureIconClickListener(): void {
+  if (iconClickListener !== null) {
+    return;
+  }
+  const listener = (eventData: emitter.EventData): void => {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '托盘图标左键事件：%{public}s', JSON.stringify(eventData.data));
+    onIconClick();
+  };
+  iconClickListener = listener;
+  statusBarManager.on('statusBarIconClick', listener);
+}
+
 function updateTooltip(context: common.UIAbilityContext, tooltip: string): void {
   if (tooltip.length === 0 || tooltip === lastTooltip) {
     return;
@@ -174,11 +200,12 @@ export async function applyStatusBar(visible: boolean, tooltip: string): Promise
     return;
   }
   const icons: statusBarManager.StatusBarIcon = await loadIcons(context);
+  // 左键不开自定义弹窗：abilityName 传空串，系统只发 statusBarIconClick 事件，由主进程打开主窗口。
   const operation: statusBarManager.QuickOperation = {
-    abilityName: STATUS_BAR_VIEW_ABILITY,
-    moduleName: MODULE_NAME,
-    title: TRAY_TITLE,
-    height: QUICK_OPERATION_HEIGHT_VP,
+    abilityName: '',
+    moduleName: '',
+    title: '',
+    height: 1,
   };
   const item: statusBarManager.StatusBarItem = {
     icons: icons,
@@ -192,6 +219,7 @@ export async function applyStatusBar(visible: boolean, tooltip: string): Promise
     throw new Error(`addToStatusBar 失败：${describeError(error)}`);
   }
   ensureMenuListener();
+  ensureIconClickListener();
   trayAdded = true;
   lastTooltip = tooltip;
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标已添加');

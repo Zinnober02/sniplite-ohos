@@ -39,10 +39,6 @@
     {
       "name": "permission_persist_reason",
       "value": "保存截图与录屏时记住所选目录的访问授权"
-    },
-    {
-      "name": "StatusBarViewAbility_desc",
-      "value": "SnipLite 状态栏操作面板"
     }
   ]
 }

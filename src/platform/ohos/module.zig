@@ -284,6 +284,17 @@ fn exportPinLabel(env: state.napi_env, info: state.napi_callback_info) callconv(
     return stringValue(env, std.mem.sliceTo(&buffer, 0));
 }
 
+// setSystem(language, dark)：系统语言（1..8，见 config.Language）与系统深色。
+// 核心的 language=system / theme=auto 都按这两个值解析。
+fn exportSetSystem(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "setSystem", "读取参数失败");
+    if (args.count != 2) return throwError(env, "setSystem", "参数为 (language, dark)");
+    const language = readU32(env, args.values[0]) orelse return throwError(env, "setSystem", "language 必须是非负整数");
+    const dark = readBool(env, args.values[1]) orelse return throwError(env, "setSystem", "dark 必须是布尔值");
+    platform.setSystem(language, dark);
+    return booleanValue(env, true);
+}
+
 // hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。
 fn exportHostResult(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "hostResult", "读取参数失败");
@@ -353,6 +364,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("pinCommand", exportPinCommand),
     method("translate", exportTranslate),
     method("pinLabel", exportPinLabel),
+    method("setSystem", exportSetSystem),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),
     method("longProbe", exportLongProbe),
