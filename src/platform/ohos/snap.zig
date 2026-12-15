@@ -32,7 +32,8 @@ fn displayInfo(display_index: i32) ?state.DisplayInfo {
     const slot: usize = @intCast(display_index);
     if (slot >= state.max_display_slots) return null;
     const info = state.display_infos[slot];
-    if (info.id == 0 or info.width <= 0 or info.height <= 0) return null;
+    // 主屏的 displayId 就是 0，不能用它判空；capture_end 会把尺寸清零。
+    if (info.width <= 0 or info.height <= 0) return null;
     return info;
 }
 

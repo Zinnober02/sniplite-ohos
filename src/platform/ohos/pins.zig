@@ -193,7 +193,8 @@ const Display = struct { id: u64, bounds: types.Rect };
 fn displayFor(index: i32) ?Display {
     if (index >= 0 and @as(usize, @intCast(index)) < state.max_display_slots) {
         const info = state.display_infos[@intCast(index)];
-        if (info.id != 0 and info.width > 0 and info.height > 0) {
+        // 抓屏登记过（尺寸非零）就用登记项；主屏的 displayId 可以是 0。
+        if (info.width > 0 and info.height > 0) {
             return .{ .id = info.id, .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height } };
         }
     }
@@ -645,7 +646,7 @@ fn overlayReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
 fn activeDisplayIndex() ?usize {
     var found: ?usize = null;
     for (state.display_infos, 0..) |slot, i| {
-        if (slot.id == 0) continue;
+        if (slot.width <= 0 or slot.height <= 0) continue;
         if (slot.overlay_window_id == 0) continue;
         if (found != null) return null;
         found = i;

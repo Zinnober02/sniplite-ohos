@@ -49,8 +49,5 @@ export const textInput: (text: string, composing: boolean) => boolean;
  */
 export const pinCommand: (windowId: number, command: number) => boolean;
 
-/** 临时验证入口，验证完删除。 */
-export const probe: () => boolean;
-
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
