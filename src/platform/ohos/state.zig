@@ -290,12 +290,15 @@ pub var record_refresh: ?*const fn () callconv(.c) void = null;
 pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool = null;
 
 // 其它窗口（pin、settings 等）按种类登记的处理函数；不引用 compositor 的模块直接填这张表。
+// pointer 带窗口编号、按钮、滚轮与修饰键（贴图有多个窗口，设置页要核对自己的窗口）；
+// key 给完整事件（virtual_key 与 modifiers 用于改键录制与贴图快捷键）；
+// paint 把该窗口当前的整帧写进 pixels（BGRA，行距 = width），写完返回 true。
 pub const WindowHandlers = struct {
     kind: []const u8,
-    pointer: ?*const fn (kind: []const u8, phase: types.PointerKind, x: i32, y: i32) bool = null,
-    key: ?*const fn (kind: []const u8, code: types.KeyCode, is_down: bool) bool = null,
-    paint: ?*const fn (kind: []const u8, width: i32, height: i32, pixels: [*]u32) bool = null,
-    closed: ?*const fn (kind: []const u8) void = null,
+    pointer: ?*const fn (kind: []const u8, window_id: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool = null,
+    key: ?*const fn (kind: []const u8, window_id: u32, event: *const types.KeyEvent) bool = null,
+    paint: ?*const fn (kind: []const u8, window_id: u32, width: i32, height: i32, pixels: [*]u32) bool = null,
+    closed: ?*const fn (kind: []const u8, window_id: u32) void = null,
 };
 
 pub var window_handlers: [8]?WindowHandlers = @splat(null);
@@ -324,6 +327,8 @@ pub const DisplayInfo = struct {
     scale: f32 = 1.0,
     width: i32 = 0,
     height: i32 = 0,
+    // 该屏覆盖窗的 windowId；0 表示覆盖窗还没建好。
+    overlay_window_id: u32 = 0,
 };
 
 pub var display_infos: [types.MAX_DISPLAYS]DisplayInfo = @splat(.{});

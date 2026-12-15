@@ -217,6 +217,7 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         return;
     }
     frames[index].overlay_window = @intCast(entry.integer);
+    state.display_infos[index].overlay_window_id = frames[index].overlay_window;
     std.log.info("屏幕 {d}: 覆盖窗 windowId={d}", .{ index, frames[index].overlay_window });
 }
 
