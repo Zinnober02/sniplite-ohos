@@ -33,6 +33,17 @@
           ],
           "when": "inuse"
         }
+      },
+      {
+        // pickFolder 的 persistPermission / activatePermission 要这条 normal 级权限。
+        "name": "ohos.permission.FILE_ACCESS_PERSIST",
+        "reason": "$string:permission_persist_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
       }
     ],
     "abilities": [
@@ -58,6 +69,15 @@
       }
     ],
     "extensionAbilities": [
+      {
+        // 状态栏图标左键弹窗的扩展 Ability：点托盘图标时系统起它并加载操作面板页。
+        "name": "StatusBarViewAbility",
+        "srcEntry": "./ets/statusbarviewability/StatusBarViewAbility.ets",
+        "icon": "$media:startIcon",
+        "description": "$string:StatusBarViewAbility_desc",
+        "type": "statusBarView",
+        "exported": true
+      },
       {
         "name": "EntryBackupAbility",
         "srcEntry": "./ets/entrybackupability/EntryBackupAbility.ets",
