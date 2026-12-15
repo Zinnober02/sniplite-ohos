@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "SnipLite 截图与标注"
+      "value": "拾影 截图与标注"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "SnipLite 截图与标注"
+      "value": "拾影 截图与标注"
     },
     {
       "name": "EntryAbility_label",
-      "value": "SnipLite"
+      "value": "拾影"
     },
     {
       "name": "permission_capture_reason",
