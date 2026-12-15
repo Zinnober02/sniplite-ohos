@@ -152,7 +152,7 @@ interface Host {
 - `setWindowRect`：`moveWindowTo` 加 `resize`；`rect` 的宽高必须为正。
 - `setWindowVisible`：`visible=true` 调 `showWindow`，`false` 调 `minimize`（对 TYPE_FLOAT 是隐藏，`showWindow` 恢复；对主窗是最小化）。
 - `setWindowTopmost`：主窗口调 `setWindowTopmost`（需要 `WINDOW_TOPMOST`，声明的 system_grant 权限）；TYPE_FLOAT 窗口本身在普通窗口之上，按已置顶处理并写 hilog。
-- `savePath`：ArkTS 用文件保存 picker 建出目标文件，`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
+- `savePath`：ArkTS 用文件保存 picker 建出目标文件（`newFileNames=[suggestedName]`，并用 `fileSuffixChoices` 把可选后缀限定成 suggestedName 的那个扩展名，用户改不了后缀），`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
 - `pickFolder`：ArkTS 用目录 picker 选目录（`initialPath` 能换成 `file://docs` 下的 URI 时作为 `defaultFilePathUri` 并开 `authMode`，否则从默认位置打开并记 WARN），做 `persistPermission`（完整模式失败退回读写并记 WARN）与 `activatePermission`，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
 - `windowList`：`window.getAllMainWindowInfo()` 的结果原样铺成 `{displayId, windowId, showing, label}`。
 - `windowSnapshot`：`window.getMainWindowSnapshot(windowIds, {useCache})`；`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），BGRA 交换通道、其他格式用 `createPixelMap` 转成 RGBA；对应窗口拿不到快照时该位置是 null。native 读完删除文件。
