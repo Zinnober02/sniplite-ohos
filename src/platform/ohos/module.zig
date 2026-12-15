@@ -164,6 +164,18 @@ fn exportAttachSurface(env: state.napi_env, info: state.napi_callback_info) call
     return booleanValue(env, platform.attachSurface(surface_id, window_id, display_id, kind));
 }
 
+// setNode(surfaceId, nodeContent)：ArkTS 把页面的 NodeContent 交给 native，
+// 合成器在里面建 XComponent 节点，从 SurfaceHolder 拿 surface 并接收节点事件。
+fn exportSetNode(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "setNode", "读取参数失败");
+    if (args.count != 2) return throwError(env, "setNode", "参数为 (surfaceId, nodeContent)");
+    var id_buffer: [64]u8 = undefined;
+    const surface_id = readString(env, args.values[0], &id_buffer) orelse
+        return throwError(env, "setNode", "surfaceId 必须是字符串");
+    if (kindOf(env, args.values[1]) != state.napi_object) return throwError(env, "setNode", "nodeContent 必须是对象");
+    return booleanValue(env, platform.setNode(surface_id, args.values[1]));
+}
+
 // detachSurface(surfaceId)
 fn exportDetachSurface(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "detachSurface", "读取参数失败");
@@ -284,6 +296,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("start", exportStart),
     method("stop", exportStop),
     method("attachSurface", exportAttachSurface),
+    method("setNode", exportSetNode),
     method("detachSurface", exportDetachSurface),
     method("surfaceResized", exportSurfaceResized),
     method("windowReady", exportWindowReady),

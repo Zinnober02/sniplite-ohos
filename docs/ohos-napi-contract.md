@@ -46,6 +46,7 @@ surface 本身来自 native 自己建的 XComponent 节点（设备没有 `libna
 页面把节点槽位交给 native（必须在同一个 surfaceId 的 `attachSurface` 之后调用）。
 native 往这个 `NodeContent` 里挂自己建的 XComponent 节点并登记节点事件；节点由 native 建是平台要求（ArkTS 自建节点调 `registerNodeEvent` 报 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`）。
 surfaceId 没有登记过、或者节点创建失败时返回 `false` 并写 hilog。
+设备实测（2026-12-15）：`/system/lib64` 下没有 `libnative_window.so`，`OH_NativeWindow_CreateNativeWindowFromSurfaceId` 在本机不可用，surface 只能经 ArkUI NDK 的 SurfaceHolder 取得；ArkTS 自建节点的 `registerNodeEvent` 返回 `ARKUI_ERROR_CODE_ARKTS_NODE_NOT_SUPPORTED`，因此节点由 native 建。
 
 ### detachSurface(surfaceId: string): boolean
 
@@ -212,7 +213,7 @@ sequenceDiagram
 | --- | --- | --- |
 | start / stop | 已实现（核心初始化、host 引用、进程状态） | — |
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
-| attachSurface / setNode / detachSurface / surfaceResized / windowReady | T1 脚手架显式返回 `false`；T2 的 `compositor.zig` 经 SurfaceHolder 接 surface 并收节点事件 | T2 |
+| attachSurface / setNode / detachSurface / surfaceResized / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现） | T2 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets` | T4 |
 | ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏扩展 Ability | 已实现（`ohos/entry/src/main/ets/`） | T4 |
