@@ -117,6 +117,7 @@ pub fn start() bool {
     image.reset();
     dialogs.reset();
     dialogs.install();
+    compositor.init();
     state.clipboard_read_image = clipboard.readImage;
     state.clipboard_read_text = clipboard.readText;
     vtable = .{
