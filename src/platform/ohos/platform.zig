@@ -121,7 +121,6 @@ pub fn onKey(event: types.KeyEvent) void {
     dialogs.noteKey(&event);
     snip_core_on_key(&event);
 }
-}
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
 pub const hotkey_count: u32 = 11;
