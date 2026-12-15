@@ -387,6 +387,14 @@ pub fn monotonicMs() f64 {
     return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
 }
 
+// 后台线程用的毫秒睡眠（录屏与长截图的采集线程、轮询用）。
+extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
+
+pub fn sleepMs(ms: u64) void {
+    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
+    _ = nanosleep(&req, null);
+}
+
 // ---- 平台钩子表 -----------------------------------------------------------
 //
 // platform.zig 在 start 时把装配好的钩子表挂在这里，供 pins.zig 这类模块取用
@@ -482,6 +490,7 @@ pub var record_handlers: ?RecordHandlers = null;
 
 // 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;
+
 
 
 comptime {

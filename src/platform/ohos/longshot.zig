@@ -1,10 +1,10 @@
 //
 // longshot.zig
 //
-// 长截图平台钩子：用 OH_AVScreenCapture 连续抓帧交给核心 stitcher（snip_core_stitch_*），
+// 长截图采集引擎：用 OH_AVScreenCapture 连续抓帧交给核心 stitcher（snip_core_stitch_*），
 // 并向目标窗口注入滚轮（OH_Input_InjectMouseEvent 轴事件）。没有 CONTROL_DEVICE 时先走
-// OH_Input_RequestInjection 的弹窗授权；授权被拒就取消长截图并写 hilog。
-// 长截图工具栏、预览与导出属于 capture overlay UI 与核心，不在本文件里。
+// OH_Input_RequestInjection 的弹窗授权；授权被拒只停自动滚动并写 hilog，手动滚动仍可继续。
+// 工具栏、预览条、导出与退出确认在 longshot_ui.zig；设备验证入口 longProbe 不建窗口。
 //
 
 const std = @import("std");
@@ -16,6 +16,7 @@ const ui_thread = @import("ui_thread.zig");
 
 extern "c" fn snip_core_stitch_begin(width: i32, height: i32, first_frame_bgra: ?[*]const u32, stride_pixels: i32) bool;
 extern "c" fn snip_core_stitch_feed(frame_bgra: ?[*]const u32, stride_pixels: i32) i32;
+extern "c" fn snip_core_stitch_detach() void;
 extern "c" fn snip_core_stitch_cancel() void;
 extern "c" fn snip_core_stitch_source(width: i32, height: i32, view: *types.Rect, size: *types.Size) ?[*]const u32;
 
@@ -152,32 +153,31 @@ const input_injection_authorized_others: i32 = 3900008;
 // 一个滚轮刻度 15 度；向后滚动（页面向下）取正值。
 const wheel_notch_degrees: f32 = 15.0;
 
-// 自动滚动周期：与其它平台一致，0.65 秒一次；连续两次没有新增行就停止自动滚动。
+// 自动滚动周期与其它平台一致；连续两次没有新增行就停止自动滚动。
 const scroll_interval_ms: f64 = 650.0;
 const scroll_misses_limit: i32 = 2;
-// 验证入口的录制时长。
+// 验证入口的时长与探活用的查询尺寸。
 const probe_duration_ms: f64 = 8000.0;
 const probe_scan_width: i32 = 64;
 const probe_scan_height: i32 = 64;
 
-const Timespec = extern struct {
-    sec: i64,
-    nsec: i64,
+// ---- 会话对宿主的通知（都在 UI 线程）---------------------------------------
+
+pub const Listener = struct {
+    ctx: ?*anyopaque = null,
+    // 第一帧进入核心 stitcher 之后；宽高是采集区域的像素尺寸。
+    onStitchStarted: ?*const fn (ctx: ?*anyopaque, width: i32, height: i32) void = null,
+    // 拼接总行数变化。
+    onStitchRows: ?*const fn (ctx: ?*anyopaque, rows: i32) void = null,
+    // 核心 stitcher 已经不在（被核心释放或首帧失败）：宿主收尾，不要再取消核心。
+    onStitchEnded: ?*const fn (ctx: ?*anyopaque) void = null,
+    // 采集被系统结束或出错：引擎已调用 snip_core_stitch_detach 并停采集，核心 stitcher 保留。
+    onCaptureLost: ?*const fn (ctx: ?*anyopaque) void = null,
+    // 自动滚动因为连续没有新增内容而停止。
+    onAutoStopped: ?*const fn (ctx: ?*anyopaque) void = null,
+    // 注入授权被拒或不可用，自动滚动停止。
+    onInjectionDenied: ?*const fn (ctx: ?*anyopaque) void = null,
 };
-const clock_monotonic: c_int = 1;
-extern "c" fn clock_gettime(clock_id: c_int, ts: *Timespec) c_int;
-extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
-
-fn nowMs() f64 {
-    var ts: Timespec = undefined;
-    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
-    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
-}
-
-fn sleepMs(ms: u64) void {
-    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = nanosleep(&req, null);
-}
 
 // ---- 会话状态 --------------------------------------------------------------
 
@@ -199,9 +199,11 @@ const Session = struct {
     inject_requested: bool = false,
     inject_failures: u32 = 0,
     injected: bool = false,
-    scroll_stopped: bool = false,
+    auto_scroll: bool = true,
+    disconnected: bool = false,
     deadline_ms: f64 = 0,
     ticker: ?std.Thread = null,
+    listener: Listener = .{},
 };
 
 // 进程内只有一个长截图会话；内存永不释放，旧回调靠 generation 判定失效。
@@ -323,7 +325,7 @@ fn captureDataCallback(capture: ?*OH_AVScreenCapture, buffer: ?*OH_AVBuffer, buf
     copyFrame(gen, addr, config.width, config.height, config.stride, config.format);
 }
 
-// ---- 核心调用（都在 UI 线程）----------------------------------------------
+// ---- 核心调用与通知（都在 UI 线程）----------------------------------------
 
 // 核心是否还有活动 stitcher：snip_core_stitch_source 在没有 stitcher 或没有内容时返回 null。
 fn stitcherAlive() bool {
@@ -332,11 +334,18 @@ fn stitcherAlive() bool {
     return snip_core_stitch_source(probe_scan_width, probe_scan_height, &view, &size) != null;
 }
 
+// 核心 stitcher 已经不在（被核心释放或首帧失败）：引擎收尾后通知宿主。
+fn endWithCoreGone() void {
+    const listener = session.listener;
+    stopSession(false);
+    if (listener.onStitchEnded) |callback| callback(listener.ctx);
+}
+
 fn feedFrame(frame: *Frame) void {
     if (!session.stitch_started) {
         if (!snip_core_stitch_begin(frame.width, frame.height, frame.pixels.ptr, frame.width)) {
             std.log.err("核心 snip_core_stitch_begin 失败 {d}x{d}", .{ frame.width, frame.height });
-            abortSession(false);
+            endWithCoreGone();
             return;
         }
         session.stitch_started = true;
@@ -346,8 +355,9 @@ fn feedFrame(frame: *Frame) void {
         session.rows = frame.height;
         session.last_rows = session.rows;
         session.misses = 0;
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         std.log.info("长截图第一帧 {d}x{d} region=[{d},{d},{d},{d}]", .{ frame.width, frame.height, session.region.left, session.region.top, session.region.right, session.region.bottom });
+        if (session.listener.onStitchStarted) |callback| callback(session.listener.ctx, frame.width, frame.height);
         return;
     }
     if (frame.width != session.width or frame.height != session.height) {
@@ -358,10 +368,14 @@ fn feedFrame(frame: *Frame) void {
     session.frames += 1;
     if (rows <= 0) {
         std.log.info("核心已释放 stitcher，长截图采集收尾", .{});
-        stopSession(false);
+        endWithCoreGone();
         return;
     }
+    const changed = rows != session.rows;
     session.rows = rows;
+    if (changed) {
+        if (session.listener.onStitchRows) |callback| callback(session.listener.ctx, rows);
+    }
 }
 
 // ---- 滚轮注入（UI 线程）---------------------------------------------------
@@ -409,7 +423,18 @@ fn injectionAuthorizedCallback(status: i32) callconv(.c) void {
     postEvent(.injection_status, status);
 }
 
-// 没有授权也没有 CONTROL_DEVICE 时申请弹窗授权。返回 true 表示本 tick 已推进授权状态。
+// 注入不可用：停自动滚动并通知宿主；验证入口直接收尾。
+fn injectionUnavailable(reason: []const u8) void {
+    std.log.warn("滚轮注入不可用（{s}），停止自动滚动", .{reason});
+    session.auto_scroll = false;
+    if (session.probe) {
+        abortProbe();
+        return;
+    }
+    if (session.listener.onInjectionDenied) |callback| callback(session.listener.ctx);
+}
+
+// 没有授权也没有 CONTROL_DEVICE 时申请弹窗授权。
 fn requestInjection() void {
     session.inject_requested = true;
     const ret = OH_Input_RequestInjection(injectionAuthorizedCallback);
@@ -430,13 +455,13 @@ fn requestInjection() void {
         },
         input_injection_authorized_others => {
             session.inject_requested = false;
-            std.log.err("注入授权给了其它应用，无法注入滚轮", .{});
-            abortSession(true);
+            injectionUnavailable("注入授权给了其它应用");
         },
         else => {
             session.inject_requested = false;
-            std.log.err("OH_Input_RequestInjection 失败 ret={d}", .{ret});
-            abortSession(true);
+            var buffer: [64]u8 = undefined;
+            const text = std.fmt.bufPrint(&buffer, "OH_Input_RequestInjection 失败 ret={d}", .{ret}) catch "OH_Input_RequestInjection 失败";
+            injectionUnavailable(text);
         },
     }
 }
@@ -477,22 +502,22 @@ fn scrollStep() void {
             const center_y = session.region.top + @divTrunc(session.region.height(), 2);
             std.log.info("滚轮注入成功：displayId={d} point=({d},{d}) notches={d}", .{ session.display_id, center_x, center_y, notches });
         }
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
     }
     if (ret == input_permission_denied) {
         std.log.warn("滚轮注入没有权限，改为申请注入授权", .{});
         session.inject_authorized = false;
         session.inject_requested = false;
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
     }
     session.inject_failures += 1;
     std.log.err("滚轮注入失败 ret={d}（第 {d} 次）", .{ ret, session.inject_failures });
     if (session.inject_failures >= 5) {
-        abortSession(true);
+        injectionUnavailable("连续注入失败");
     } else {
-        session.next_scroll_ms = nowMs() + scroll_interval_ms;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
     }
 }
 
@@ -513,6 +538,7 @@ fn stopSession(cancel_core: bool) void {
     if (!session.active) return;
     const frames = session.frames;
     const rows = session.rows;
+    const was_probe = session.probe;
     if (cancel_core and session.stitch_started) snip_core_stitch_cancel();
     session.active = false;
     const gen = generation.load(.acquire);
@@ -522,16 +548,11 @@ fn stopSession(cancel_core: bool) void {
         session.ticker = null;
     }
     stopCapture();
-    const was_probe = session.probe;
     session = .{};
     std.log.info("长截图采集结束：probe={} frames={d} rows={d}", .{ was_probe, frames, rows });
 }
 
-fn abortSession(cancel_core: bool) void {
-    stopSession(cancel_core);
-}
-
-fn finishProbe() void {
+fn abortProbe() void {
     if (session.stitch_started) {
         var view: types.Rect = .{};
         var size: types.Size = .{};
@@ -542,30 +563,54 @@ fn finishProbe() void {
     stopSession(true);
 }
 
+// 验证入口正常结束（到达时长或滚动没有新增内容）。
+fn finishProbe() void {
+    abortProbe();
+}
+
+// 采集被系统结束或出错。核心 stitcher 保留已拼接的内容，宿主仍可导出。
+fn captureLost() void {
+    if (!session.active) return;
+    if (session.probe) {
+        abortProbe();
+        return;
+    }
+    if (!session.stitch_started) {
+        endWithCoreGone();
+        return;
+    }
+    snip_core_stitch_detach();
+    stopCapture();
+    session.disconnected = true;
+    session.auto_scroll = false;
+    std.log.warn("长截图采集结束，保留已拼接内容等待导出或取消", .{});
+    if (session.listener.onCaptureLost) |callback| callback(session.listener.ctx);
+}
+
 fn onUiStateChange(code: i32) void {
     switch (code) {
         0 => std.log.info("长截图采集已开始", .{}),
         1, 2, 3, 4, 10 => {
             std.log.warn("长截图采集被系统结束 code={d}", .{code});
-            abortSession(true);
+            captureLost();
         },
         else => {},
     }
 }
 
 fn onUiTick() void {
-    const now = nowMs();
+    const now = state.monotonicMs();
     if (session.probe and now >= session.deadline_ms) {
         finishProbe();
         return;
     }
+    if (session.disconnected) return;
     if (session.stitch_started and !stitcherAlive()) {
         std.log.info("核心已结束长截图，停止采集", .{});
-        stopSession(false);
+        endWithCoreGone();
         return;
     }
-    if (!session.stitch_started) return;
-    if (session.scroll_stopped) return;
+    if (!session.stitch_started or !session.auto_scroll) return;
     if (!session.inject_authorized) {
         tickAuthorization();
         return;
@@ -578,19 +623,26 @@ fn onUiTick() void {
     }
     session.last_rows = session.rows;
     if (session.misses >= scroll_misses_limit) {
-        session.scroll_stopped = true;
+        session.auto_scroll = false;
         std.log.info("连续 {d} 次滚动没有新增内容，停止自动滚动 rows={d}", .{ session.misses, session.rows });
-        if (session.probe) finishProbe();
+        if (session.probe) {
+            finishProbe();
+            return;
+        }
+        if (session.listener.onAutoStopped) |callback| callback(session.listener.ctx);
         return;
     }
     scrollStep();
 }
 
+// 滚动线程：每 50 毫秒看一次是否该退出，每 100 毫秒投一次 tick；join 最多等 50 毫秒。
 fn tickerMain(gen: u32) void {
+    var phase: u32 = 0;
     while (generation.load(.acquire) == gen) {
-        sleepMs(100);
+        state.sleepMs(50);
         if (generation.load(.acquire) != gen) break;
-        postEvent(.tick, 0);
+        phase +%= 1;
+        if (phase % 2 == 0) postEvent(.tick, 0);
     }
 }
 
@@ -602,8 +654,8 @@ fn handleEvent(data: ?*anyopaque) callconv(.c) void {
     switch (event.kind) {
         .state_change => onUiStateChange(event.code),
         .capture_error => {
-            std.log.err("长截图采集错误，结束会话 code={d}", .{event.code});
-            abortSession(true);
+            std.log.err("长截图采集错误 code={d}", .{event.code});
+            captureLost();
         },
         .tick => onUiTick(),
         .injection_status => {
@@ -614,8 +666,7 @@ fn handleEvent(data: ?*anyopaque) callconv(.c) void {
                     std.log.info("注入授权已通过，开始滚轮注入", .{});
                 },
                 injection_unauthorized => {
-                    std.log.err("用户拒绝了注入授权，取消长截图", .{});
-                    abortSession(true);
+                    injectionUnavailable("用户拒绝了注入授权");
                 },
                 injection_authorizing => {
                     session.inject_requested = false;
@@ -641,9 +692,9 @@ fn handleFrame(data: ?*anyopaque) callconv(.c) void {
     feedFrame(frame);
 }
 
-// ---- 启动 ------------------------------------------------------------------
+// ---- 启动与对外接口 --------------------------------------------------------
 
-fn begin(display_id: u64, region: types.Rect, as_probe: bool) bool {
+pub fn begin(display_id: u64, region: types.Rect, as_probe: bool, listener: Listener) bool {
     if (session.active) {
         std.log.err("已有长截图会话在进行", .{});
         return false;
@@ -709,7 +760,9 @@ fn begin(display_id: u64, region: types.Rect, as_probe: bool) bool {
         .capture = capture,
         .display_id = display_id,
         .region = region,
-        .deadline_ms = if (as_probe) nowMs() + probe_duration_ms else 0,
+        .auto_scroll = true,
+        .deadline_ms = if (as_probe) state.monotonicMs() + probe_duration_ms else 0,
+        .listener = listener,
     };
     const start_ret = OH_AVScreenCapture_StartScreenCapture(capture);
     if (start_ret != 0) {
@@ -730,13 +783,37 @@ fn begin(display_id: u64, region: types.Rect, as_probe: bool) bool {
     return true;
 }
 
-// snip_platform_t.long_capture_start。
-pub fn start(_: ?*anyopaque, display_index: i32, region: types.Rect) callconv(.c) bool {
-    const info = state.displayInfo(display_index) orelse {
-        std.log.err("long_capture_start: display_index {d} 未登记，无法确定 OH 物理屏 id", .{display_index});
-        return false;
-    };
-    return begin(info.id, region, false);
+// 结束会话。cancel_core 为真时同时取消核心的 stitcher。
+pub fn stop(cancel_core: bool) void {
+    stopSession(cancel_core);
+}
+
+// 自动滚动开关（工具栏状态区切换后由宿主设置）。
+pub fn setAutoScroll(enabled: bool) void {
+    if (!session.active or session.disconnected) return;
+    if (session.auto_scroll == enabled) return;
+    session.auto_scroll = enabled;
+    if (enabled) {
+        session.misses = 0;
+        session.last_rows = session.rows;
+        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
+        std.log.info("自动滚动已开启", .{});
+    } else {
+        std.log.info("自动滚动已关闭", .{});
+    }
+}
+
+pub fn autoScroll() bool {
+    return session.active and session.auto_scroll;
+}
+
+pub fn sessionActive() bool {
+    return session.active;
+}
+
+// 采集还在进行（被系统结束后为假，此时核心 stitcher 仍可用）。
+pub fn sessionLive() bool {
+    return session.active and !session.disconnected;
 }
 
 // 设备验证入口：不显示窗口，抓帧送核心 stitcher 并注入滚轮，8 秒后自动收尾。
@@ -750,7 +827,7 @@ pub fn probe(display_id: u64, left: i32, top: i32, right: i32, bottom: i32) bool
         return false;
     }
     const region = types.Rect{ .left = left, .top = top, .right = right, .bottom = bottom };
-    if (!begin(display_id, region, true)) return false;
+    if (!begin(display_id, region, true, .{})) return false;
     std.log.info("longProbe 已启动 displayId={d} region=[{d},{d},{d},{d}]", .{ display_id, left, top, right, bottom });
     return true;
 }
