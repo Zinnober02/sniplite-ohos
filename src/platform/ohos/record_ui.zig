@@ -73,7 +73,7 @@ extern "c" fn snip_core_record_audio(bar: *RecordBar, active: i32, interrupted: 
 
 // ---- libc ------------------------------------------------------------------
 
-extern "c" fn c_open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
+extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
 extern "c" fn close(fd: c_int) c_int;
 extern "c" fn read(fd: c_int, buf: [*]u8, len: usize) isize;
 extern "c" fn write(fd: c_int, buf: [*]const u8, len: usize) isize;
@@ -526,7 +526,7 @@ fn onSavePathResult(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         return;
     };
     const src_path = copy.path[0..copy.len :0];
-    const src_fd = c_open(src_path.ptr, o_rdonly, 0);
+    const src_fd = open(src_path.ptr, o_rdonly, 0);
     if (src_fd < 0) {
         std.log.err("打开待另存文件失败 {s}", .{copy.path[0..copy.len]});
         _ = close(fd);
@@ -652,7 +652,7 @@ fn cleanupUi() void {
 
 // snip_platform_t.record_start：显示控制条并建立录屏会话。
 pub fn hookStart(_: ?*anyopaque, display_index: i32, region: types.Rect, as_gif: bool) callconv(.c) void {
-    if (!open(display_index, region, as_gif)) {
+    if (!beginSession(display_index, region, as_gif)) {
         std.log.err("record_start 未建立录屏会话", .{});
     }
 }
@@ -664,7 +664,7 @@ pub fn hookState() callconv(.c) c_int {
     return 0;
 }
 
-fn open(display_index: i32, region: types.Rect, as_gif: bool) bool {
+fn beginSession(display_index: i32, region: types.Rect, as_gif: bool) bool {
     if (ui.active) {
         std.log.err("已有录屏控制条会话", .{});
         return false;
