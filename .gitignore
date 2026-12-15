@@ -1,0 +1,8 @@
+.zig-cache/
+zig-out/
+ohos/.hvigor/
+ohos/oh_modules/
+ohos/entry/build/
+ohos/entry/oh_modules/
+ohos/build/
+ohos/entry/.preview/
