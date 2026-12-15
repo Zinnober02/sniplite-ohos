@@ -1,8 +1,8 @@
 // host(op, json, id) 的受理处：解析请求、分派到各实现、把结果或错误经 hostResult 交回 native。
 // native 在 UI 线程同步调用这里；这里立刻返回，异步工作完成后调 hostResult。
 
-import { common, Want, wantConstant } from '@kit.AbilityKit';
-import { fileUri } from '@kit.CoreFileKit';
+import { common, OpenLinkOptions, Want, wantConstant } from '@kit.AbilityKit';
+import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { promptAction } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -168,10 +168,18 @@ async function runRequest(op: string, json: string): Promise<Object> {
   if (op === 'openPath') {
     const path: string = stringField(request, 'path', op);
     const uri: string = fileUri.getUriFromPath(path);
-    // 沙箱里的目录与文件要让文件管理器能打开，得带上 URI 的读写授权。
-    const flags: number = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION;
-    const want: Want = { action: 'ohos.want.action.viewData', uri: uri, flags: flags };
-    await openWithSystem(want, `openPath ${path}`);
+    const context: common.UIAbilityContext = abilityContext();
+    if (fs.statSync(path).isDirectory()) {
+      // 文管定位目录走 filemanager://openDirectory，路径放在 parameters.fileUri 里。
+      const options: OpenLinkOptions = { appLinkingOnly: false, parameters: { 'fileUri': uri } };
+      await context.openLink('filemanager://openDirectory', options);
+      hilog.info(LOG_DOMAIN, LOG_TAG, 'openPath %{public}s 已交给文件管理器定位目录', path);
+    } else {
+      // 文件按数据类型交系统选应用，并授予这个 URI 的读写权限。
+      const flags: number = wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION | wantConstant.Flags.FLAG_AUTH_WRITE_URI_PERMISSION;
+      const want: Want = { action: 'ohos.want.action.viewData', uri: uri, flags: flags };
+      await openWithSystem(want, `openPath ${path}`);
+    }
     const done: EmptyResult = {};
     return done;
   }

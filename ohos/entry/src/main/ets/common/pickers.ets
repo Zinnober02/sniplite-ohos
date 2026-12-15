@@ -122,10 +122,10 @@ export async function pickFolder(initialPath: string): Promise<PickFolderResult>
     } catch (error) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'pickFolder：初始目录 %{public}s 不能换成 URI：%{public}s', initialPath, describeError(error));
     }
-    // authMode 只接受文档挂载点下的 URI；别的路径交给选择器从默认位置打开。
+    // 初始目录用 defaultFilePathUri 给，authMode 保持 false（常规文件管理界面）：
+    // authMode 为 true 时系统拉起的是文管授权界面，只会停在指定目录申请授权，无法自由浏览。
     if (initialUri.startsWith('file://docs')) {
       options.defaultFilePathUri = initialUri;
-      options.authMode = true;
     } else if (initialUri.length > 0) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'pickFolder：初始目录 %{public}s 不在文档挂载点下（%{public}s），选择器从默认位置打开',
         initialPath, initialUri);

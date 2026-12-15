@@ -174,7 +174,7 @@ interface Host {
 - `setWindowVisible`：`visible=true` 调 `showWindow`，`false` 调 `minimize`（对 TYPE_FLOAT 是隐藏，`showWindow` 恢复；对主窗是最小化）。
 - `setWindowTopmost`：主窗口调 `setWindowTopmost`（需要 `WINDOW_TOPMOST`，声明的 system_grant 权限）；TYPE_FLOAT 窗口本身在普通窗口之上，按已置顶处理并写 hilog。
 - `savePath`：ArkTS 用文件保存 picker 建出目标文件（`newFileNames=[suggestedName]`，并用 `fileSuffixChoices` 把可选后缀限定成 suggestedName 的那个扩展名，用户改不了后缀），`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
-- `pickFolder`：ArkTS 用目录 picker 选目录（`initialPath` 能换成 `file://docs` 下的 URI 时作为 `defaultFilePathUri` 并开 `authMode`，否则从默认位置打开并记 WARN），做 `persistPermission`（完整模式失败退回读写并记 WARN）与 `activatePermission`，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
+- `pickFolder`：ArkTS 用目录 picker 选目录，`authMode` 固定 `false`（常规文件管理界面，能自由浏览；为 `true` 时系统拉起的是文管授权界面，只停在指定目录申请授权），`initialPath` 能换成 `file://docs` 下的 URI 时只作为 `defaultFilePathUri` 定位初始目录，否则从默认位置打开并记 WARN。选完做 `fileShare.persistPermission`（目录完整模式 `READ|WRITE|CREATE|DELETE|RENAME`，失败退回 `READ|WRITE` 并记 WARN）与 `fileShare.activatePermission` 授权持久化，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
 - `windowList`：`window.getAllMainWindowInfo()` 的结果原样铺成 `{displayId, windowId, showing, label}`。
 - `windowSnapshot`：`window.getMainWindowSnapshot(windowIds, {useCache})`；`path` 是应用 cacheDir 里的原始 RGBA8888 字节文件（高度 H 行，每行 `stride` 个像素、4 字节一个像素），BGRA 交换通道、其他格式用 `createPixelMap` 转成 RGBA；对应窗口拿不到快照时该位置是 null。native 读完删除文件。
 - `fonts`：`UIContext.getFont().getSystemFontList()` 的字体名单。
@@ -185,7 +185,7 @@ interface Host {
 - `quit`：`UIAbilityContext.terminateSelf()`；失败记 ERROR。
 - `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。托盘图标由入口 `EntryAbility` 在启动常驻 `TrayAbility` 之前添加（常驻窗口的 `excludeFromDock` 要求已绑定托盘图标）；常驻窗口的页面 `Index` 只挂事件监听并刷新菜单。图标是 rawfile 里的 24vp 白黑两张 SVG；右键菜单项按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8、退出 9）派发核心动作，左键只派发打开设置（8）。标题走 `translate`：`titleKeys` 是标签表里的英文原文（`Capture`、`Pin Clipboard`、`Scrolling capture`、`Record Screen`、`Color Picker`、`Show All Pins` / `Hide All Pins`、`Close All Pins`、`Preferences`、`Quit`），核心启动前按系统语言取，启动后用 `updateStatusBarMenu` 按核心配置语言刷新一次。左键用空 `abilityName` 的 `quickOperation`，系统只发 `statusBarIconClick` 事件。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
 - `openLink`：`startAbility` 带 `ohos.want.action.viewData`、`entity.system.browsable` 与 `uri`，交给系统浏览器或默认处理应用打开链接。
-- `openPath`：用 `fileUri.getUriFromPath` 把沙箱路径换成 URI，`startAbility` 带 `ohos.want.action.viewData` 与 `FLAG_AUTH_READ_URI_PERMISSION | FLAG_AUTH_WRITE_URI_PERMISSION` 打开；文件由系统选应用（配置文件用文本编辑器打开），目录交文件管理器（鸿蒙的文件管理器无法浏览应用沙箱目录时会拒绝，错误在文件管理器的 hilog 里）。
+- `openPath`：用 `fileUri.getUriFromPath` 把沙箱路径换成 URI。目录走 `context.openLink('filemanager://openDirectory', { appLinkingOnly: false, parameters: { fileUri: uri } })`，文件管理器会定位到该目录（包括应用沙箱目录）；文件用 `startAbility` 带 `ohos.want.action.viewData` 与 `FLAG_AUTH_READ_URI_PERMISSION | FLAG_AUTH_WRITE_URI_PERMISSION` 交系统选应用（配置文件用文本编辑器打开）。
 
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；`surfaceResized` 按新尺寸重画，页面销毁走 `detachSurface`。
 - `windowList` 与 `windowSnapshot` 没有调用方：`window.getAllMainWindowInfo()`（以及 native 的 `OH_WindowManager_GetAllMainWindowInfo`）只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 改用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形；两个 op 留给以后需要窗口截图的地方。
