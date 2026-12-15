@@ -210,8 +210,9 @@ fn sendPickFolder(recording: bool) bool {
 fn sendImeCaret(visible_now: bool) void {
     const rect = screenFieldRect();
     var buffer: [192]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"visible\":{s}}}", .{
-        display_id, rect.left, rect.top, rect.right, rect.bottom, if (visible_now) "true" else "false",
+    // windowId 是给 ArkTS 的提示：设置窗的输入法节点应该落在设置窗页面里。
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"visible\":{s}}}", .{
+        window_id, display_id, rect.left, rect.top, rect.right, rect.bottom, if (visible_now) "true" else "false",
     }) catch return;
     if (!state.callHost("imeCaret", json, null, null)) {
         std.log.err("发出 imeCaret 失败：{s}", .{json});
@@ -362,16 +363,15 @@ fn adoptPendingSurface() void {
 
 // 设置窗的页面销毁：窗口已经不在，清掉本地状态。
 pub fn detachSurface(surface_id: []const u8) bool {
-    const id = std.fmt.parseInt(u64, surface_id, 10) catch return false;
     if (attached) |*s| {
-        if (s.surface_id != id) return false;
+        if (!s.matches(surface_id)) return false;
         s.detach();
         attached = null;
         releaseWindow();
         return true;
     }
     if (pending_surface) |*s| {
-        if (s.surface_id != id) return false;
+        if (!s.matches(surface_id)) return false;
         s.detach();
         pending_surface = null;
         pending_surface_window = 0;
@@ -396,9 +396,8 @@ fn releaseWindow() void {
 
 // 设置窗的 surface 尺寸变化：按新尺寸重新排版并重画。
 pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    const id = std.fmt.parseInt(u64, surface_id, 10) catch return false;
     const s = attached orelse return false;
-    if (s.surface_id != id) return false;
+    if (!s.matches(surface_id)) return false;
     surface_size = .{ .width = @intCast(width), .height = @intCast(height) };
     return render(false, null);
 }

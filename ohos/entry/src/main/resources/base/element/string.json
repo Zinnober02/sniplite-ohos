@@ -35,6 +35,14 @@
     {
       "name": "permission_recording_reason",
       "value": "录屏时持续采集屏幕画面且不重复弹出隐私提示"
+    },
+    {
+      "name": "permission_persist_reason",
+      "value": "保存截图与录屏时记住所选目录的访问授权"
+    },
+    {
+      "name": "StatusBarViewAbility_desc",
+      "value": "SnipLite 状态栏操作面板"
     }
   ]
 }

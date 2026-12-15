@@ -1,37 +1,32 @@
 //
 // surface.zig
 //
-// 贴图窗与设置窗的画面去向：一个 surface 由 ArkTS 交来的 surfaceId 标识，
-// 整帧 BGRA 像素经 state.present_frame 交给呈现方（compositor.zig 的 Vulkan
-// 交换链上传与 present）。本机没有 libnative_window.so，不能自己写窗口缓冲，
-// 所以这里只做 surface 的记录与格式检查。
+// 贴图窗与设置窗的画面去向：一个 surface 由 ArkTS 交来的 surfaceId 文本标识（形如
+// w<windowId>，不保证是数字），整帧 BGRA 像素经 state.present_frame 交给呈现方
+// （compositor.zig 的 Vulkan 交换链上传与 present）。本机没有 libnative_window.so，
+// 不能自己写窗口缓冲，所以这里只做 surface 的记录与格式检查。
 //
 
 const std = @import("std");
 const state = @import("state.zig");
 
-// surfaceId 文本的最大长度（ArkTS 给的十进制数字串）。
+// surfaceId 文本的最大长度。
 pub const max_id_len = 63;
 
-// 一个正在呈现的 surface：编号文本、解析出的编号与最近一次提交的尺寸。
+// 一个正在呈现的 surface：编号文本与最近一次提交的尺寸。
 pub const Surface = struct {
     id_text: [max_id_len + 1]u8 = @splat(0),
     id_len: usize = 0,
-    surface_id: u64 = 0,
     width: u32 = 0,
     height: u32 = 0,
 
-    // 记录一个 surface：surfaceId 必须是十进制整数。
+    // 记录一个 surface：surfaceId 是非空文本，原样转交给呈现方。
     pub fn attach(surface_id_text: []const u8) ?Surface {
         if (surface_id_text.len == 0 or surface_id_text.len > max_id_len) {
             std.log.err("surfaceId 长度不合法：{d} 字节", .{surface_id_text.len});
             return null;
         }
-        const parsed = std.fmt.parseInt(u64, surface_id_text, 10) catch {
-            std.log.err("surfaceId 不是十进制整数：{s}", .{surface_id_text});
-            return null;
-        };
-        var surface = Surface{ .surface_id = parsed, .id_len = surface_id_text.len };
+        var surface = Surface{ .id_len = surface_id_text.len };
         @memcpy(surface.id_text[0..surface_id_text.len], surface_id_text);
         return surface;
     }
@@ -39,6 +34,11 @@ pub const Surface = struct {
     // surfaceId 文本，交给呈现方指明目标。
     pub fn id(self: *const Surface) []const u8 {
         return self.id_text[0..self.id_len];
+    }
+
+    // 记下这个 surface 的 text 是否就是给定的 surfaceId 文本。
+    pub fn matches(self: *const Surface, surface_id_text: []const u8) bool {
+        return std.mem.eql(u8, self.id(), surface_id_text);
     }
 
     // 页面销毁或窗口关闭：记下尺寸失效，呈现方会收到同样的通知。

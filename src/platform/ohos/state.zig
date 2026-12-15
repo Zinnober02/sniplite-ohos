@@ -311,24 +311,6 @@ pub fn monotonicMs() f64 {
 
 pub var hooks: ?*const types.Platform = null;
 
-// ---- 抓屏显示表 ------------------------------------------------------------
-//
-// capture_begin 填每个显示的系统 displayId、密度、尺寸与覆盖窗编号，capture_end 清空。
-// 窗口识别（snap.zig）取 displayId 与屏幕尺寸，贴图与贴图编辑（pins.zig）取覆盖窗编号。
-// 字段与 T2 在 state.zig 里的声明一致。
-
-pub const DisplayInfo = struct {
-    id: u32 = 0,
-    scale: f32 = 1.0,
-    width: i32 = 0,
-    height: i32 = 0,
-    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还没有。
-    overlay_window_id: u32 = 0,
-};
-
-pub const max_display_slots = 16;
-
-pub var display_infos: [max_display_slots]DisplayInfo = @splat(.{});
 
 // ---- 整帧呈现 --------------------------------------------------------------
 //
@@ -354,6 +336,87 @@ pub const ClipboardImage = struct {
 // 没有对应数据或读不到时返回 null。
 pub var clipboard_read_image: ?*const fn () ?ClipboardImage = null;
 pub var clipboard_read_text: ?*const fn () ?[]u8 = null;
+// ---- 显示查询（抓屏、长截图、录屏、窗口识别共用）--------------------------
+//
+// capture.zig 在 capture_begin 枚举显示、填完 snip_display_list_t 之后，按
+// snip_display_t 的下标逐项登记（setDisplayInfo 或直接写 display_infos）。
+// longshot.zig 与 record.zig 用钩子收到的 display_index 查 OH 物理屏 id，
+// record_ui.zig 用缩放与屏幕尺寸摆放控制条，snap.zig 与 pins.zig 用 displayId、
+// 物理像素尺寸与覆盖窗编号。capture_end 时由 clearDisplayInfo 清空。
+
+pub const max_session_displays = 16;
+
+pub const DisplayInfo = struct {
+    // OH 物理屏 id，供 OH_AVScreenCapture 的 displayId、SetCaptureArea 与
+    // OH_WindowManager_GetAllWindowLayoutInfoList 使用。主屏的编号就是 0。
+    id: u64 = 0,
+    // 屏幕缩放因子，控制条与设置窗按它从逻辑尺寸换算物理像素。
+    scale: f32 = 1.0,
+    // 屏幕物理像素尺寸，控制条与贴图定位时用来夹取位置。
+    width: i32 = 0,
+    height: i32 = 0,
+    // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还没有建好。
+    overlay_window_id: u32 = 0,
+};
+
+pub var display_infos: [max_session_displays]DisplayInfo = @splat(.{});
+
+// 抓屏侧枚举显示后调用：按显示序号登记。
+pub fn setDisplayInfo(index: i32, info: DisplayInfo) void {
+    if (index < 0 or index >= max_session_displays) {
+        std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
+        return;
+    }
+    const slot: usize = @intCast(index);
+    const overlay = display_infos[slot].overlay_window_id;
+    display_infos[slot] = info;
+    // 覆盖窗编号由 setDisplayOverlayWindow 单独更新，重建显示项时保留它。
+    if (info.overlay_window_id == 0 and overlay != 0) display_infos[slot].overlay_window_id = overlay;
+}
+
+// 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
+pub fn setDisplayOverlayWindow(index: i32, window_id: u32) void {
+    if (index < 0 or index >= max_session_displays) return;
+    display_infos[@intCast(index)].overlay_window_id = window_id;
+}
+
+// 抓屏结束时清空登记表。
+pub fn clearDisplayInfo() void {
+    display_infos = @splat(.{});
+}
+
+// 按显示序号取登记项；尺寸为零表示该槽位没有登记（capture_end 会清零）。
+pub fn displayInfo(index: i32) ?DisplayInfo {
+    if (index < 0) return null;
+    const slot: usize = @intCast(index);
+    if (slot >= max_session_displays) return null;
+    const info = display_infos[slot];
+    if (info.width <= 0 or info.height <= 0) return null;
+    return info;
+}
+
+// ---- 控制条窗口的送显与输入 -----------------------------------------------
+//
+// record_ui.zig 在建立录屏会话时登记三个回调，结束时置空；compositor.zig 与
+// input.zig 在 kind="record" 的窗口上直接读它们，两个文件互不 import。
+
+// 把控制条整块像素填进 pixels（width×height 预乘 BGRA，行距 width）；没有内容返回 false。
+pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
+// 控制条窗口的指针事件；x/y 是窗口内容区左上角起的物理像素，phase 取 move/down/up。返回 true 表示已消费。
+pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
+// 控制条窗口的按键；Enter 在未开始时触发开始，Escape 取消。返回 true 表示已消费。
+pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
+
+pub const RecordHandlers = struct {
+    paint: RecordPaint,
+    pointer: RecordPointer,
+    key: RecordKey,
+};
+
+pub var record_handlers: ?RecordHandlers = null;
+
+// compositor.zig 初始化时登记：对 kind="record" 窗口调一次 paint 并送显。
+pub var record_refresh: ?*const fn () callconv(.c) void = null;
 
 comptime {
     // version、flags、filename、register_func、modname、priv_data 与四个保留字。

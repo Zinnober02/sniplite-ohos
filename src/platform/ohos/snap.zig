@@ -27,15 +27,6 @@ extern "c" fn OH_WindowManager_GetAllWindowLayoutInfoList(display_id: i64, list:
 extern "c" fn OH_WindowManager_ReleaseAllWindowLayoutInfoList(list: [*]WindowRect) void;
 
 // 抓屏侧登记的显示：系统 displayId 与物理像素尺寸。
-fn displayInfo(display_index: i32) ?state.DisplayInfo {
-    if (display_index < 0) return null;
-    const slot: usize = @intCast(display_index);
-    if (slot >= state.max_display_slots) return null;
-    const info = state.display_infos[slot];
-    // 主屏的 displayId 就是 0，不能用它判空；capture_end 会把尺寸清零。
-    if (info.width <= 0 or info.height <= 0) return null;
-    return info;
-}
 
 // 吸附查询：把包含指针位置的可见窗口矩形交给核心。最内层在最前，整屏在最后，
 // 核心的滚轮按这个顺序向外扩大选区。
@@ -45,7 +36,7 @@ pub fn snapQueryAsync(
     callback: types.SnapCallback,
     user_data: ?*anyopaque,
 ) void {
-    const slot = displayInfo(display_index) orelse {
+    const slot = state.displayInfo(display_index) orelse {
         std.log.err("snap: 显示 {d} 没有登记 displayId，无法查询窗口矩形", .{display_index});
         return;
     };

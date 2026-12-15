@@ -176,11 +176,10 @@ fn findSlotByWindow(window_id: u32) ?usize {
 }
 
 fn findSlotBySurface(surface_id: []const u8) ?usize {
-    const id = std.fmt.parseInt(u64, surface_id, 10) catch return null;
     for (&pins, 0..) |*entry, slot| {
         const pin = entry.* orelse continue;
         const attached = pin.surf orelse continue;
-        if (attached.surface_id == id) return slot;
+        if (attached.matches(surface_id)) return slot;
     }
     return null;
 }
@@ -191,12 +190,9 @@ fn findSlotBySurface(surface_id: []const u8) ?usize {
 const Display = struct { id: u64, bounds: types.Rect };
 
 fn displayFor(index: i32) ?Display {
-    if (index >= 0 and @as(usize, @intCast(index)) < state.max_display_slots) {
-        const info = state.display_infos[@intCast(index)];
-        // 抓屏登记过（尺寸非零）就用登记项；主屏的 displayId 可以是 0。
-        if (info.width > 0 and info.height > 0) {
-            return .{ .id = info.id, .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height } };
-        }
+    // 抓屏登记过（尺寸非零）就用登记项；主屏的 displayId 可以是 0。
+    if (state.displayInfo(index)) |info| {
+        return .{ .id = info.id, .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height } };
     }
     if (index != 0) {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
@@ -616,7 +612,10 @@ pub fn pinMoveEditor(_: ?*anyopaque, dx: i32, dy: i32) callconv(.c) bool {
         std.log.err("贴图编辑：没有正在抓取的显示，无法移动覆盖窗", .{});
         return false;
     };
-    const slot = state.display_infos[display_index];
+    const slot = state.displayInfo(@intCast(display_index)) orelse {
+        std.log.err("贴图编辑：显示 {d} 没有登记", .{display_index});
+        return false;
+    };
     if (slot.overlay_window_id == 0) {
         std.log.err("贴图编辑：显示 {d} 没有覆盖窗编号", .{display_index});
         return false;
@@ -645,7 +644,7 @@ fn overlayReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
 // 正在抓取的显示序号：核心把显示序号放在贴图编辑的覆盖窗里，这里取活动的那一个。
 fn activeDisplayIndex() ?usize {
     var found: ?usize = null;
-    for (state.display_infos, 0..) |slot, i| {
+    for (state.display_infos[0..state.max_session_displays], 0..) |slot, i| {
         if (slot.width <= 0 or slot.height <= 0) continue;
         if (slot.overlay_window_id == 0) continue;
         if (found != null) return null;
@@ -809,10 +808,9 @@ pub fn detachSurface(surface_id: []const u8) bool {
         pin.surf = null;
         return true;
     }
-    const id = std.fmt.parseInt(u64, surface_id, 10) catch return false;
     for (&pending_surfaces) |*entry| {
         const pending = if (entry.*) |*held| held else continue;
-        if (pending.surf.surface_id != id) continue;
+        if (!pending.surf.matches(surface_id)) continue;
         pending.surf.detach();
         entry.* = null;
         return true;

@@ -14,6 +14,11 @@ const std = @import("std");
 // 跨目录的源码走 Zig 构建图里的具名模块：ohos 目录之外的相对路径不允许 @import。
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const longshot = @import("longshot.zig");
+const record = @import("record.zig");
+const record_ui = @import("record_ui.zig");
+const ui_thread = @import("ui_thread.zig");
+// T6：贴图、窗口识别、配置与设置窗。
 const pins = @import("pins.zig");
 const snap = @import("snap.zig");
 const config = @import("config.zig");
@@ -48,6 +53,9 @@ pub fn start() bool {
         .context = null,
         .now_ms = nowMs,
         .hdr_output = hdrOutput,
+        .long_capture_start = longshot.start,
+        .record_start = record_ui.hookStart,
+        .record_state = record_ui.hookState,
         .snap_query_async = snap.snapQueryHook,
         .pin_create = pins.pinCreate,
         .pin_toggle_all = pins.pinToggleAll,
@@ -73,11 +81,16 @@ pub fn start() bool {
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
 pub fn stop() void {
+    // 先停掉录屏与长截图的采集线程，再释放核心与 UI 线程投递通道。
+    longshot.shutdown();
+    record_ui.shutdown();
+    record.shutdown();
     pins.shutdown();
     settings_ui.reset();
     vtable = .{};
     state.hooks = null;
     snip_core_shutdown();
+    ui_thread.shutdown();
 }
 
 // 全局快捷键槽位数量，与 core/action.zig 的 HOTKEY_COUNT 一致。
