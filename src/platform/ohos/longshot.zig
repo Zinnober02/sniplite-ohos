@@ -198,6 +198,7 @@ const Session = struct {
     inject_authorized: bool = false,
     inject_requested: bool = false,
     inject_failures: u32 = 0,
+    injected: bool = false,
     scroll_stopped: bool = false,
     deadline_ms: f64 = 0,
     ticker: ?std.Thread = null,
@@ -470,6 +471,12 @@ fn scrollStep() void {
     if (ret == 0) {
         if (session.inject_failures != 0) std.log.info("滚轮注入恢复正常", .{});
         session.inject_failures = 0;
+        if (!session.injected) {
+            session.injected = true;
+            const center_x = session.region.left + @divTrunc(session.region.width(), 2);
+            const center_y = session.region.top + @divTrunc(session.region.height(), 2);
+            std.log.info("滚轮注入成功：displayId={d} point=({d},{d}) notches={d}", .{ session.display_id, center_x, center_y, notches });
+        }
         session.next_scroll_ms = nowMs() + scroll_interval_ms;
         return;
     }

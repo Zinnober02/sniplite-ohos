@@ -101,7 +101,6 @@ fn sleepMs(ms: u64) void {
 
 // ---- 常量（与 include/snip_core.h 一致）------------------------------------
 
-const control_format: i32 = 1;
 const control_start: i32 = 7;
 const control_cancel: i32 = 8;
 
@@ -123,13 +122,7 @@ const tick_redraw: i32 = 1;
 const tick_measure: i32 = 2;
 const tick_begin: i32 = 3;
 
-const phase_idle: u8 = 0;
-const phase_countdown: u8 = 1;
-const phase_preparing: u8 = 2;
-const phase_recording: u8 = 3;
-const phase_paused: u8 = 4;
 const phase_finalizing: u8 = 5;
-const phase_recovering: u8 = 6;
 
 const format_gif: i32 = 1;
 
@@ -156,7 +149,6 @@ const Ui = struct {
     ticker: ?std.Thread = null,
     discard_requested: bool = false,
     warned_refresh: bool = false,
-    pixels: ?[]u32 = null,
 };
 
 var ui: Ui = .{};
@@ -651,10 +643,6 @@ fn cleanupUi() void {
     }
     hostDestroyWindow();
     record.cancel();
-    if (ui.pixels) |pixels| {
-        std.heap.c_allocator.free(pixels);
-        ui.pixels = null;
-    }
     ui.discard_requested = false;
     ui.warned_refresh = false;
     std.log.info("录屏控制条会话结束", .{});
@@ -676,7 +664,7 @@ pub fn hookState() callconv(.c) c_int {
     return 0;
 }
 
-pub fn open(display_index: i32, region: types.Rect, as_gif: bool) bool {
+fn open(display_index: i32, region: types.Rect, as_gif: bool) bool {
     if (ui.active) {
         std.log.err("已有录屏控制条会话", .{});
         return false;

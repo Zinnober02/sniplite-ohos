@@ -269,7 +269,6 @@ const Engine = struct {
     bitrate: u32 = 0,
     listener: Listener = .{},
     discard: bool = false,
-    interrupted: bool = false,
     // 视频管线
     capture: ?*OH_AVScreenCapture = null,
     encoder: ?*OH_AVCodec = null,
@@ -308,7 +307,6 @@ const Engine = struct {
     finalize_thread: ?std.Thread = null,
     probe_thread: ?std.Thread = null,
     final_ok: bool = false,
-    probe: bool = false,
 };
 
 // 进程内只有一个录屏引擎；内存不释放，旧回调靠 gen 判定失效。
@@ -882,7 +880,6 @@ fn resetEngine() void {
     engine.ext = "";
     engine.track_id = -1;
     engine.final_ok = false;
-    engine.probe = false;
     engine.discard = false;
     engine.eos.store(false, .release);
     engine.failed.store(false, .release);
@@ -1024,7 +1021,7 @@ fn gifFeed(frame: *GifFrame) void {
         if (!snip_core_rec_begin(frame.width, frame.height, engine.fps)) {
             std.log.err("核心 snip_core_rec_begin 失败 {d}x{d} fps={d}", .{ frame.width, frame.height, engine.fps });
             engine.failed.store(true, .release);
-            requestFinish(true, false);
+            requestFinish(true);
             return;
         }
         engine.gif_origin_ms = frame.ts_ms;
@@ -1035,13 +1032,13 @@ fn gifFeed(frame: *GifFrame) void {
         if (!snip_core_rec_delta(frame.pixels.ptr, frame.width, null, 0)) {
             std.log.err("GIF 首帧编码失败", .{});
             engine.failed.store(true, .release);
-            requestFinish(true, false);
+            requestFinish(true);
             return;
         }
         const prev = std.heap.c_allocator.dupe(u32, frame.pixels) catch {
             std.log.err("GIF 上一帧内存分配失败", .{});
             engine.failed.store(true, .release);
-            requestFinish(true, false);
+            requestFinish(true);
             return;
         };
         engine.gif_prev = prev;
@@ -1056,20 +1053,20 @@ fn gifFeed(frame: *GifFrame) void {
         if (!snip_core_rec_flush_at(engine.gif_stream, t, false)) {
             std.log.err("GIF 中间帧写盘失败", .{});
             engine.failed.store(true, .release);
-            requestFinish(true, false);
+            requestFinish(true);
             return;
         }
     }
     const prev = engine.gif_prev orelse {
         std.log.err("GIF 上一帧缺失", .{});
         engine.failed.store(true, .release);
-        requestFinish(true, false);
+        requestFinish(true);
         return;
     };
     if (!snip_core_rec_delta(frame.pixels.ptr, frame.width, prev.ptr, engine.gif_width)) {
         std.log.err("GIF 帧编码失败", .{});
         engine.failed.store(true, .release);
-        requestFinish(true, false);
+        requestFinish(true);
         return;
     }
     @memcpy(prev, frame.pixels);
@@ -1105,13 +1102,13 @@ fn handleUiEvent(data: ?*anyopaque) callconv(.c) void {
         .capture_interrupted => {
             if (engine.finishing) return;
             std.log.warn("录屏采集被系统结束 code={d}，收尾保存已有内容", .{event.code});
-            requestFinish(false, true);
+            requestFinish(false);
         },
         .capture_error => {
             if (engine.finishing) return;
             std.log.err("录屏采集错误 code={d}", .{event.code});
             engine.failed.store(true, .release);
-            requestFinish(false, true);
+            requestFinish(false);
         },
         .finalized => {
             if (!engine.finishing) return;
@@ -1123,13 +1120,13 @@ fn handleUiEvent(data: ?*anyopaque) callconv(.c) void {
         },
         .probe_stop => {
             std.log.info("录屏到达自动停止时间，停止并保存", .{});
-            requestFinish(false, false);
+            requestFinish(false);
         },
     }
 }
 
 // 触发收尾。discard 为真时丢弃临时文件；interrupted 表示采集被系统结束。
-fn requestFinish(discard: bool, interrupted: bool) void {
+fn requestFinish(discard: bool) void {
     if (!engine.active or engine.finishing) return;
     if (!engine.running) {
         std.log.warn("录屏尚未开始采集就请求结束", .{});
@@ -1139,7 +1136,6 @@ fn requestFinish(discard: bool, interrupted: bool) void {
     }
     engine.finishing = true;
     engine.discard = discard or engine.failed.load(.acquire);
-    if (interrupted) engine.interrupted = true;
     if (engine.mode == .gif) {
         finalizeGif(engine.discard);
         return;
@@ -1218,8 +1214,6 @@ pub fn beginSession(display_id: u64, region: types.Rect, listener: Listener) boo
     engine.region = region;
     engine.listener = listener;
     engine.discard = false;
-    engine.interrupted = false;
-    engine.probe = false;
     engine.failed.store(false, .release);
     engine.eos.store(false, .release);
     engine.written_samples.store(0, .release);
@@ -1287,15 +1281,11 @@ pub fn finish(discard: bool) void {
         std.log.warn("没有录屏会话却收到结束请求", .{});
         return;
     }
-    requestFinish(discard, false);
+    requestFinish(discard);
 }
 
 pub fn active() bool {
     return engine.active;
-}
-
-pub fn running() bool {
-    return engine.active and engine.running and !engine.finishing;
 }
 
 pub fn fileBytes() u64 {
@@ -1315,7 +1305,6 @@ pub fn probe(display_id: u64, left: i32, top: i32, right: i32, bottom: i32, gif:
     const region = types.Rect{ .left = left, .top = top, .right = right, .bottom = bottom };
     const listener = Listener{ .ctx = null, .onStarted = probeStarted, .onFinished = probeFinished, .onFailed = probeFailed };
     if (!beginSession(display_id, region, listener)) return false;
-    engine.probe = true;
     const gen = engine.gen;
     if (!startCapture(gif, probe_fps, probe_bitrate)) return false;
     const thread = std.Thread.spawn(.{}, probeTimer, .{gen}) catch {
@@ -1359,7 +1348,7 @@ pub fn cancel() void {
     if (!engine.active) return;
     if (engine.finishing) return;
     if (engine.running) {
-        requestFinish(true, false);
+        requestFinish(true);
         return;
     }
     if (engine.mode == .gif) cleanupGif() else cleanupMp4();
