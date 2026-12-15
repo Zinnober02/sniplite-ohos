@@ -3,7 +3,14 @@ import { NodeContent, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { forgetMainWindow, setAbilityContext, setMainWindow, setUiContext } from '../common/appState';
+import {
+  clearActionSink,
+  forgetMainWindow,
+  setAbilityContext,
+  setActionSink,
+  setMainWindow,
+  setUiContext,
+} from '../common/appState';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
 import { applyStatusBar } from '../common/statusbar';
@@ -43,10 +50,19 @@ struct Index {
     this.coreStarted = sniplite.start(host);
     if (this.coreStarted) {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
+      // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
+      setActionSink((command: number): void => {
+        const dispatched: boolean = sniplite.action(command);
+        if (dispatched) {
+          hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
+        } else {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
+        }
+      });
       registerDefaultHotkeys().catch((error: Object): void => {
         hilog.error(LOG_DOMAIN, LOG_TAG, '注册默认全局快捷键失败：%{public}s', describeError(error));
       });
-      applyStatusBar(true, 'SnipLite').catch((error: Object): void => {
+      applyStatusBar(true, '拾影').catch((error: Object): void => {
         hilog.error(LOG_DOMAIN, LOG_TAG, '添加状态栏托盘失败：%{public}s', describeError(error));
       });
     } else {
@@ -88,6 +104,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    clearActionSink();
     unregisterAllHotkeys();
     applyStatusBar(false, '').catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '移除状态栏托盘失败：%{public}s', describeError(error));

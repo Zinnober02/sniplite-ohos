@@ -154,7 +154,7 @@ interface Host {
 - `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建 `WindowType.TYPE_FLOAT` 窗口（role 分别是 `confirm` 与 `color`），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
 - `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
 - `quit`：`UIAbilityContext.terminateSelf()`；失败记 ERROR。
-- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`SnipLite` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发 `sniplite.action(command)`；图标左键面板由 `StatusBarViewAbility` 承载。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
+- `statusBar`：显示或移除状态栏托盘图标并更新 hover 提示。ArkTS 启动时自己按 visible=true、tooltip=`拾影` 调一次；图标是 rawfile 里的 24vp 白黑两张 SVG，右键菜单项与左键面板都按 `TRAY_ACTIONS`（抓图 0、贴图 2、长截图 5、录屏 11、取色 4、隐藏/显示贴图 3、关闭全部贴图 15、设置 8）派发核心动作。左键面板由 `StatusBarViewAbility`（type `statusBarView`）承载，系统在独立进程里起它，所以面板按钮把动作编号放进 want 参数 `snipliteAction` 启动 `EntryAbility`，主进程的 `EntryAbility.onCreate` / `onNewWant` 把它交给 `appState.requestAction`，由主窗页面装的 sink 调 `sniplite.action(command)`；右键菜单点击事件在主进程监听，直接走同一个 sink。设备不支持状态栏接入（`isStatusBarCapabilitySupported` 为假）时记 WARN 并跳过。
 
 ## 5. 时序
 

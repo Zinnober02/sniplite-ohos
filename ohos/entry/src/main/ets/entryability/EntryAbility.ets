@@ -2,12 +2,31 @@ import { AbilityConstant, ConfigurationConstant, PermissionRequestResult, Permis
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { forgetMainWindow, setAbilityContext, setWindowStage } from '../common/appState';
+import { forgetMainWindow, requestAction, setAbilityContext, setWindowStage } from '../common/appState';
 import { clearMainWindow } from '../common/windowStore';
 
 // 抓屏相关的权限是 normal 级、user_grant：声明之后要在运行时申请。
 // 受限权限（SYSTEM_FLOAT_WINDOW 等）在拿到带 ACL 的 profile 之前不在 module.json5 里声明。
 const SCREEN_CAPTURE_PERMISSION: Permissions = 'ohos.permission.CUSTOM_SCREEN_CAPTURE';
+
+// 托盘面板跑在独立的扩展进程里，它靠启动 EntryAbility 的 want 参数把动作编号带回主进程。
+function dispatchWantAction(want: Want): void {
+  const parameters: Record<string, Object> | undefined = want.parameters;
+  if (parameters === undefined) {
+    return;
+  }
+  const raw: Object | undefined = parameters['snipliteAction'];
+  if (raw === undefined) {
+    return;
+  }
+  if (typeof raw !== 'number' || !Number.isInteger(raw as number)) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'want 参数 snipliteAction 不是整数，忽略');
+    return;
+  }
+  const command: number = raw as number;
+  hilog.info(LOG_DOMAIN, LOG_TAG, '托盘面板请求动作 %{public}d', command);
+  requestAction(command);
+}
 
 async function requestScreenCapturePermission(context: common.UIAbilityContext): Promise<void> {
   const manager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
@@ -38,6 +57,12 @@ export default class EntryAbility extends UIAbility {
     }
     setAbilityContext(this.context);
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onCreate');
+    dispatchWantAction(want);
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onNewWant');
+    dispatchWantAction(want);
   }
 
   onDestroy(): void {

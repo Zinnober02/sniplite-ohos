@@ -11,7 +11,10 @@ export default class StatusBarViewAbility extends StatusBarViewExtensionAbility 
 
   onSessionCreate(want: Want, session: UIExtensionContentSession): void {
     hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏面板会话创建，加载页面');
-    session.loadContent('pages/StatusBarPage');
+    // 扩展页面拿不到 UIAbilityContext（getHostContext 返回空），要把扩展上下文经 LocalStorage 传进去。
+    const storage: LocalStorage = new LocalStorage();
+    storage.setOrCreate('statusBarContext', this.context);
+    session.loadContent('pages/StatusBarPage', storage);
   }
 
   onForeground(): void {

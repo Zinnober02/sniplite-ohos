@@ -6,9 +6,8 @@ import { statusBarManager } from '@kit.DeskTopExtensionKit';
 import { image } from '@kit.ImageKit';
 import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
-import { abilityContext, hasAbilityContext } from './appState';
+import { abilityContext, hasAbilityContext, requestAction } from './appState';
 
 // 左键弹窗与右键菜单共用的一组动作；command 与 core/action.zig 的 Action 编号一致。
 export interface TrayAction {
@@ -28,7 +27,7 @@ export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'open_settings', title: '设置', command: 8 },
 ];
 
-const TRAY_TITLE: string = 'SnipLite';
+const TRAY_TITLE: string = '拾影';
 const QUICK_OPERATION_HEIGHT_VP: number = 320;
 const STATUS_BAR_VIEW_ABILITY: string = 'StatusBarViewAbility';
 const ENTRY_ABILITY: string = 'EntryAbility';
@@ -65,12 +64,8 @@ function onRightMenuClick(eventData: emitter.EventData): void {
     hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
     return;
   }
-  const dispatched: boolean = sniplite.action(action.command);
-  if (dispatched) {
-    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);
-  } else {
-    hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 的动作 %{public}d 没有派发（核心未启动）', code, action.command);
-  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);
+  requestAction(action.command);
 }
 
 // 两张 24vp 图标：深色壁纸用白图标、浅色壁纸用黑图标。

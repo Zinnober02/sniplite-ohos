@@ -3,6 +3,8 @@
 
 import { common } from '@kit.AbilityKit';
 import { window, UIContext } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { LOG_DOMAIN, LOG_TAG } from './log';
 
 let context: common.UIAbilityContext | null = null;
 let stage: window.WindowStage | null = null;
@@ -61,4 +63,34 @@ export function uiContext(): UIContext {
     throw new Error('UIContext 还没有就绪');
   }
   return ui;
+}
+
+// 托盘面板跑在独立的扩展进程里，动作要回到主进程再派发给核心：主进程的页面装一个 sink，
+// 还没装好就先记下这个动作，等核心启动后再派发。
+export type ActionSink = (command: number) => void;
+
+let actionSink: ActionSink | null = null;
+let pendingAction: number = 0;
+
+export function setActionSink(sink: ActionSink): void {
+  actionSink = sink;
+  if (pendingAction !== 0) {
+    const pending: number = pendingAction;
+    pendingAction = 0;
+    hilog.info(LOG_DOMAIN, LOG_TAG, '派发延后的托盘动作 %{public}d', pending);
+    sink(pending);
+  }
+}
+
+export function clearActionSink(): void {
+  actionSink = null;
+}
+
+export function requestAction(command: number): void {
+  if (actionSink !== null) {
+    actionSink(command);
+    return;
+  }
+  pendingAction = command;
+  hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 等到核心启动后派发', command);
 }

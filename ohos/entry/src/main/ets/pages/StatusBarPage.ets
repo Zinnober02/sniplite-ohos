@@ -1,15 +1,55 @@
+import { common, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import sniplite from 'libsniplite.so';
-import { LOG_DOMAIN, LOG_TAG } from '../common/log';
+import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { TRAY_ACTIONS, TrayAction } from '../common/statusbar';
 
-// 状态栏图标左键弹窗的操作面板：每个按钮把动作编号交给核心（sniplite.action）。
-@Entry
+// 状态栏图标左键弹窗的操作面板。它跑在独立的扩展进程里（<bundle>:statusBarView），
+// 核心在主进程，所以每个按钮启动主进程的 EntryAbility 并把动作编号放进 want 参数。
+const ENTRY_ABILITY: string = 'EntryAbility';
+const ENTRY_MODULE: string = 'entry';
+
+function requestTrayAction(context: common.UIExtensionContext, action: TrayAction): void {
+  const parameters: Record<string, Object> = {};
+  parameters['snipliteAction'] = action.command;
+  const want: Want = {
+    bundleName: context.applicationInfo.name,
+    moduleName: ENTRY_MODULE,
+    abilityName: ENTRY_ABILITY,
+    parameters: parameters,
+  };
+  context.startAbility(want).then(() => {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏面板 %{public}s：已请求主进程执行动作 %{public}d',
+      action.code, action.command);
+  }).catch((error: Object): void => {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏面板 %{public}s：启动主进程失败：%{public}s',
+      action.code, describeError(error));
+  });
+}
+
+@Entry({ useSharedStorage: true })
 @Component
 struct StatusBarPage {
+  private context: common.UIExtensionContext | null = null;
+
+  aboutToAppear(): void {
+    const storage: LocalStorage | undefined = this.getUIContext().getSharedLocalStorage();
+    if (storage === undefined) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏面板没有共享的 LocalStorage，动作无法派发');
+      return;
+    }
+    const stored: common.UIExtensionContext | undefined =
+      storage.get<common.UIExtensionContext>('statusBarContext');
+    if (stored === undefined) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏面板没有拿到扩展上下文，动作无法派发');
+      return;
+    }
+    this.context = stored;
+    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏面板上下文就绪：%{public}s', stored.applicationInfo.name);
+  }
+
   build() {
     Column({ space: 8 }) {
-      Text('SnipLite')
+      Text('拾影')
         .fontSize(16)
         .fontWeight(FontWeight.Bold)
         .width('100%')
@@ -20,13 +60,11 @@ struct StatusBarPage {
             .height(32)
             .margin(4)
             .onClick(() => {
-              const dispatched: boolean = sniplite.action(action.command);
-              if (dispatched) {
-                hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏面板 %{public}s 触发动作 %{public}d', action.code, action.command);
-              } else {
-                hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏面板 %{public}s 的动作 %{public}d 没有派发（核心未启动）',
-                  action.code, action.command);
+              if (this.context === null) {
+                hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏面板 %{public}s：扩展上下文缺失，动作没有派发', action.code);
+                return;
               }
+              requestTrayAction(this.context, action);
             })
         }, (action: TrayAction) => action.code)
       }
