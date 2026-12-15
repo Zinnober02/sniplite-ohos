@@ -60,7 +60,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 ### 窗口策略
 
 - 覆盖窗（选图、标注、录屏条）：`window.createWindow` + `WindowType.TYPE_FLOAT`，可设 `displayId` 指定屏幕，沉浸全屏，隐藏装饰。
-- 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，对齐 Windows 的偏好设置窗口；关闭或收起时结束 Ability），不需要 `SYSTEM_FLOAT_WINDOW`。
+- 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；关闭或收起时结束 Ability），不需要 `SYSTEM_FLOAT_WINDOW`。
 - 贴图窗：每个贴图一个 `TYPE_FLOAT` 窗口；XComponent 由 native 渲染缩放后的图像。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
 

@@ -636,7 +636,7 @@ fn syncDraft() void {
     resetFieldDraft();
 }
 
-// 草稿与核心里的当前值对齐。
+// 草稿与核心里的当前值保持一致。
 fn resetFieldDraft() void {
     const field = snip_core_prefs_field();
     draft_field = field;
