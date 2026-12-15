@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "SnipLite 截图与标注"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "SnipLite 截图与标注"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "SnipLite"
+    },
+    {
+      "name": "permission_capture_reason",
+      "value": "抓取屏幕内容用于截图、长截图、录屏与窗口识别"
+    },
+    {
+      "name": "permission_topmost_reason",
+      "value": "让主窗口保持置顶"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "libsniplite.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "SnipLite 的鸿蒙平台库（NAPI 模块）"
+}

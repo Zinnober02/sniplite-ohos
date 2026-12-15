@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "SnipLite 的鸿蒙外壳与原生库",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "libsniplite.so": "file:./src/main/types/libsniplite"
+  }
+}
