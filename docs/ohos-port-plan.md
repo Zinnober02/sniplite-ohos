@@ -35,7 +35,8 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 | 项 | 值 |
 | --- | --- |
-| bundleName | `com.sniplite.ohos` |
+| 应用名 | 拾影 |
+| bundleName | `com.zinnober.shiying` |
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
 | 版本 | versionName 2.0.0，versionCode 2000000 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
@@ -137,7 +138,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 | 核心 + 平台库 | `zig build ohos`（产物 `zig-out/lib/libsniplite.so`） |
 | HAP | `devecocli build --product default`（或 hvigor，按脚手架任务定稿） |
 | 安装 | `hdc install -r <hap>` |
-| 启动 | `hdc shell aa start -a EntryAbility -b com.sniplite.ohos` |
+| 启动 | `hdc shell aa start -a EntryAbility -b com.zinnober.shiying` |
 | 截图验收 | `hdc shell snapshot_display -f /data/local/tmp/x.png` + `hdc file recv`，再用像素脚本核对 |
 
 ## 9. 验收标准
