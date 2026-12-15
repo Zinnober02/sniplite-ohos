@@ -284,7 +284,9 @@ fn syncTray() void {
 }
 
 // 配置文件写回后要跟着做的事：快捷键重新注册、托盘可见性同步。
+// 设置页「恢复默认」会把快捷键还原成核心的裸键默认值，先迁移成鸿蒙能注册的组合键再发。
 fn settingsChanged() void {
+    applyHotkeyDefaults();
     sendHotkeys();
     syncTray();
 }

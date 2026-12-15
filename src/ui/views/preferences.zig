@@ -219,6 +219,8 @@ pub const PrefsUi = struct {
     include_permissions_page: bool = (builtin.os.tag == .macos),
     // 采集引擎（DXGI/GDI）是 Windows 专属选项。
     include_engine_choice: bool = (builtin.os.tag == .windows),
+    // 鸿蒙只能查询开机启动状态（autoStartupManager 没有公开的设置接口），该行不显示。
+    include_autostart: bool = !(builtin.os.tag == .linux and builtin.abi == .ohos),
     click_effects_available: bool = true,
     last_width: i32 = 740,
     last_height: i32 = 520,
@@ -348,7 +350,7 @@ pub const PrefsUi = struct {
                 y += dip(scale, 10);
                 self.add_heading(x0, &y, pane_w, scale, locale.tr(.startup));
                 self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .show_tray, if (self.include_permissions_page) locale.tr(.show_menu_bar_icon) else locale.tr(.show_tray_icon), cfg.show_tray_icon, if (self.include_permissions_page) locale.tr(.right_click_a_pin_to) else locale.tr(.right_click_a_pin_to_other));
-                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .autostart, locale.tr(.launch_at_system_login), cfg.autostart);
+                if (self.include_autostart) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .autostart, locale.tr(.launch_at_system_login), cfg.autostart);
                 self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .open_capture, locale.tr(.start_capture_immediately_when_launched), cfg.open_capture_on_launch, locale.tr(.launch_to_capture_login_starts));
 
                 y += dip(scale, 10);
