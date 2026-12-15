@@ -175,14 +175,7 @@ fn handleTick(data: ?*anyopaque) callconv(.c) void {
 // ---- 宿主 op ---------------------------------------------------------------
 
 fn hostCreateWindow() bool {
-    var json_buf: [256]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"role\":\"record\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":false,\"topmost\":true}}", .{
-        ui.display_id, ui.window_rect.left, ui.window_rect.top, ui.window_rect.right, ui.window_rect.bottom,
-    }) catch {
-        std.log.err("createWindow 请求过长", .{});
-        return false;
-    };
-    if (!state.callHost("createWindow", json, onWindowCreated, null)) {
+    if (!state.sendCreateWindow("record", ui.display_id, ui.window_rect, false, true, onWindowCreated, null)) {
         std.log.err("调用宿主 op createWindow 失败", .{});
         return false;
     }
@@ -226,31 +219,17 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 
 fn hostDestroyWindow() void {
     if (ui.window_id == 0) return;
-    var json_buf: [64]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"windowId\":{d}}}", .{ui.window_id}) catch return;
-    if (!state.callHost("destroyWindow", json, null, null)) std.log.warn("调用宿主 op destroyWindow 失败 windowId={d}", .{ui.window_id});
+    if (!state.sendDestroyWindow(ui.window_id, null, null)) std.log.warn("调用宿主 op destroyWindow 失败 windowId={d}", .{ui.window_id});
     ui.window_id = 0;
 }
 
 fn hostSetWindowRect(rect: types.Rect) void {
     if (ui.window_id == 0) return;
-    var json_buf: [128]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{ ui.window_id, rect.left, rect.top, rect.right, rect.bottom }) catch return;
-    if (!state.callHost("setWindowRect", json, null, null)) std.log.warn("调用宿主 op setWindowRect 失败 windowId={d}", .{ui.window_id});
+    if (!state.sendWindowRect(ui.window_id, rect, null, null)) std.log.warn("调用宿主 op setWindowRect 失败 windowId={d}", .{ui.window_id});
 }
 
 fn hostNotify(text: []const u8, level: []const u8) void {
-    var quoted_buf: [512]u8 = undefined;
-    const quoted_text = state.jsonQuote(&quoted_buf, text) orelse {
-        std.log.err("notify 文本过长", .{});
-        return;
-    };
-    var json_buf: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted_text, level }) catch {
-        std.log.err("notify 请求过长", .{});
-        return;
-    };
-    if (!state.callHost("notify", json, null, null)) std.log.warn("调用宿主 op notify 失败", .{});
+    if (!state.sendNotify(level, text)) std.log.warn("调用宿主 op notify 失败", .{});
 }
 
 fn notifyError(text: []const u8) void {

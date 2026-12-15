@@ -9,7 +9,8 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { abilityContext, hasAbilityContext, requestAction } from './appState';
-import { label, labelFor } from './i18n';
+import { label } from './i18n';
+import { hotkeysDisabled, setHotkeysDisabled } from './hotkeys';
 
 // 左键弹窗与右键菜单共用的一组动作；command 与 core/action.zig 的 Action 编号一致。
 // 标题走核心 i18n 的原生标签表：titleKeys 是表里的英文原文，两个键表示二选一的动作（显示/隐藏）。
@@ -19,6 +20,10 @@ export interface TrayAction {
   command: number;
   // 有的条目要直接打开设置的指定页签（「快捷键」），不走核心动作派发。
   page?: number;
+  // 禁用/恢复全局快捷键的开关，标题随当前状态在 titleKeys 两项之间切换。
+  toggleHotkeys?: boolean;
+  // 显示/隐藏全部贴图的开关，标题按贴图当前是否收起取一项。
+  togglePins?: boolean;
 }
 
 export const TRAY_ACTIONS: TrayAction[] = [
@@ -28,27 +33,25 @@ export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'record_gif', titleKeys: ['Record GIF'], command: 12 },
   { code: 'record_screen', titleKeys: ['Record Screen'], command: 11 },
   { code: 'color_pick', titleKeys: ['Color Picker'], command: 4 },
-  { code: 'toggle_pins', titleKeys: ['Show All Pins', 'Hide All Pins'], command: 3 },
+  { code: 'toggle_pins', titleKeys: ['Show All Pins', 'Hide All Pins'], command: 3, togglePins: true },
   { code: 'close_pins', titleKeys: ['Close All Pins'], command: 15 },
   { code: 'open_settings', titleKeys: ['Preferences'], command: 8 },
   { code: 'shortcuts', titleKeys: ['Keyboard Shortcuts'], command: 8, page: 6 },
+  { code: 'toggle_hotkeys', titleKeys: ['Disable Hotkeys', 'Enable Hotkeys'], command: -1, toggleHotkeys: true },
   { code: 'quit', titleKeys: ['Quit'], command: 9 },
 ];
 
-// 主进程里的标题：按核心当前语言（sniplite.ini 的设置）。
+// 菜单标题：按核心当前语言（sniplite.ini 的设置）；开关项按当前状态取一项。
 export function trayActionTitle(action: TrayAction): string {
+  if (action.toggleHotkeys === true) {
+    return label(hotkeysDisabled() ? action.titleKeys[1] : action.titleKeys[0]);
+  }
+  if (action.togglePins === true) {
+    return label(sniplite.pinsHidden() ? action.titleKeys[0] : action.titleKeys[1]);
+  }
   const parts: string[] = [];
   for (let index = 0; index < action.titleKeys.length; index++) {
     parts.push(label(action.titleKeys[index]));
-  }
-  return parts.join(' / ');
-}
-
-// 状态栏面板的扩展进程里核心没有启动，读不到配置的语言：调用方传系统语言编号进来。
-export function trayActionTitleFor(action: TrayAction, language: number): string {
-  const parts: string[] = [];
-  for (let index = 0; index < action.titleKeys.length; index++) {
-    parts.push(labelFor(language, action.titleKeys[index]));
   }
   return parts.join(' / ');
 }
@@ -87,6 +90,15 @@ function onRightMenuClick(eventData: emitter.EventData): void {
     hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
     return;
   }
+  if (action.toggleHotkeys === true) {
+    const next: boolean = !hotkeysDisabled();
+    setHotkeysDisabled(next).then(() => {
+      refreshTrayMenu();
+    }).catch((error: Object) => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏菜单切换全局快捷键失败：%{public}s', describeError(error));
+    });
+    return;
+  }
   if (action.page !== undefined) {
     if (sniplite.openSettingsPage(action.page)) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 打开设置页签 %{public}d', code, action.page);
@@ -97,6 +109,9 @@ function onRightMenuClick(eventData: emitter.EventData): void {
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);
   requestAction(action.command);
+  if (action.togglePins === true) {
+    refreshTrayMenu();
+  }
 }
 
 // 两张 24vp 图标：深色壁纸用白图标、浅色壁纸用黑图标。

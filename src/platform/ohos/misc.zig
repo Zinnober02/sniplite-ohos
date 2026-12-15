@@ -30,12 +30,8 @@ pub fn savePanel(_: ?*anyopaque, opening: bool) callconv(.c) void {
     var count: usize = 0;
     for (state.display_infos[0..state.max_session_displays]) |info| {
         if (info.overlay_window_id == 0) continue;
-        var buffer: [128]u8 = undefined;
-        const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"visible\":{s}}}", .{
-            info.overlay_window_id, if (opening) "false" else "true",
-        }) catch continue;
-        if (!state.callHost("setWindowVisible", json, overlayReply, null)) {
-            std.log.err("保存面板：覆盖窗 {d} 的显隐请求发不出去：{s}", .{ info.overlay_window_id, json });
+        if (!state.sendWindowVisible(info.overlay_window_id, !opening, overlayReply, null)) {
+            std.log.err("保存面板：覆盖窗 {d} 的显隐请求发不出去", .{info.overlay_window_id});
         }
         count += 1;
     }

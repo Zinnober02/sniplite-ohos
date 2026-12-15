@@ -66,7 +66,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ### 全局快捷键（组合键）
 
-`inputConsumer.on('hotkeyChange')`，`preKeys` 为 1 到 4 个修饰键，无权限要求，2in1 从 API 14 支持。启动时用 `getAllSystemHotkeys()` 检查冲突，冲突槽位经 `snip_core_hotkey_errors` 交给设置页标红并允许改键。核心库存默认值里的裸键（F1、F3、Shift+F3、F4、Shift+F4）与 OCR 槽位由平台层在启动时换成下表组合键（用户改过的槽位不动），OCR 槽位设为不绑定；`quick_save` 保留核心默认 Shift+F1。
+`inputConsumer.on('hotkeyChange')`，`preKeys` 为 1 到 4 个修饰键，无权限要求，2in1 从 API 14 支持。启动时用 `getAllSystemHotkeys()` 检查冲突，冲突槽位经 `snip_core_hotkey_errors` 交给设置页标红并允许改键。核心库存默认值里的裸键（F1、F3、Shift+F3、F4、Shift+F4）与 OCR 槽位由平台层在启动时换成下表组合键（用户改过的槽位不动），OCR 槽位设为不绑定；`quick_save` 保留核心默认 Shift+F1。托盘右键菜单有「禁用快捷键」开关：注销全部订阅后菜单标题换成「启用快捷键」，点击恢复后按当前组合键表重新注册。「显示/隐藏所有贴图」按 `pinsHidden()` 只显示当前可执行的一项。
 
 | 动作 | 默认组合键 |
 | --- | --- |
@@ -96,7 +96,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `now_ms` | `clock_gettime(CLOCK_MONOTONIC)` |
 | `capture_begin` / `capture_map_cpu` / `capture_end` | `OH_NativeDisplayManager_CreateAllDisplays`（或 `CreatePrimaryDisplay`）+ 每屏 `OH_NativeDisplayManager_CaptureScreenPixelmap`，PixelMap 读成 BGRA；屏幕几何取 `OH_NativeDisplayManager_GetDisplayPosition`、`GetDefaultDisplay*` 等；`CUSTOM_SCREEN_CAPTURE` |
 | `capture_read`、`picker_sample` | 从本次冻结帧的 BGRA 直接读（不采实时屏幕） |
-| `snap_query_async` | 经 ArkTS `window.getAllMainWindowInfo()` / `getMainWindowSnapshot()`（API 21+，`CUSTOM_SCREEN_CAPTURE`），结果回调核心的 trampoline |
+| `snap_query_async` | native `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+）取可见窗口矩形，回调核心的 trampoline |
 | `layer_get` / `layer_bind_texture` / `layer_set_solid` / `layer_upload_dirty` / `layer_set_box` / `layer_commit` | Vulkan：每屏一个 OHNativeWindow surface，25 个语义层各一张纹理/quad，脏矩形走 staging，commit 提交并 present |
 | `text_measure` / `text_rasterize` | `OH_Drawing` typography（`libnative_drawing.so`），输出 8 位 alpha mask |
 | `list_fonts` | ArkTS `font.getSystemFontList()` 经 NAPI 回填 |
@@ -119,7 +119,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ## 7. NAPI 边界
 
-- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`pinCommand(windowId, command)`、`translate(text, language?)`、`pinLabel(command)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
+- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`pinCommand(windowId, command)`、`translate(text, language?)`、`pinLabel(command)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json, id)`，需要结果的 op 带正整数 id，ArkTS 完成后调 `hostResult`，id 为 0 表示不要结果（通知或不关心成败的窗口操作）。op 清单以 `docs/ohos-napi-contract.md` 第 4 节为准。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
 - 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`vulkan`。

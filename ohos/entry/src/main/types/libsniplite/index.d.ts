@@ -87,6 +87,9 @@ export const startupCapture: () => boolean;
 /** 打开设置窗并跳到指定页签（托盘「快捷键」用）；未启动返回 false。 */
 export const openSettingsPage: (page: number) => boolean;
 
+/** 贴图是否全部收起（托盘「显示/隐藏所有贴图」标题用）。 */
+export const pinsHidden: () => boolean;
+
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;
 

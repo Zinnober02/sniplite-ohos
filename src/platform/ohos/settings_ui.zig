@@ -154,15 +154,8 @@ fn requestOf(ctx: ?*anyopaque) ?Request {
 }
 
 fn sendCreate() bool {
-    var buffer: [256]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer,
-        "{{\"role\":\"settings\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":false,\"topmost\":false}}",
-        .{ display_id, frame.left, frame.top, frame.right, frame.bottom }) catch {
-        std.log.err("设置窗建窗请求超出缓冲", .{});
-        return false;
-    };
-    if (!state.callHost("createWindow", json, hostReply, tagOf(.create))) {
-        std.log.err("发出设置窗的 createWindow 失败：{s}", .{json});
+    if (!state.sendCreateWindow("settings", display_id, frame, false, false, hostReply, tagOf(.create))) {
+        std.log.err("发出设置窗的 createWindow 失败", .{});
         return false;
     }
     pending_create = true;
@@ -171,10 +164,8 @@ fn sendCreate() bool {
 
 fn sendVisible(shown: bool) bool {
     if (window_id == 0) return false;
-    var buffer: [128]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"visible\":{s}}}", .{ window_id, if (shown) "true" else "false" }) catch return false;
-    if (!state.callHost("setWindowVisible", json, hostReply, tagOf(.visible))) {
-        std.log.err("发出设置窗的 setWindowVisible 失败：{s}", .{json});
+    if (!state.sendWindowVisible(window_id, shown, hostReply, tagOf(.visible))) {
+        std.log.err("发出设置窗的 setWindowVisible 失败", .{});
         return false;
     }
     return true;
@@ -194,16 +185,9 @@ fn sendImeCaret(visible_now: bool) void {
     }
 }
 
-// 通知走 notify 通知类 op（ArkTS 侧不需要答复）。文本按 JSON 规则转义。
+// 通知走 notify 通知类 op（ArkTS 侧不需要答复）。
 fn notify(level: []const u8, message: []const u8) void {
-    var quoted: [512]u8 = undefined;
-    const quoted_text = state.jsonQuote(&quoted, message) orelse {
-        std.log.err("通知文本超出 {d} 字节缓冲：{s}", .{ quoted.len, message });
-        return;
-    };
-    var buffer: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted_text, level }) catch return;
-    if (!state.callHost("notify", json, null, null)) std.log.err("发出 notify 失败：{s}", .{message});
+    if (!state.sendNotify(level, message)) std.log.err("发出 notify 失败：{s}", .{message});
 }
 
 fn notifyFailure(message: []const u8) void {

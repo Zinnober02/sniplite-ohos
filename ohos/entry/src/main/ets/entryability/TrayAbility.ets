@@ -2,7 +2,7 @@ import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.Ab
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { forgetMainWindow, setAbilityContext, setWindowStage } from '../common/appState';
+import { forgetMainWindow, setAbilityContext } from '../common/appState';
 import { clearMainWindow } from '../common/windowStore';
 
 // 常驻入口：窗口不进 Dock，从最小化开始，托盘图标与全局快捷键由这个窗口的页面维持。
@@ -22,7 +22,6 @@ export default class TrayAbility extends UIAbility {
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {
-    setWindowStage(windowStage);
     windowStage.loadContent('pages/Index', (error) => {
       if (error.code) {
         hilog.error(LOG_DOMAIN, LOG_TAG, '主页面加载失败：%{public}s', JSON.stringify(error));

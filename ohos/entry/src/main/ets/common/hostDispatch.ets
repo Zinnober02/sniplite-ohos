@@ -20,12 +20,8 @@ import {
   PickFolderResult,
   SavePathResult,
   WindowIdResult,
-  WindowListResult,
-  WindowInfoRow,
-  WindowSnapshotResult,
   boolField,
   intField,
-  intListField,
   objectListField,
   optionalBoolField,
   optionalIntField,
@@ -41,11 +37,10 @@ import {
   createWindowFromRequest,
   defaultDisplayId,
   destroyWindow,
-  listMainWindows,
+  refreshSettingsTitle,
   setWindowRect,
   setWindowTopmost,
   setWindowVisible,
-  snapshotWindows,
   windowIdField,
 } from './windowStore';
 import { pickFolder, savePath } from './pickers';
@@ -266,18 +261,6 @@ async function runRequest(op: string, json: string): Promise<Object> {
     const result: PickFolderResult = await pickFolder(requested === undefined ? '' : requested);
     return result;
   }
-  if (op === 'windowList') {
-    const rows: WindowInfoRow[] = await listMainWindows();
-    const result: WindowListResult = { windows: rows };
-    return result;
-  }
-  if (op === 'windowSnapshot') {
-    const windowIds: number[] = intListField(request, 'windowIds', op);
-    const requested: boolean | undefined = optionalBoolField(request, 'useCache', op);
-    const useCache: boolean = requested === undefined ? true : requested;
-    const result: WindowSnapshotResult = await snapshotWindows(windowIds, useCache);
-    return result;
-  }
   if (op === 'fonts') {
     const result: FontsResult = { families: systemFontFamilies() };
     return result;
@@ -285,6 +268,12 @@ async function runRequest(op: string, json: string): Promise<Object> {
   if (op === 'hotkeys') {
     const bindings: HotkeyBinding[] = bindingsFromRequest(objectListField(request, 'bindings', op), op);
     const conflicts: HotkeyConflict[] = await registerHotkeys(bindings);
+    // 配置写回后语言可能变了：设置窗开着时标题跟着换。
+    try {
+      await refreshSettingsTitle(op);
+    } catch (error) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '刷新设置窗标题失败：%{public}s', describeError(error));
+    }
     const rows: HotkeyConflictRow[] = [];
     for (let index = 0; index < conflicts.length; index++) {
       const conflict: HotkeyConflict = conflicts[index];

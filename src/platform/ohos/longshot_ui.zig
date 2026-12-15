@@ -142,33 +142,17 @@ fn targetOf(ctx: ?*anyopaque) ?CreateTarget {
 }
 
 fn notify(level: []const u8, message: []const u8) void {
-    var quoted: [512]u8 = undefined;
-    const quoted_text = state.jsonQuote(&quoted, message) orelse {
-        std.log.err("通知文本过长：{s}", .{message});
-        return;
-    };
-    var buffer: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted_text, level }) catch return;
-    if (!state.callHost("notify", json, null, null)) std.log.warn("发出 notify 失败：{s}", .{message});
+    if (!state.sendNotify(level, message)) std.log.warn("发出 notify 失败：{s}", .{message});
 }
 
 fn destroyWindow(window_id: u32) void {
     if (window_id == 0) return;
-    var json_buf: [64]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"windowId\":{d}}}", .{window_id}) catch return;
-    if (!state.callHost("destroyWindow", json, null, null)) std.log.warn("调用宿主 op destroyWindow 失败 windowId={d}", .{window_id});
+    if (!state.sendDestroyWindow(window_id, null, null)) std.log.warn("调用宿主 op destroyWindow 失败 windowId={d}", .{window_id});
 }
 
 fn createWindow(target: CreateTarget, rect: types.Rect) bool {
-    var json_buf: [256]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"role\":\"{s}\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":false,\"topmost\":true}}", .{
-        window_role, ui.display_id, rect.left, rect.top, rect.right, rect.bottom,
-    }) catch {
-        std.log.err("createWindow 请求过长", .{});
-        return false;
-    };
-    if (!state.callHost("createWindow", json, onWindowCreated, tagOf(target))) {
-        std.log.err("调用宿主 op createWindow 失败：{s}", .{json});
+    if (!state.sendCreateWindow(window_role, ui.display_id, rect, false, true, onWindowCreated, tagOf(target))) {
+        std.log.err("调用宿主 op createWindow 失败（target={d}）", .{@intFromEnum(target)});
         return false;
     }
     return true;

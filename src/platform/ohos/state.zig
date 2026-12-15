@@ -420,6 +420,64 @@ pub fn callHost(op: []const u8, json: []const u8, handler: ?HostHandler, ctx: ?*
     return true;
 }
 
+// ---- 窗口与通知 op 的统一发送：请求 JSON 的字段名与形状只在这里拼 -------------
+
+// createWindow：rect 为空时不带 rect 字段（overlay 铺满屏幕）。
+pub fn sendCreateWindow(role: []const u8, display_id: u64, rect: ?types.Rect, immersive: bool, topmost: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [256]u8 = undefined;
+    const json = if (rect) |r|
+        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":{s},\"topmost\":{s}}}", .{
+            role, display_id, r.left, r.top, r.right, r.bottom, if (immersive) "true" else "false", if (topmost) "true" else "false",
+        }) catch {
+            std.log.err("createWindow 请求超出 {d} 字节缓冲（role={s}）", .{ buffer.len, role });
+            return false;
+        }
+    else
+        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"immersive\":{s},\"topmost\":{s}}}", .{
+            role, display_id, if (immersive) "true" else "false", if (topmost) "true" else "false",
+        }) catch {
+            std.log.err("createWindow 请求超出 {d} 字节缓冲（role={s}）", .{ buffer.len, role });
+            return false;
+        };
+    return callHost("createWindow", json, handler, ctx);
+}
+
+pub fn sendDestroyWindow(window_id: u32, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [64]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d}}}", .{window_id}) catch return false;
+    return callHost("destroyWindow", json, handler, ctx);
+}
+
+pub fn sendWindowRect(window_id: u32, rect: types.Rect, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [128]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{ window_id, rect.left, rect.top, rect.right, rect.bottom }) catch return false;
+    return callHost("setWindowRect", json, handler, ctx);
+}
+
+pub fn sendWindowVisible(window_id: u32, visible: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [128]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"visible\":{s}}}", .{ window_id, if (visible) "true" else "false" }) catch return false;
+    return callHost("setWindowVisible", json, handler, ctx);
+}
+
+pub fn sendWindowTopmost(window_id: u32, topmost: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [128]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"topmost\":{s}}}", .{ window_id, if (topmost) "true" else "false" }) catch return false;
+    return callHost("setWindowTopmost", json, handler, ctx);
+}
+
+// 通知类 op：文本超出引号缓冲或 host 不可用时只写 hilog，调用方不关心结果。
+pub fn sendNotify(level: []const u8, text: []const u8) bool {
+    var quoted_buffer: [512]u8 = undefined;
+    const quoted = jsonQuote(&quoted_buffer, text) orelse {
+        std.log.err("通知文本超出 {d} 字节引号缓冲：{s}", .{ quoted_buffer.len, text });
+        return false;
+    };
+    var buffer: [768]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted, level }) catch return false;
+    return callHost("notify", json, null, null);
+}
+
 // hostResult 的落点：找到等待的请求并回调，未知编号返回 false。
 pub fn resolveHostResult(id: u32, ok: bool, json: []const u8) bool {
     if (id == 0) return false;

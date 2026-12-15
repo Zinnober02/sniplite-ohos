@@ -42,16 +42,6 @@ interface ParsedCombo {
   bareMask: number;
 }
 
-// 方案第 5 节的默认组合键：截图、贴图（剪贴板）、长截图、录屏、取色器、隐藏/显示贴图。
-export const DEFAULT_BINDINGS: HotkeyBinding[] = [
-  { slot: 0, combo: 'Ctrl+Shift+A' },
-  { slot: 3, combo: 'Ctrl+Shift+V' },
-  { slot: 9, combo: 'Ctrl+Shift+L' },
-  { slot: 6, combo: 'Ctrl+Shift+R' },
-  { slot: 5, combo: 'Ctrl+Shift+C' },
-  { slot: 4, combo: 'Ctrl+Shift+H' },
-];
-
 // 符号名到 OHOS 键码：键名与 core/action.zig 的 Hotkey 解析保持一致。
 function keyCodeOf(name: string): number {
   const upper: string = name.toUpperCase();
@@ -206,6 +196,13 @@ function modifierMaskOf(keys: number[]): number {
 }
 
 let registered: RegisteredBinding[] = [];
+// 最近一次下发的组合键表，禁用后恢复时用；禁用期间核心再发新表就换成新表。
+let currentBindings: HotkeyBinding[] = [];
+let suspended: boolean = false;
+
+export function hotkeysDisabled(): boolean {
+  return suspended;
+}
 
 export function unregisterAllHotkeys(): void {
   for (let index = 0; index < registered.length; index++) {
@@ -231,8 +228,14 @@ async function systemHotkeys(): Promise<inputConsumer.HotkeyOptions[] | null> {
 }
 
 // 注册一组组合键：先注销旧的，再逐个解析、查冲突、订阅。返回值里 conflicts 为空表示全部注册成功。
+// 禁用期间只记下表，等恢复后再注册。
 export async function registerHotkeys(bindings: HotkeyBinding[]): Promise<HotkeyConflict[]> {
+  currentBindings = bindings;
   unregisterAllHotkeys();
+  if (suspended) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键已禁用，暂不注册 {d} 个组合键', bindings.length);
+    return [];
+  }
   const system: inputConsumer.HotkeyOptions[] | null = await systemHotkeys();
   const conflicts: HotkeyConflict[] = [];
   const takenCombos: string[] = [];
@@ -318,18 +321,27 @@ export async function registerHotkeys(bindings: HotkeyBinding[]): Promise<Hotkey
   return conflicts;
 }
 
-// 启动时注册方案默认表；冲突只写日志（核心此时还没有提供改键界面）。
-export async function registerDefaultHotkeys(): Promise<void> {
-  const conflicts: HotkeyConflict[] = await registerHotkeys(DEFAULT_BINDINGS);
-  if (conflicts.length === 0) {
-    hilog.info(LOG_DOMAIN, LOG_TAG, '默认全局快捷键全部注册成功');
-    return;
+// 托盘「禁用快捷键」：禁用时注销全部订阅，恢复时按最近的组合键表重新注册。
+export async function setHotkeysDisabled(disabled: boolean): Promise<HotkeyConflict[]> {
+  if (disabled === suspended) {
+    return [];
   }
-  for (let index = 0; index < conflicts.length; index++) {
-    const conflict: HotkeyConflict = conflicts[index];
-    hilog.warn(LOG_DOMAIN, LOG_TAG, '默认全局快捷键 %{public}s（slot %{public}d）冲突：%{public}s',
-      conflict.combo, conflict.slot, conflict.owners.join('、'));
+  suspended = disabled;
+  if (disabled) {
+    unregisterAllHotkeys();
+    hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键已禁用');
+    return [];
   }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键已恢复');
+  const conflicts: HotkeyConflict[] = await registerHotkeys(currentBindings);
+  if (conflicts.length > 0) {
+    for (let index = 0; index < conflicts.length; index++) {
+      const conflict: HotkeyConflict = conflicts[index];
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '恢复全局快捷键 %{public}s（slot %{public}d）冲突：%{public}s',
+        conflict.combo, conflict.slot, conflict.owners.join('、'));
+    }
+  }
+  return conflicts;
 }
 
 export function bindingsFromRequest(rows: JsonObject[], what: string): HotkeyBinding[] {

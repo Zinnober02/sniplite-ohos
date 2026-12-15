@@ -26,29 +26,6 @@ export interface PickFolderResult {
   path: string;
 }
 
-export interface WindowInfoRow {
-  displayId: number;
-  windowId: number;
-  showing: boolean;
-  label: string;
-}
-
-export interface WindowListResult {
-  windows: WindowInfoRow[];
-}
-
-export interface SnapshotImage {
-  windowId: number;
-  width: number;
-  height: number;
-  stride: number;
-  path: string;
-}
-
-export interface WindowSnapshotResult {
-  images: Array<SnapshotImage | null>;
-}
-
 export interface FontsResult {
   families: string[];
 }
@@ -185,18 +162,3 @@ export function objectListField(source: JsonObject, key: string, what: string): 
   return result;
 }
 
-export function intListField(source: JsonObject, key: string, what: string): number[] {
-  const value: Object | undefined = source[key];
-  if (!Array.isArray(value)) {
-    throw new Error(`${what}.${key}: 必须是整数数组`);
-  }
-  const items: Object[] = value as Object[];
-  const result: number[] = [];
-  for (let index = 0; index < items.length; index++) {
-    if (typeof items[index] !== 'number' || !Number.isInteger(items[index] as number)) {
-      throw new Error(`${what}.${key}[${index}]: 必须是整数`);
-    }
-    result.push(items[index] as number);
-  }
-  return result;
-}

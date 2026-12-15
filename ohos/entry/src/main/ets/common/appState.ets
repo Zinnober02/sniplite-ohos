@@ -7,7 +7,6 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG } from './log';
 
 let context: common.UIAbilityContext | null = null;
-let stage: window.WindowStage | null = null;
 let main: window.Window | null = null;
 let ui: UIContext | null = null;
 
@@ -25,17 +24,6 @@ export function abilityContext(): common.UIAbilityContext {
     throw new Error('UIAbilityContext 还没有就绪');
   }
   return context;
-}
-
-export function setWindowStage(value: window.WindowStage): void {
-  stage = value;
-}
-
-export function windowStage(): window.WindowStage {
-  if (stage === null) {
-    throw new Error('WindowStage 还没有就绪');
-  }
-  return stage;
 }
 
 export function setMainWindow(value: window.Window): void {
@@ -76,8 +64,8 @@ export function cursorUiContext(): UIContext | null {
   return settingsUi !== null ? settingsUi : ui;
 }
 
-// 托盘面板跑在独立的扩展进程里，动作要回到主进程再派发给核心：主进程的页面装一个 sink，
-// 还没装好就先记下这个动作，等核心启动后再派发。
+// 托盘菜单与主进程同一个 UI 线程：动作经主页面装的 sink 派发给核心，
+// 核心还没启动时先记下最后一个动作，等核心启动后再派发。
 export type ActionSink = (command: number) => void;
 
 let actionSink: ActionSink | null = null;

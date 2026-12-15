@@ -342,6 +342,13 @@ fn exportOpenSettingsPage(env: state.napi_env, info: state.napi_callback_info) c
     return booleanValue(env, platform.openSettingsPage(page));
 }
 
+// pinsHidden()：贴图是否全部收起。
+fn exportPinsHidden(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "pinsHidden", "读取参数失败");
+    if (args.count != 0) return throwError(env, "pinsHidden", "参数为空");
+    return booleanValue(env, platform.pinsHidden());
+}
+
 // startupCapture()：设置页「启动后立刻截图」开着时派发抓图动作。
 fn exportStartupCapture(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "startupCapture", "读取参数失败");
@@ -381,6 +388,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("pinLabel", exportPinLabel),
     method("setSystem", exportSetSystem),
     method("openSettingsPage", exportOpenSettingsPage),
+    method("pinsHidden", exportPinsHidden),
     method("startupCapture", exportStartupCapture),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),

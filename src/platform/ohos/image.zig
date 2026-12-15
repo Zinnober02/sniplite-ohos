@@ -270,11 +270,7 @@ fn encodeToFd(fd: c_int, format: types.ImageFormat, pixels: [*]const u32, width:
 
 fn notify(level: []const u8, text: []const u8) void {
     if (!state.runtime.started) return;
-    var text_buf: [384]u8 = undefined;
-    const quoted = state.jsonQuote(&text_buf, text) orelse return;
-    var json_buf: [512]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted, level }) catch return;
-    if (!state.callHost("notify", json, null, null)) std.log.warn("notify op 发送失败", .{});
+    if (!state.sendNotify(level, text)) std.log.warn("notify op 发送失败", .{});
 }
 
 // ---- 自动保存与命名保存 ---------------------------------------------------

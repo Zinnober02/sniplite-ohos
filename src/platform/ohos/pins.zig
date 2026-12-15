@@ -108,6 +108,11 @@ var pins: [max_pins]?Pin = @splat(null);
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
 
+// 托盘菜单显示「显示所有贴图」还是「隐藏所有贴图」。
+pub fn isHidden() bool {
+    return hidden;
+}
+
 fn freePin(pin: *Pin) void {
     if (pin.image.len != 0) allocator.free(pin.image);
     pin.* = .{};
@@ -254,15 +259,8 @@ fn clampCoord(value: f32, limit: usize) usize {
 // ---- host op --------------------------------------------------------------
 
 fn sendCreate(slot: usize, pin: *const Pin) bool {
-    var buffer: [512]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer,
-        "{{\"role\":\"pin\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":false,\"topmost\":{s}}}",
-        .{ pin.display_id, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom, if (pin.topmost) "true" else "false" }) catch {
-        std.log.err("建窗请求的 json 超出缓冲", .{});
-        return false;
-    };
-    if (!state.callHost("createWindow", json, hostReply, tag(.create_window, slot))) {
-        std.log.err("发出 createWindow 失败：{s}", .{json});
+    if (!state.sendCreateWindow("pin", pin.display_id, pin.frame, false, pin.topmost, hostReply, tag(.create_window, slot))) {
+        std.log.err("发出贴图 createWindow 失败", .{});
         return false;
     }
     return true;
@@ -273,15 +271,8 @@ fn sendRect(slot: usize) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return true;
     if (pin.rect_pending) return true;
-    var buffer: [256]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{
-        pin.window_id, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom,
-    }) catch {
-        std.log.err("窗口矩形请求的 json 超出缓冲", .{});
-        return false;
-    };
-    if (!state.callHost("setWindowRect", json, hostReply, tag(.set_window_rect, slot))) {
-        std.log.err("发出 setWindowRect 失败：{s}", .{json});
+    if (!state.sendWindowRect(pin.window_id, pin.frame, hostReply, tag(.set_window_rect, slot))) {
+        std.log.err("发出贴图 setWindowRect 失败", .{});
         return false;
     }
     pin.rect_pending = true;
@@ -292,10 +283,8 @@ fn sendRect(slot: usize) bool {
 fn sendVisible(slot: usize, visible: bool) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return false;
-    var buffer: [128]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"visible\":{s}}}", .{ pin.window_id, if (visible) "true" else "false" }) catch return false;
-    if (!state.callHost("setWindowVisible", json, hostReply, tag(.set_window_visible, slot))) {
-        std.log.err("发出 setWindowVisible 失败：{s}", .{json});
+    if (!state.sendWindowVisible(pin.window_id, visible, hostReply, tag(.set_window_visible, slot))) {
+        std.log.err("发出贴图 setWindowVisible 失败", .{});
         return false;
     }
     return true;
@@ -304,35 +293,23 @@ fn sendVisible(slot: usize, visible: bool) bool {
 fn sendTopmost(slot: usize, topmost: bool) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return false;
-    var buffer: [128]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"topmost\":{s}}}", .{ pin.window_id, if (topmost) "true" else "false" }) catch return false;
-    if (!state.callHost("setWindowTopmost", json, hostReply, tag(.set_window_topmost, slot))) {
-        std.log.err("发出 setWindowTopmost 失败：{s}", .{json});
+    if (!state.sendWindowTopmost(pin.window_id, topmost, hostReply, tag(.set_window_topmost, slot))) {
+        std.log.err("发出贴图 setWindowTopmost 失败", .{});
         return false;
     }
     return true;
 }
 
 fn sendDestroy(slot: usize, window_id: u32) bool {
-    var buffer: [128]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d}}}", .{window_id}) catch return false;
-    if (!state.callHost("destroyWindow", json, hostReply, tag(.destroy_window, slot))) {
-        std.log.err("发出 destroyWindow 失败：{s}", .{json});
+    if (!state.sendDestroyWindow(window_id, hostReply, tag(.destroy_window, slot))) {
+        std.log.err("发出贴图 destroyWindow 失败", .{});
         return false;
     }
     return true;
 }
 
-// 失败提示走 notify 通知类 op，ArkTS 侧不需要答复。文本按 JSON 规则转义。
 fn notifyFailure(message: []const u8) void {
-    var quoted_buffer: [512]u8 = undefined;
-    const quoted = state.jsonQuote(&quoted_buffer, message) orelse {
-        std.log.err("失败提示超出 {d} 字节缓冲：{s}", .{ quoted_buffer.len, message });
-        return;
-    };
-    var buffer: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"error\"}}", .{quoted}) catch return;
-    if (!state.callHost("notify", json, null, null)) std.log.err("发出 notify 失败：{s}", .{message});
+    if (!state.sendNotify("error", message)) std.log.err("发出 notify 失败：{s}", .{message});
 }
 
 
@@ -515,12 +492,8 @@ pub fn pinMoveEditor(_: ?*anyopaque, dx: i32, dy: i32) callconv(.c) bool {
         .right = slot.width + dx,
         .bottom = slot.height + dy,
     };
-    var buffer: [256]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{
-        slot.overlay_window_id, target.left, target.top, target.right, target.bottom,
-    }) catch return false;
-    if (!state.callHost("setWindowRect", json, overlayReply, null)) {
-        std.log.err("发出覆盖窗 setWindowRect 失败：{s}", .{json});
+    if (!state.sendWindowRect(slot.overlay_window_id, target, overlayReply, null)) {
+        std.log.err("发出覆盖窗 setWindowRect 失败", .{});
         return false;
     }
     return true;

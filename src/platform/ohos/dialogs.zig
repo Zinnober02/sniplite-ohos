@@ -245,9 +245,7 @@ fn closeWindow(window_id: i64, kind: []const u8) void {
         requestRefresh(kind);
         return;
     }
-    var buf: [96]u8 = undefined;
-    const json = std.fmt.bufPrint(&buf, "{{\"windowId\":{d}}}", .{window_id}) catch return;
-    if (!state.callHost("destroyWindow", json, destroyWindowResult, null)) {
+    if (!state.sendDestroyWindow(@intCast(window_id), destroyWindowResult, null)) {
         std.log.warn("destroyWindow({s}) 发送失败", .{kind});
     }
     requestRefresh(kind);

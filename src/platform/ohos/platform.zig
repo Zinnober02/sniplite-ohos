@@ -255,6 +255,11 @@ pub fn openSettingsPage(page: u32) bool {
     return true;
 }
 
+// 贴图当前是否全部收起（托盘菜单标题用）。
+pub fn pinsHidden() bool {
+    return pins.isHidden();
+}
+
 // 设置页「启动后立刻截图」：权限确认之后由 ArkTS 调用一次，开启时派发抓图动作。
 pub fn startupCapture() bool {
     if (!state.runtime.started) return false;

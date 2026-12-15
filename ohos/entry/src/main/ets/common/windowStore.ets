@@ -1,10 +1,8 @@
-// 窗口的创建、登记与操作：主窗口、子窗口（设置窗）与 TYPE_FLOAT 覆盖窗、贴图窗、录屏条、对话框窗。
+// 窗口的创建、登记与操作：常驻主窗口、设置窗（SettingsAbility 主窗口）与 TYPE_FLOAT 覆盖窗、贴图窗、录屏条、对话框窗。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
 import { common, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
-import { image } from '@kit.ImageKit';
-import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
@@ -12,9 +10,6 @@ import { abilityContext, mainWindowOrNull } from './appState';
 import { label } from './i18n';
 import {
   JsonObject,
-  SnapshotImage,
-  WindowInfoRow,
-  WindowSnapshotResult,
   intField,
   optionalBoolField,
   optionalIntField,
@@ -71,6 +66,21 @@ export function registerMainWindow(win: window.Window): SnipWindow {
 
 // 文件选择器这类模态窗挂在哪个窗口：设置窗开着就用设置窗，它才是用户正在操作的窗口；
 // 主窗口启动后一直是最小化的，挂在它上面选择器不会出现在前台。
+// 设置窗打开期间刷新它的标题：核心配置写回后语言可能变了，标题要跟着当前语言走。
+export async function refreshSettingsTitle(what: string): Promise<void> {
+  let settings: SnipWindow | null = null;
+  for (const entry of windows.values()) {
+    if (entry.role === 'settings') {
+      settings = entry;
+    }
+  }
+  if (settings === null) {
+    return;
+  }
+  await settings.win.setWindowTitle(label('sniplite Preferences'));
+  hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：设置窗 %{public}d 标题已刷新', what, settings.windowId);
+}
+
 export function dialogHostWindow(): window.Window | null {
   let settings: window.Window | null = null;
   windows.forEach((entry: SnipWindow): void => {
@@ -439,120 +449,6 @@ export async function setWindowTopmost(windowId: number, topmost: boolean, what:
   // setWindowTopmost 只接受主窗口（平台报 1300004）；TYPE_FLOAT 窗口本身就在普通窗口之上。
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=%{public}s）是 TYPE_FLOAT，层级在普通窗口之上，按已置顶处理',
     what, windowId, entry.role);
-}
-
-// 系统里所有应用的主窗口信息（需要 CUSTOM_SCREEN_CAPTURE）。
-export async function listMainWindows(): Promise<WindowInfoRow[]> {
-  const infos: window.MainWindowInfo[] = await window.getAllMainWindowInfo();
-  const rows: WindowInfoRow[] = [];
-  for (let index = 0; index < infos.length; index++) {
-    const info: window.MainWindowInfo = infos[index];
-    const row: WindowInfoRow = {
-      displayId: info.displayId,
-      windowId: info.windowId,
-      showing: info.showing,
-      label: info.label,
-    };
-    rows.push(row);
-  }
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'windowList：%{public}d 个主窗口', rows.length);
-  return rows;
-}
-
-interface RgbaBuffer {
-  buffer: ArrayBuffer;
-  rowBytes: number;
-}
-
-// 把一张快照读成紧排的 RGBA8888：BGRA 互换通道，其余格式交给 createPixelMap 转换。
-async function toRgba(pm: image.PixelMap, info: image.ImageInfo): Promise<RgbaBuffer> {
-  const buffer: ArrayBuffer = new ArrayBuffer(pm.getPixelBytesNumber());
-  await pm.readPixelsToBuffer(buffer);
-  const rowBytes: number = pm.getBytesNumberPerRow();
-  if (info.pixelFormat === image.PixelMapFormat.RGBA_8888) {
-    const rgba: RgbaBuffer = { buffer: buffer, rowBytes: rowBytes };
-    return rgba;
-  }
-  if (info.pixelFormat === image.PixelMapFormat.BGRA_8888) {
-    const bytes: Uint8Array = new Uint8Array(buffer);
-    for (let offset = 0; offset + 3 < bytes.length; offset += 4) {
-      const red: number = bytes[offset];
-      bytes[offset] = bytes[offset + 2];
-      bytes[offset + 2] = red;
-    }
-    const rgba: RgbaBuffer = { buffer: buffer, rowBytes: rowBytes };
-    return rgba;
-  }
-  const size: image.Size = { width: info.size.width, height: info.size.height };
-  const options: image.InitializationOptions = {
-    size: size,
-    srcPixelFormat: info.pixelFormat,
-    pixelFormat: image.PixelMapFormat.RGBA_8888,
-    editable: true,
-  };
-  const converted: image.PixelMap = await image.createPixelMap(buffer, options);
-  try {
-    const rgbaBuffer: ArrayBuffer = new ArrayBuffer(converted.getPixelBytesNumber());
-    await converted.readPixelsToBuffer(rgbaBuffer);
-    const rgba: RgbaBuffer = { buffer: rgbaBuffer, rowBytes: converted.getBytesNumberPerRow() };
-    return rgba;
-  } finally {
-    converted.release();
-  }
-}
-
-// 一张主窗口快照落成 cacheDir 里的原始 RGBA8888 文件，回给 native 读后删除。
-async function writeSnapshotFile(windowId: number, pm: image.PixelMap): Promise<SnapshotImage> {
-  const info: image.ImageInfo = await pm.getImageInfo();
-  const width: number = info.size.width;
-  const height: number = info.size.height;
-  let rgba: RgbaBuffer;
-  try {
-    rgba = await toRgba(pm, info);
-  } finally {
-    pm.release();
-  }
-  if (rgba.rowBytes % 4 !== 0) {
-    throw new Error(`窗口 ${windowId} 的快照行字节数 ${rgba.rowBytes} 不是 4 的倍数`);
-  }
-  const path: string = `${abilityContext().cacheDir}/sniplite-window-${windowId}.raw`;
-  const file: fs.File = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-  try {
-    const written: number = fs.writeSync(file.fd, rgba.buffer);
-    if (written !== rgba.buffer.byteLength) {
-      throw new Error(`窗口 ${windowId} 的快照只写出 ${written}/${rgba.buffer.byteLength} 字节`);
-    }
-  } finally {
-    fs.closeSync(file);
-  }
-  const row: SnapshotImage = {
-    windowId: windowId,
-    width: width,
-    height: height,
-    stride: rgba.rowBytes / 4,
-    path: path,
-  };
-  hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 快照已写出：%{public}s（%{public}d x %{public}d stride=%{public}d）',
-    windowId, path, width, height, rgba.rowBytes / 4);
-  return row;
-}
-
-// 按 windowIds 的顺序回每张快照；拿不到的那一项是 null。
-export async function snapshotWindows(windowIds: number[], useCache: boolean): Promise<WindowSnapshotResult> {
-  const config: window.WindowSnapshotConfiguration = { useCache: useCache };
-  const maps: Array<image.PixelMap | undefined> = await window.getMainWindowSnapshot(windowIds, config);
-  const images: Array<SnapshotImage | null> = [];
-  for (let index = 0; index < windowIds.length; index++) {
-    const pm: image.PixelMap | undefined = index < maps.length ? maps[index] : undefined;
-    if (pm === undefined) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, 'windowSnapshot：窗口 %{public}d 拿不到快照', windowIds[index]);
-      images.push(null);
-      continue;
-    }
-    images.push(await writeSnapshotFile(windowIds[index], pm));
-  }
-  const result: WindowSnapshotResult = { images: images };
-  return result;
 }
 
 // destroyWindow / setWindowRect / setWindowVisible / setWindowTopmost 的请求里共用的窗口编号字段。

@@ -16,6 +16,7 @@ Preferences	首选项...	偏好設定...	設定...	설정...	Préférences...	Ei
 sniplite Preferences	sniplite 首选项	sniplite 偏好設定	sniplite 設定	sniplite 설정	Préférences de sniplite	sniplite-Einstellungen	Ajustes de sniplite
 Keyboard Shortcuts	快捷键	快速鍵	ショートカットキー	단축키	Raccourcis clavier	Tastenkürzel	Atajos de teclado
 Disable Hotkeys	禁用快捷键	停用快速鍵	ホットキーを無効化	단축키 비활성화	Désactiver les raccourcis	Tastenkürzel deaktivieren	Desactivar atajos
+Enable Hotkeys	启用快捷键	啟用快速鍵	ホットキーを有効化	단축키 활성화	Activer les raccourcis	Tastenkürzel aktivieren	Activar atajos
 Quit	退出	結束	終了	종료	Quitter	Beenden	Salir
 Leave this capture?	确认退出本次截图？	確定要結束這次截圖嗎？	今回のキャプチャを終了しますか？	이번 캡처를 종료할까요?	Quitter cette capture ?	Diese Aufnahme beenden?	¿Salir de esta captura?
 No HDR frame was available. This image will be exported in SDR.	未获取到 HDR 画面，本次将输出 SDR 图片。	未取得 HDR 畫面，本次將輸出 SDR 圖片。	HDR フレームが取得できないため、SDR 画像として出力します。	HDR 프레임을 가져올 수 없어 SDR 이미지로 저장합니다.	Aucune image HDR disponible. L’image sera exportée en SDR.	Kein HDR-Bild verfügbar. Das Bild wird in SDR exportiert.	No hay fotogramas HDR disponibles. La imagen se exportará en SDR.

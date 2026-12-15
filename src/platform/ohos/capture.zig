@@ -221,12 +221,7 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 fn requestOverlays() void {
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {
-        var buffer: [160]u8 = undefined;
-        const json = std.fmt.bufPrint(&buffer, "{{\"role\":\"overlay\",\"displayId\":{d},\"immersive\":true,\"topmost\":true}}", .{frames[index].display_id}) catch {
-            std.log.err("屏幕 {d}: 覆盖窗请求 JSON 拼装失败", .{index});
-            continue;
-        };
-        if (!state.callHost("createWindow", json, overlayCreated, @ptrFromInt(index))) {
+        if (!state.sendCreateWindow("overlay", frames[index].display_id, null, true, true, overlayCreated, @ptrFromInt(index))) {
             std.log.err("屏幕 {d}: 发不出 createWindow op", .{index});
         }
     }
@@ -423,9 +418,7 @@ pub fn end() void {
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {
         if (frames[index].overlay_window != 0) {
-            var buffer: [64]u8 = undefined;
-            const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d}}}", .{frames[index].overlay_window}) catch "{}";
-            if (!state.callHost("destroyWindow", json, null, null)) {
+            if (!state.sendDestroyWindow(frames[index].overlay_window, null, null)) {
                 std.log.warn("屏幕 {d}: 发不出 destroyWindow op", .{index});
             }
         }
