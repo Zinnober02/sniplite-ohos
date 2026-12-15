@@ -195,6 +195,16 @@ fn exportHotkey(env: state.napi_env, info: state.napi_callback_info) callconv(.c
     return booleanValue(env, dispatched);
 }
 
+// action(command)：触发核心动作，编号见 core/action.zig 的 Action。
+fn exportAction(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "action", "读取参数失败");
+    if (args.count != 1) return throwError(env, "action", "参数为 (command)");
+    const command = readU32(env, args.values[0]) orelse return throwError(env, "action", "command 必须是非负整数");
+    const dispatched = platform.action(command);
+    if (!dispatched) std.log.warn("action: 动作 {d} 未派发（未启动或超出 {d} 个动作）", .{ command, platform.action_count });
+    return booleanValue(env, dispatched);
+}
+
 // textInput(text, composing)：composing 为真表示输入法的预编辑文本。
 fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "textInput", "读取参数失败");
@@ -244,6 +254,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("surfaceResized", exportSurfaceResized),
     method("windowReady", exportWindowReady),
     method("hotkey", exportHotkey),
+    method("action", exportAction),
     method("textInput", exportTextInput),
     method("hostResult", exportHostResult),
 };

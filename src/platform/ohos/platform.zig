@@ -21,6 +21,7 @@ extern "c" fn snip_core_shutdown() void;
 extern "c" fn snip_core_version() [*:0]const u8;
 extern "c" fn snip_core_on_hotkey(slot: u32) void;
 extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) void;
+extern "c" fn snip_core_on_action(action: c_int) void;
 
 const Timespec = extern struct {
     sec: i64,
@@ -74,6 +75,16 @@ pub fn hotkey(slot: u32) bool {
     if (!state.runtime.started) return false;
     if (slot >= hotkey_count) return false;
     snip_core_on_hotkey(slot);
+    return true;
+}
+
+// 核心动作：编号与 core/action.zig 的 Action 一致（0 到 15），ArkTS 侧的托盘菜单等走这里。
+pub const action_count: u32 = 16;
+
+pub fn action(command: u32) bool {
+    if (!state.runtime.started) return false;
+    if (command >= action_count) return false;
+    snip_core_on_action(@intCast(command));
     return true;
 }
 

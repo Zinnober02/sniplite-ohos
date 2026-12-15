@@ -43,7 +43,8 @@ struct Index {
   private coreStarted: boolean = false;
 
   aboutToAppear(): void {
-    const context = getContext(this) as common.UIAbilityContext;
+    // 页面所在窗口的上下文；getContext 已弃用，从 UIContext 取宿主上下文。
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     // 宿主对象：op 的分发在 T4 落地，当前核心的钩子都还是空的，不会发出 op。
     // 真收到了就按失败回复，不让 native 侧的请求悬着。
     const host: sniplite.Host = {

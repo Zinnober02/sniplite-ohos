@@ -36,6 +36,9 @@ export const windowReady: (windowId: number) => boolean;
 /** 全局快捷键按下；slot 取 0..10，含义见 core/action.zig 的 HotkeySlot。 */
 export const hotkey: (slot: number) => boolean;
 
+/** 触发核心动作；command 取 0..15，含义见 core/action.zig 的 Action。 */
+export const action: (command: number) => boolean;
+
 /** 输入法文本；composing 为真表示预编辑（未提交）文本。 */
 export const textInput: (text: string, composing: boolean) => boolean;
 
