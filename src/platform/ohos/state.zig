@@ -411,7 +411,8 @@ pub var present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, 
 // record_ui.zig 用缩放与屏幕尺寸摆放控制条，snap.zig 与 pins.zig 用 displayId、
 // 物理像素尺寸与覆盖窗编号。capture_end 时由 clearDisplayInfo 清空。
 
-pub const max_session_displays = 16;
+// 与核心的 snip_display_list_t 同一上限：display_infos 的下标对得上 snip_display_t。
+pub const max_session_displays = types.MAX_DISPLAYS;
 
 pub const DisplayInfo = struct {
     // OH 物理屏 id，供 OH_AVScreenCapture 的 displayId、SetCaptureArea 与
@@ -428,23 +429,22 @@ pub const DisplayInfo = struct {
 
 pub var display_infos: [max_session_displays]DisplayInfo = @splat(.{});
 
-// 抓屏侧枚举显示后调用：按显示序号登记。
-pub fn setDisplayInfo(index: i32, info: DisplayInfo) void {
-    if (index < 0 or index >= max_session_displays) {
+// 抓屏侧枚举显示后调用：按显示序号登记（下标与 snip_display_t 一致）。
+pub fn setDisplayInfo(index: usize, info: DisplayInfo) void {
+    if (index >= max_session_displays) {
         std.log.err("显示序号 {d} 超出登记表上限 {d}", .{ index, max_session_displays });
         return;
     }
-    const slot: usize = @intCast(index);
-    const overlay = display_infos[slot].overlay_window_id;
-    display_infos[slot] = info;
-    // 覆盖窗编号由 setDisplayOverlayWindow 单独更新，重建显示项时保留它。
-    if (info.overlay_window_id == 0 and overlay != 0) display_infos[slot].overlay_window_id = overlay;
+    const overlay = display_infos[index].overlay_window_id;
+    display_infos[index] = info;
+    // 覆盖窗编号可能先于显示项到达，重建显示项时保留它。
+    if (info.overlay_window_id == 0 and overlay != 0) display_infos[index].overlay_window_id = overlay;
 }
 
 // 覆盖窗建好或销毁后更新对应显示的覆盖窗编号。
-pub fn setDisplayOverlayWindow(index: i32, window_id: u32) void {
-    if (index < 0 or index >= max_session_displays) return;
-    display_infos[@intCast(index)].overlay_window_id = window_id;
+pub fn setDisplayOverlayWindow(index: usize, window_id: u32) void {
+    if (index >= max_session_displays) return;
+    display_infos[index].overlay_window_id = window_id;
 }
 
 // 抓屏结束时清空登记表。
