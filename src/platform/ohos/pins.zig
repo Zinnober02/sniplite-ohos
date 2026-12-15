@@ -330,22 +330,12 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
                 dropPin(t.slot);
                 return;
             }
-            var reply = state.parseReply(json) orelse {
+            const window_id = state.replyWindowId(json) orelse {
+                std.log.err("建窗结果里没有合法的 windowId：{s}", .{json});
                 dropPin(t.slot);
                 return;
             };
-            defer reply.deinit();
-            const window_id = reply.int("windowId") orelse {
-                std.log.err("建窗结果里没有 windowId：{s}", .{json});
-                dropPin(t.slot);
-                return;
-            };
-            if (window_id <= 0) {
-                std.log.err("建窗结果的 windowId 不合法：{d}", .{window_id});
-                dropPin(t.slot);
-                return;
-            }
-            pin.window_id = @intCast(window_id);
+            pin.window_id = window_id;
             pin.visible = !hidden;
             if (hidden) _ = sendVisible(t.slot, false);
             std.log.info("贴图窗已创建 windowId={d}，窗口矩形 [{d},{d},{d},{d}]，缩放 {d}%", .{

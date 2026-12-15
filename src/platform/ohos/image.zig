@@ -365,15 +365,12 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (!ok) {
         std.log.warn("savePath op 未成功: {s}", .{json});
         // 失败答复是 {"error": "...", "cancelled": true}；cancelled 表示用户自己取消，不必再报保存失败。
-        const ErrorReply = struct { cancelled: bool = false };
-        var error_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
-        defer error_arena.deinit();
-        const cancelled = if (std.json.parseFromSliceLeaky(ErrorReply, error_arena.allocator(), json, .{ .ignore_unknown_fields = true })) |failure|
-            failure.cancelled
-        else |err| blk: {
-            std.log.err("savePath 失败答复无法解析（{s}）: {s}", .{ @errorName(err), json });
-            break :blk false;
-        };
+        var cancelled = false;
+        if (state.parseReply(json)) |parsed_reply| {
+            var error_reply = parsed_reply;
+            defer error_reply.deinit();
+            cancelled = error_reply.boolean("cancelled") orelse false;
+        }
         if (!cancelled) notify("error", std.mem.span(snip_core_translate("Save failed")));
         removeTemp();
         if (save_done_handler) |handler| handler(false, save_done_ctx);

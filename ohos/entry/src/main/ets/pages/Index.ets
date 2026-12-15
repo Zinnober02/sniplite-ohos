@@ -58,25 +58,26 @@ struct Index {
       },
     };
     // 持久化目录授权要先激活，核心启动时才读得到上次选定的配置目录。
-    activatePersistedGrants(context).then(() => {
-      this.startCore(context, host);
-      this.attach();
-    }).catch((error: Object): void => {
+    const grantsReady: Promise<void> = activatePersistedGrants(context).then((): void => {}).catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '激活持久化目录授权失败：%{public}s', describeError(error));
-      this.startCore(context, host);
-      this.attach();
     });
     // 窗口与屏幕编号来自窗口属性；拿到以后再交 surface 与节点槽位。
-    window.getLastWindow(context).then((mainWindow: window.Window) => {
+    const windowReady: Promise<void> = window.getLastWindow(context).then((mainWindow: window.Window): void => {
       const entry: SnipWindow = registerMainWindow(mainWindow);
       setMainWindow(mainWindow);
       this.windowId = entry.windowId;
       this.displayId = entry.displayId;
       hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 %{public}d 在屏幕 %{public}d 上', this.windowId, this.displayId);
+    }).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '取主窗口失败：%{public}s', describeError(error));
+    });
+    // 核心启动要在授权激活之后，窗口就绪后再交付节点与收尾；启动后立刻截图依赖核心已经启动。
+    Promise.all([grantsReady, windowReady]).then((): Promise<void> => {
+      this.startCore(context, host);
       this.attach();
       return this.finishStartup(context);
     }).catch((error: Object): void => {
-      hilog.error(LOG_DOMAIN, LOG_TAG, '取主窗口失败：%{public}s', describeError(error));
+      hilog.error(LOG_DOMAIN, LOG_TAG, '启动流程失败：%{public}s', describeError(error));
     });
   }
 

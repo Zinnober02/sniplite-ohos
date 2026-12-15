@@ -158,20 +158,6 @@ fn createWindow(target: CreateTarget, rect: types.Rect) bool {
     return true;
 }
 
-fn windowIdFromJson(json: []const u8) ?u32 {
-    var reply = state.parseReply(json) orelse return null;
-    defer reply.deinit();
-    const id = reply.int("windowId") orelse {
-        std.log.err("createWindow 的答复里没有 windowId：{s}", .{json});
-        return null;
-    };
-    if (id <= 0 or id > std.math.maxInt(u32)) {
-        std.log.err("createWindow 给出的 windowId 不合法：{d}", .{id});
-        return null;
-    }
-    return @intCast(id);
-}
-
 fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     const target = targetOf(ctx) orelse {
         std.log.err("长截图建窗的请求上下文无效", .{});
@@ -191,7 +177,7 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         }
         return;
     }
-    const window_id = windowIdFromJson(json) orelse {
+    const window_id = state.replyWindowId(json) orelse {
         if (target == .toolbar) abortSession("长截图工具栏窗口编号无效");
         return;
     };

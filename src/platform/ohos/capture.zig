@@ -198,21 +198,15 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         std.log.err("屏幕 {d}: 建覆盖窗被拒绝：{s}", .{ index, json });
         return;
     }
-    const window_id = std.json.parseFromSlice(std.json.Value, gpa, json, .{}) catch {
-        std.log.err("屏幕 {d}: 覆盖窗答复不是合法 JSON：{s}", .{ index, json });
-        return;
-    };
-    defer window_id.deinit();
-    const object = window_id.value.object;
-    const entry = object.get("windowId") orelse {
-        std.log.err("屏幕 {d}: 覆盖窗答复里没有 windowId：{s}", .{ index, json });
+    const window_id = state.replyWindowId(json) orelse {
+        std.log.err("屏幕 {d}: 覆盖窗答复里没有合法的 windowId：{s}", .{ index, json });
         return;
     };
     if (index >= frame_count) {
         std.log.warn("屏幕 {d}: 覆盖窗答复到达时会话已经结束", .{index});
         return;
     }
-    frames[index].overlay_window = @intCast(entry.integer);
+    frames[index].overlay_window = window_id;
     state.display_infos[index].overlay_window_id = frames[index].overlay_window;
     std.log.info("屏幕 {d}: 覆盖窗 windowId={d}", .{ index, frames[index].overlay_window });
 }

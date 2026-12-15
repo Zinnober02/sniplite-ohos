@@ -262,8 +262,14 @@ pub fn pinsHidden() bool {
 
 // 设置页「启动后立刻截图」：权限确认之后由 ArkTS 调用一次，开启时派发抓图动作。
 pub fn startupCapture() bool {
-    if (!state.runtime.started) return false;
-    if (!snip_core_settings().open_capture) return false;
+    if (!state.runtime.started) {
+        std.log.warn("启动后立刻截图：核心还没有启动", .{});
+        return false;
+    }
+    if (!snip_core_settings().open_capture) {
+        std.log.info("启动后立刻截图：设置里没有开启", .{});
+        return false;
+    }
     snip_core_on_action(0);
     std.log.info("设置页：启动后立刻截图，已派发抓图动作", .{});
     return true;

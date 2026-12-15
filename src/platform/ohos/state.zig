@@ -258,6 +258,19 @@ pub const Reply = struct {
         };
     }
 
+    // 布尔字段；没有这个字段或它不是 JSON 布尔时返回 null。
+    pub fn boolean(self: Reply, key: []const u8) ?bool {
+        const object = switch (self.parsed.value) {
+            .object => |o| o,
+            else => return null,
+        };
+        const value = object.get(key) orelse return null;
+        return switch (value) {
+            .bool => |b| b,
+            else => null,
+        };
+    }
+
     // 字符串字段；没有这个字段或它不是字符串时返回 null。
     pub fn string(self: Reply, key: []const u8) ?[]const u8 {
         const object = switch (self.parsed.value) {
@@ -292,6 +305,15 @@ pub fn parseReply(json: []const u8) ?Reply {
         return null;
     };
     return .{ .parsed = parsed };
+}
+
+// 宿主答复里的 windowId：正整数且不超过 u32 上限；解析失败或字段不合法时返回 null。
+pub fn replyWindowId(json: []const u8) ?u32 {
+    var reply = parseReply(json) orelse return null;
+    defer reply.deinit();
+    const id = reply.int("windowId") orelse return null;
+    if (id <= 0 or id > std.math.maxInt(u32)) return null;
+    return @intCast(id);
 }
 
 // 从 JSON 对象值里取字符串字段。

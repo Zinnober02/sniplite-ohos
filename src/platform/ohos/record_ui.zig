@@ -182,21 +182,6 @@ fn hostCreateWindow() bool {
     return true;
 }
 
-fn windowIdFromJson(json: []const u8) ?u32 {
-    const parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, json, .{}) catch return null;
-    defer parsed.deinit();
-    switch (parsed.value) {
-        .object => |object| {
-            const value = object.get("windowId") orelse return null;
-            return switch (value) {
-                .integer => |n| if (n > 0 and n <= std.math.maxInt(u32)) @intCast(n) else null,
-                else => null,
-            };
-        },
-        else => return null,
-    }
-}
-
 fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     _ = ctx;
     if (!ui.active) return;
@@ -206,7 +191,7 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         cleanupUi();
         return;
     }
-    const window_id = windowIdFromJson(json) orelse {
+    const window_id = state.replyWindowId(json) orelse {
         std.log.err("createWindow 返回的 windowId 无法解析：{s}", .{json});
         notifyError("录屏控制条窗口编号无效");
         cleanupUi();
@@ -491,18 +476,11 @@ fn onSavePathResult(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 }
 
 fn openFdFromJson(json: []const u8) ?c_int {
-    const parsed = std.json.parseFromSlice(std.json.Value, std.heap.c_allocator, json, .{}) catch return null;
-    defer parsed.deinit();
-    switch (parsed.value) {
-        .object => |object| {
-            const value = object.get("fd") orelse return null;
-            return switch (value) {
-                .integer => |n| if (n >= 0 and n <= std.math.maxInt(c_int)) @intCast(n) else null,
-                else => null,
-            };
-        },
-        else => return null,
-    }
+    var reply = state.parseReply(json) orelse return null;
+    defer reply.deinit();
+    const fd = reply.int("fd") orelse return null;
+    if (fd < 0 or fd > std.math.maxInt(c_int)) return null;
+    return @intCast(fd);
 }
 
 fn requestSaveCopy(path: []const u8) void {

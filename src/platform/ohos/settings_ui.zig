@@ -261,17 +261,10 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
                 std.log.err("创建设置窗失败：{s}", .{json});
                 return;
             }
-            var reply = state.parseReply(json) orelse return;
-            defer reply.deinit();
-            const created = reply.int("windowId") orelse {
-                std.log.err("建窗结果里没有 windowId：{s}", .{json});
+            window_id = state.replyWindowId(json) orelse {
+                std.log.err("建窗结果里没有合法的 windowId：{s}", .{json});
                 return;
             };
-            if (created <= 0) {
-                std.log.err("建窗结果的 windowId 不合法：{d}", .{created});
-                return;
-            }
-            window_id = @intCast(created);
             visible = true;
             snip_core_prefs_set_click_support(true);
             std.log.info("设置窗已创建 windowId={d}，窗口矩形 [{d},{d},{d},{d}]", .{ window_id, frame.left, frame.top, frame.right, frame.bottom });
