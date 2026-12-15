@@ -19,6 +19,22 @@
     {
       "name": "permission_topmost_reason",
       "value": "让主窗口保持置顶"
+    },
+    {
+      "name": "permission_float_reason",
+      "value": "在桌面之上显示截图覆盖窗口与贴图窗口"
+    },
+    {
+      "name": "permission_control_reason",
+      "value": "长截图时向其他窗口注入滚动事件"
+    },
+    {
+      "name": "permission_pasteboard_reason",
+      "value": "从剪贴板读取图像与文字用于贴图"
+    },
+    {
+      "name": "permission_recording_reason",
+      "value": "录屏时持续采集屏幕画面且不重复弹出隐私提示"
     }
   ]
 }

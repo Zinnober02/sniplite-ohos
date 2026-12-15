@@ -10,9 +10,9 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    // 受限 ACL 的权限（SYSTEM_FLOAT_WINDOW、CONTROL_DEVICE、READ_PASTEBOARD、
-    // CUSTOM_SCREEN_RECORDING）要等 AGC 签发的调试 profile 的 acls.allowed-acls 里列出之后才能声明，
-    // 否则安装报 9568289。这里先只声明不需要 ACL 的两条，见 docs/ohos-napi-contract.md 与移植方案第 5 节。
+    // 受限 ACL 权限（SYSTEM_FLOAT_WINDOW、CONTROL_DEVICE、READ_PASTEBOARD、CUSTOM_SCREEN_RECORDING）
+    // 要等 AGC 签发并批准的调试 profile 的 acls.allowed-acls 列出之后才能声明，否则安装报 9568289。
+    // 申请流程见 docs/ohos-port-plan.md 第 5 节；拿到带 ACL 的 profile 后再补声明。
     "requestPermissions": [
       {
         "name": "ohos.permission.CUSTOM_SCREEN_CAPTURE",
