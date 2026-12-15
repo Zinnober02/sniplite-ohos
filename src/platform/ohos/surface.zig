@@ -75,6 +75,11 @@ pub const Surface = struct {
 
 var sink_warned: bool = false;
 
+// 核心重新启动时复位“提示过一次”的状态。
+pub fn reset() void {
+    sink_warned = false;
+}
+
 // 呈现方（compositor）还没有挂上时只提示一次，避免逐帧刷屏。
 fn warnSinkMissing() void {
     if (sink_warned) return;

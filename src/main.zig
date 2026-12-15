@@ -680,6 +680,18 @@ pub export fn snip_core_hotkey_label(slot: u32, out: *[32]u8) callconv(.c) void 
     out[value.len] = 0;
 }
 
+// Set one global hotkey from the platform (used to install platform-specific defaults).
+pub export fn snip_core_set_hotkey(slot: u32, text: [*:0]const u8) callconv(.c) bool {
+    const state = &(core_state orelse return false);
+    if (slot >= config.HOTKEY_COUNT) return false;
+    const label = std.mem.span(text);
+    if (label.len == 0 or label.len >= 32) return false;
+    if (config.Hotkey.parse(label) == null) return false;
+    state.cfg.set_hotkey(slot, label);
+    state.store();
+    return true;
+}
+
 // Save through the normal naming rules without presenting the editor.
 fn save_area(ctx: ?*anyopaque, _: i32, box: types.Rect, bgra: ?[*]const u32, png: ?[*]const u8, len: usize, _: actions.CaptureAction, _: bool) callconv(.c) bool {
     const state = &(core_state orelse return true);

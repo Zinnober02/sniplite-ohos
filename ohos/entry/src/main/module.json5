@@ -77,6 +77,17 @@
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": false
+      },
+      {
+        // 设置窗：独立的 Ability 主窗口，打开期间在 Dock 有图标（对齐 Windows 的偏好设置窗口）。
+        "name": "SettingsAbility",
+        "srcEntry": "./ets/entryability/SettingsAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "exported": false
       }
     ],
     "extensionAbilities": [

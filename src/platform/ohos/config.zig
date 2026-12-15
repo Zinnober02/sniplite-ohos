@@ -16,10 +16,23 @@ const file_name = "sniplite.ini";
 const posix = std.posix;
 const linux = std.os.linux;
 
+// 用户通过设置页选定的配置目录（绝对路径）；为空时用沙箱的 files 目录。
+var chosen_dir: [state.max_path]u8 = @splat(0);
+var chosen_dir_len: usize = 0;
+
+// 记录选定目录的文件，放在沙箱 files 目录里，与配置文件本身分开。
+const marker_name = "configdir";
+
+// 核心读取配置文件用的目录。
+pub fn activeDir() []const u8 {
+    if (chosen_dir_len > 0) return chosen_dir[0..chosen_dir_len];
+    return state.runtime.filesDir();
+}
+
 // 配置文件在沙箱里的绝对路径，返回长度（不含结尾的 0）。
 // 路径超出缓冲或核心尚未启动时返回 0。
 pub fn configPath(out_path: [*]u8, out_cap: usize) usize {
-    const dir = state.runtime.filesDir();
+    const dir = activeDir();
     if (dir.len == 0 or out_cap == 0) return 0;
     const text = std.fmt.bufPrint(out_path[0..out_cap], "{s}/{s}", .{ dir, file_name }) catch {
         std.log.err("配置路径超出 {d} 字节缓冲", .{out_cap});
@@ -79,6 +92,58 @@ pub fn configRead(path_z: [*:0]const u8, size: *usize) ?[*]u8 {
     return buffer;
 }
 
+// 原子写文件：先写同目录的 .tmp 文件，写满并 fsync 后改名覆盖。
+fn writeAtomic(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
+    const path = std.mem.span(path_z);
+    var temp_buffer: [state.max_path + 9]u8 = undefined;
+    const temp_text = std.fmt.bufPrint(temp_buffer[0 .. temp_buffer.len - 1], "{s}.tmp", .{path}) catch {
+        std.log.err("临时路径超出缓冲：{s}", .{path});
+        return false;
+    };
+    temp_buffer[temp_text.len] = 0;
+    const temp: [*:0]const u8 = @ptrCast(&temp_buffer);
+    const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true };
+    const fd = posix.openatZ(posix.AT.FDCWD, temp, flags, 0o600) catch |err| {
+        std.log.err("创建临时文件失败：{s}（{t}）", .{ std.mem.span(temp), err });
+        return false;
+    };
+    var written: usize = 0;
+    while (written < size) {
+        const rc = linux.write(fd, utf8 + written, size - written);
+        if (posix.errno(rc) != .SUCCESS) {
+            std.log.err("写临时文件失败：{s}（{s}）", .{ std.mem.span(temp), @tagName(posix.errno(rc)) });
+            _ = linux.close(fd);
+            _ = linux.unlink(temp);
+            return false;
+        }
+        if (rc == 0) {
+            std.log.err("写临时文件没有进展：{s}", .{std.mem.span(temp)});
+            _ = linux.close(fd);
+            _ = linux.unlink(temp);
+            return false;
+        }
+        written += rc;
+    }
+    if (posix.errno(linux.fsync(fd)) != .SUCCESS) {
+        std.log.err("文件 fsync 失败：{s}", .{std.mem.span(temp)});
+        _ = linux.close(fd);
+        _ = linux.unlink(temp);
+        return false;
+    }
+    if (posix.errno(linux.close(fd)) != .SUCCESS) {
+        std.log.err("关闭临时文件失败：{s}", .{std.mem.span(temp)});
+        _ = linux.unlink(temp);
+        return false;
+    }
+    if (posix.errno(linux.rename(temp, path_z)) != .SUCCESS) {
+        std.log.err("改名失败：{s} → {s}", .{ std.mem.span(temp), path });
+        _ = linux.unlink(temp);
+        return false;
+    }
+    std.log.info("已写入 {s}（{d} 字节）", .{ path, size });
+    return true;
+}
+
 // 原子替换配置文件：先写同目录的 .tmp 文件，写满并 fsync 后改名覆盖。
 pub fn configReplace(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
     const path = std.mem.span(path_z);
@@ -90,54 +155,160 @@ pub fn configReplace(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool
         std.log.err("写入内容超过 {d} 字节上限", .{limit});
         return false;
     }
-    var temp_buffer: [state.max_path + 9]u8 = undefined;
-    const temp_text = std.fmt.bufPrint(temp_buffer[0 .. temp_buffer.len - 1], "{s}.tmp", .{path}) catch {
-        std.log.err("配置文件的临时路径超出缓冲：{s}", .{path});
-        return false;
-    };
-    temp_buffer[temp_text.len] = 0;
-    const temp: [*:0]const u8 = @ptrCast(&temp_buffer);
-    const flags: linux.O = .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true };
-    const fd = posix.openatZ(posix.AT.FDCWD, temp, flags, 0o600) catch |err| {
-        std.log.err("创建临时配置文件失败：{s}（{t}）", .{ std.mem.span(temp), err });
-        return false;
-    };
-    var written: usize = 0;
-    while (written < size) {
-        const rc = linux.write(fd, utf8 + written, size - written);
-        if (posix.errno(rc) != .SUCCESS) {
-            std.log.err("写临时配置文件失败：{s}（{s}）", .{ std.mem.span(temp), @tagName(posix.errno(rc)) });
-            _ = linux.close(fd);
-            _ = linux.unlink(temp);
-            return false;
-        }
-        if (rc == 0) {
-            std.log.err("写临时配置文件没有进展：{s}", .{std.mem.span(temp)});
-            _ = linux.close(fd);
-            _ = linux.unlink(temp);
-            return false;
-        }
-        written += rc;
-    }
-    if (posix.errno(linux.fsync(fd)) != .SUCCESS) {
-        std.log.err("配置文件 fsync 失败：{s}", .{std.mem.span(temp)});
-        _ = linux.close(fd);
-        _ = linux.unlink(temp);
-        return false;
-    }
-    if (posix.errno(linux.close(fd)) != .SUCCESS) {
-        std.log.err("关闭临时配置文件失败：{s}", .{std.mem.span(temp)});
-        _ = linux.unlink(temp);
-        return false;
-    }
-    if (posix.errno(linux.rename(temp, path_z)) != .SUCCESS) {
-        std.log.err("改名配置文件失败：{s} → {s}", .{ std.mem.span(temp), path });
-        _ = linux.unlink(temp);
-        return false;
-    }
-    std.log.info("已写入配置文件 {s}（{d} 字节）", .{ path, size });
+    if (!writeAtomic(path_z, utf8, size)) return false;
     // 设置已经写回文件：平台层借此把新的全局快捷键表发给 ArkTS（改键重启后生效）。
     if (state.after_config_replace) |notify| notify();
+    return true;
+}
+
+// ---- 配置目录切换 ---------------------------------------------------------
+
+extern "c" fn snip_core_config_valid(utf8: [*]const u8, size: usize) bool;
+extern "c" fn snip_core_reload_config() void;
+
+// 把目录与文件名拼成以 0 结尾的绝对路径。
+fn joinPath(buffer: *[state.max_path + 32]u8, dir: []const u8, name: []const u8) ?[*:0]const u8 {
+    const text = std.fmt.bufPrint(buffer[0 .. buffer.len - 1], "{s}/{s}", .{ dir, name }) catch {
+        std.log.err("路径超出缓冲：{s}/{s}", .{ dir, name });
+        return null;
+    };
+    buffer[text.len] = 0;
+    return @ptrCast(buffer);
+}
+
+// 目录存在并可打开。
+fn dirUsable(dir: []const u8) bool {
+    if (dir.len == 0 or dir.len >= state.max_path) return false;
+    var buffer: [state.max_path]u8 = @splat(0);
+    @memcpy(buffer[0..dir.len], dir);
+    const dir_z: [*:0]const u8 = @ptrCast(&buffer);
+    const fd = posix.openatZ(posix.AT.FDCWD, dir_z, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0) catch return false;
+    _ = linux.close(fd);
+    return true;
+}
+
+// 启动时读出上次选定的配置目录；标记文件缺失或无效时用默认的沙箱目录。
+pub fn init() void {
+    chosen_dir_len = 0;
+    const files_dir = state.runtime.filesDir();
+    if (files_dir.len == 0) return;
+    var marker_buffer: [state.max_path + 32]u8 = undefined;
+    const marker = joinPath(&marker_buffer, files_dir, marker_name) orelse return;
+    const fd = posix.openatZ(posix.AT.FDCWD, marker, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch |err| switch (err) {
+        error.FileNotFound => return,
+        else => {
+            std.log.warn("打开配置目录标记失败：{t}", .{err});
+            return;
+        },
+    };
+    defer _ = linux.close(fd);
+    var buffer: [state.max_path]u8 = undefined;
+    const n = posix.read(fd, &buffer) catch |err| {
+        std.log.warn("读取配置目录标记失败：{t}", .{err});
+        return;
+    };
+    var end = n;
+    while (end > 0 and (buffer[end - 1] == '\n' or buffer[end - 1] == '\r' or buffer[end - 1] == ' ')) end -= 1;
+    if (end == 0 or end >= state.max_path or buffer[0] != '/') {
+        std.log.warn("配置目录标记内容无效，使用默认沙箱目录", .{});
+        return;
+    }
+    if (!dirUsable(buffer[0..end])) {
+        std.log.warn("选定的配置目录不可访问，使用默认沙箱目录：{s}", .{buffer[0..end]});
+        return;
+    }
+    @memcpy(chosen_dir[0..end], buffer[0..end]);
+    chosen_dir[end] = 0;
+    chosen_dir_len = end;
+}
+
+// 把当前配置文件的内容写到目标配置文件：设置每次改动都已写回文件，直接复制即可。
+fn writeSnapshot(ini_z: [*:0]const u8) bool {
+    var current_buffer: [state.max_path + 32]u8 = undefined;
+    const current = joinPath(&current_buffer, activeDir(), file_name) orelse return false;
+    var size: usize = 0;
+    const bytes = configRead(current, &size) orelse {
+        std.log.err("读取当前配置失败：{s}", .{std.mem.span(current)});
+        return false;
+    };
+    defer std.c.free(bytes);
+    if (size > limit) {
+        std.log.err("当前配置文件超过 {d} 字节上限", .{limit});
+        return false;
+    }
+    return writeAtomic(ini_z, bytes, size);
+}
+
+// 目标配置已存在且内容合法时沿用，否则把当前配置快照写过去。
+fn prepareDirectory(ini_z: [*:0]const u8) bool {
+    const existing = posix.openatZ(posix.AT.FDCWD, ini_z, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch |err| switch (err) {
+        error.FileNotFound => return writeSnapshot(ini_z),
+        else => {
+            std.log.err("检查目标配置失败：{s}（{t}）", .{ std.mem.span(ini_z), err });
+            return false;
+        },
+    };
+    const capacity = limit + 1;
+    const buffer = heapAlloc(capacity) orelse {
+        _ = linux.close(existing);
+        return false;
+    };
+    defer std.c.free(buffer);
+    var used: usize = 0;
+    while (used < capacity) {
+        const n = posix.read(existing, buffer[used..capacity]) catch |err| {
+            _ = linux.close(existing);
+            std.log.err("读取目标配置失败：{t}", .{err});
+            return false;
+        };
+        if (n == 0) break;
+        used += n;
+    }
+    _ = linux.close(existing);
+    if (used <= limit and snip_core_config_valid(buffer, used)) return true;
+    std.log.warn("目标配置内容无效，写入当前配置：{s}", .{std.mem.span(ini_z)});
+    return writeSnapshot(ini_z);
+}
+
+// 切换配置目录：选默认沙箱目录时清掉标记；选其它目录时沿用目标配置或把当前配置带过去。
+pub fn useConfigDirectory(path: []const u8) bool {
+    const files_dir = state.runtime.filesDir();
+    if (files_dir.len == 0 or path.len == 0 or path.len >= state.max_path or path[0] != '/') {
+        std.log.err("配置目录非法：{s}", .{path});
+        return false;
+    }
+    var trimmed = path;
+    while (trimmed.len > 1 and trimmed[trimmed.len - 1] == '/') trimmed = trimmed[0 .. trimmed.len - 1];
+    if (!dirUsable(trimmed)) {
+        std.log.err("配置目录不可访问：{s}", .{trimmed});
+        return false;
+    }
+    var marker_buffer: [state.max_path + 32]u8 = undefined;
+    const marker = joinPath(&marker_buffer, files_dir, marker_name) orelse return false;
+    if (std.mem.eql(u8, trimmed, files_dir)) {
+        if (chosen_dir_len == 0) return true;
+        if (posix.errno(linux.unlink(marker)) != .SUCCESS) {
+            std.log.err("删除配置目录标记失败：{s}", .{std.mem.span(marker)});
+            return false;
+        }
+        chosen_dir_len = 0;
+        @memset(chosen_dir[0..], 0);
+        snip_core_reload_config();
+        std.log.info("配置目录改回 {s}", .{files_dir});
+        return true;
+    }
+    var ini_buffer: [state.max_path + 32]u8 = undefined;
+    const ini = joinPath(&ini_buffer, trimmed, file_name) orelse return false;
+    if (!prepareDirectory(ini)) return false;
+    if (!writeAtomic(marker, trimmed.ptr, trimmed.len)) {
+        std.log.err("写入配置目录标记失败：{s}", .{std.mem.span(marker)});
+        return false;
+    }
+    @memcpy(chosen_dir[0..trimmed.len], trimmed);
+    chosen_dir[trimmed.len] = 0;
+    chosen_dir_len = trimmed.len;
+    snip_core_reload_config();
+    std.log.info("配置目录改为 {s}", .{trimmed});
     return true;
 }
 

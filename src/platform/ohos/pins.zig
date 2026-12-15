@@ -3,14 +3,14 @@
 //
 // 贴图窗：经 host op createWindow(role=pin) 让 ArkTS 建 TYPE_FLOAT 窗口，
 // 图像按窗口尺寸做变换与缩放（核心 capture/pin.zig 的变换与缩放），像素经
-// surface.zig 提交到窗口的 XComponent surface；窗口的移动、缩放、显隐与销毁
+// compositor 的 paint 回调整帧交给交换链；窗口的移动、缩放、显隐与销毁
 // 同样走 host op。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
-const surface = @import("surface.zig");
+const compositor = @import("compositor.zig");
 const sys = @import("sys.zig");
 // 文字卡片贴图用 text.zig 的排版与画布绘制能力。
 const text = @import("text.zig");
@@ -90,13 +90,6 @@ const Pin = struct {
     frame: types.Rect = .{},
     topmost: bool = false,
     visible: bool = true,
-    surf: ?surface.Surface = null,
-    // 最近一次 surfaceResized 报的尺寸。
-    surface_size: types.Size = .{},
-    // 提交给窗口的帧缓冲，尺寸随窗口变化。
-    frame_buffer: []u32 = &.{},
-    frame_w: i32 = 0,
-    frame_h: i32 = 0,
     // 拖动状态。
     drag: enum { none, move, resize } = .none,
     drag_start: types.Point = .{},
@@ -112,20 +105,11 @@ const Pin = struct {
 
 var pins: [max_pins]?Pin = @splat(null);
 
-// 还没有对应贴图的 surface：ArkTS 可能在建窗答复之前就交出 surface。
-const PendingSurface = struct { window_id: u32, surf: surface.Surface };
-var pending_surfaces: [max_pins]?PendingSurface = @splat(null);
-
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
 
-// 正在把帧交给呈现方：present 内部会回调帧驱动，重入时直接返回。
-var presenting: bool = false;
-
 fn freePin(pin: *Pin) void {
-    if (pin.frame_buffer.len != 0) allocator.free(pin.frame_buffer);
     if (pin.image.len != 0) allocator.free(pin.image);
-    if (pin.surf) |*s| s.detach();
     pin.* = .{};
 }
 
@@ -138,15 +122,6 @@ fn findSlotByWindow(window_id: u32) ?usize {
     for (&pins, 0..) |*entry, slot| {
         const pin = entry.* orelse continue;
         if (pin.window_id == window_id and window_id != 0) return slot;
-    }
-    return null;
-}
-
-fn findSlotBySurface(surface_id: []const u8) ?usize {
-    for (&pins, 0..) |*entry, slot| {
-        const pin = entry.* orelse continue;
-        const attached = pin.surf orelse continue;
-        if (attached.matches(surface_id)) return slot;
     }
     return null;
 }
@@ -211,47 +186,11 @@ fn keepReachable(pin: *const Pin, frame: types.Rect) types.Rect {
 
 // ---- 渲染 -----------------------------------------------------------------
 
-// 窗口的帧尺寸：优先用 surface 报的尺寸，没有就用窗口矩形。
-fn frameSizeOf(pin: *const Pin) types.Size {
-    if (pin.surface_size.width > 0 and pin.surface_size.height > 0) return pin.surface_size;
-    return .{ .width = pin.frame.width(), .height = pin.frame.height() };
-}
-
-// 准备帧缓冲并把图像缩放到窗口尺寸，然后提交给 surface。
-fn render(slot: usize) bool {
-    if (presenting) return false;
-    const pin = if (pins[slot]) |*p| p else return false;
-    if (!pin.visible) return false;
-    const s = if (pin.surf) |*attached| attached else return false;
-    const size = frameSizeOf(pin);
-    if (size.width <= 0 or size.height <= 0) {
-        std.log.debug("贴图 {d} 还没有可用的窗口尺寸", .{slot});
-        return false;
-    }
-    const needed: usize = @as(usize, @intCast(size.width)) * @as(usize, @intCast(size.height));
-    if (needed > max_frame_pixels) {
-        std.log.err("贴图帧 {d}x{d} 超出 {d} 像素上限", .{ size.width, size.height, max_frame_pixels });
-        return false;
-    }
-    if (pin.frame_buffer.len < needed) {
-        const grown = allocator.alloc(u32, needed) catch {
-            std.log.err("分配贴图帧缓冲 {d} 像素失败", .{needed});
-            return false;
-        };
-        if (pin.frame_buffer.len != 0) allocator.free(pin.frame_buffer);
-        pin.frame_buffer = grown;
-    }
-    pin.frame_w = size.width;
-    pin.frame_h = size.height;
-    const dst = pin.frame_buffer[0..needed];
-    scaleInto(dst, size.width, size.height, pin.image, pin.width, pin.height);
-    presenting = true;
-    defer presenting = false;
-    if (!s.present(dst, @intCast(size.width), @intCast(size.height))) {
-        std.log.err("贴图 {d} 提交 {d}x{d} 帧失败", .{ slot, size.width, size.height });
-        return false;
-    }
-    return true;
+// 贴图内容或几何变了：让 compositor 按 paint 回调重画并呈现这个窗口。
+fn refreshSlot(slot: usize) void {
+    const pin = if (pins[slot]) |*p| p else return;
+    if (pin.window_id == 0 or !pin.visible) return;
+    compositor.refreshWindow(pin.window_id);
 }
 
 // 把原图缩放到目标尺寸：尺寸相同直接拷贝，其余按双线性抽样。
@@ -435,7 +374,6 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
             std.log.info("贴图窗已创建 windowId={d}，窗口矩形 [{d},{d},{d},{d}]，缩放 {d}%", .{
                 pin.window_id, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom, @as(i32, @intFromFloat(@round(pin.zoom * 100.0))),
             });
-            adoptPendingSurface(t.slot);
         },
         .destroy_window => {
             if (!ok) std.log.err("销毁贴图窗失败：{s}", .{json});
@@ -534,7 +472,7 @@ pub fn pinToggleAll(_: ?*anyopaque) callconv(.c) void {
         pin.visible = !hidden;
         _ = sendVisible(slot, pin.visible);
         if (pin.visible) {
-            _ = render(slot);
+            refreshSlot(slot);
         }
     }
     if (hidden) {
@@ -553,7 +491,6 @@ pub fn pinCloseAll(_: ?*anyopaque) callconv(.c) void {
         dropPin(slot);
         closed += 1;
     }
-    clearPendingSurfaces();
     hidden = false;
     std.log.info("已关闭 {d} 个贴图窗", .{closed});
 }
@@ -827,97 +764,12 @@ fn topmostWindow(display: Display) ?types.Rect {
     };
 }
 
-// ---- surface 生命周期（platform.zig 按 kind 分派） --------------------------
-
-// ArkTS 交出贴图窗的 surface：接上后立刻出第一帧。
-pub fn attachSurface(surface_id: []const u8, window_id: u32) bool {
-    const attached = surface.Surface.attach(surface_id) orelse return false;
-    if (findSlotByWindow(window_id)) |slot| {
-        if (pins[slot]) |*pin| {
-            if (pin.surf) |*old| old.detach();
-            pin.surf = attached;
-            std.log.info("贴图 {d} 接到 surface {s}（windowId={d}）", .{ slot, surface_id, window_id });
-            _ = render(slot);
-            return true;
-        }
-    }
-    // 建窗答复还没到，先存着，等 windowId 到手再接。
-    if (storePendingSurface(window_id, attached)) return true;
-    var stale = attached;
-    stale.detach();
-    std.log.err("贴图 surface {s} 找不到对应的贴图窗 windowId={d}", .{ surface_id, window_id });
-    return false;
-}
-
-fn storePendingSurface(window_id: u32, attached: surface.Surface) bool {
-    for (&pending_surfaces) |*entry| {
-        if (entry.* != null) continue;
-        entry.* = .{ .window_id = window_id, .surf = attached };
-        return true;
-    }
-    return false;
-}
-
-fn clearPendingSurfaces() void {
-    for (&pending_surfaces) |*entry| {
-        if (entry.*) |*pending| pending.surf.detach();
-        entry.* = null;
-    }
-}
-
-// 贴图的 windowId 到手后，把提前交来的 surface 接上。
-fn adoptPendingSurface(slot: usize) void {
-    const pin = if (pins[slot]) |*p| p else return;
-    if (pin.window_id == 0 or pin.surf != null) return;
-    for (&pending_surfaces) |*entry| {
-        const pending = entry.* orelse continue;
-        if (pending.window_id != pin.window_id) continue;
-        pin.surf = pending.surf;
-        entry.* = null;
-        _ = render(slot);
-        return;
-    }
-}
-
-// ArkTS 销毁贴图窗的页面：释放对应的原生窗口。
-pub fn detachSurface(surface_id: []const u8) bool {
-    if (findSlotBySurface(surface_id)) |slot| {
-        const pin = if (pins[slot]) |*open| open else return false;
-        if (pin.surf) |*s| s.detach();
-        pin.surf = null;
-        return true;
-    }
-    for (&pending_surfaces) |*entry| {
-        const pending = if (entry.*) |*held| held else continue;
-        if (!pending.surf.matches(surface_id)) continue;
-        pending.surf.detach();
-        entry.* = null;
-        return true;
-    }
-    return false;
-}
-
-// 贴图窗的 surface 尺寸变化：按新尺寸重画一帧。
-pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    const slot = findSlotBySurface(surface_id) orelse return false;
-    const pin = if (pins[slot]) |*p| p else return false;
-    pin.surface_size = .{ .width = @intCast(width), .height = @intCast(height) };
-    return render(slot);
-}
-
-
 // ---- 贴图窗的输入（input.zig 按窗口种类转过来） -----------------------------
 
 // 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
+// 交换链尺寸变化后合成器会按新尺寸重画并呈现，paint 回调里直接取传入的宽高。
 pub fn windowHandlers() state.WindowHandlers {
-    return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed, .resized = onResizeDispatch };
-}
-
-// 交换链尺寸变化：按新尺寸重画一帧。
-fn onResizeDispatch(_: []const u8, window: u32, surface_id: []const u8, width: i32, height: i32) void {
-    if (width <= 0 or height <= 0) return;
-    if (findSlotByWindow(window) == null) return;
-    _ = surfaceResized(surface_id, @intCast(width), @intCast(height));
+    return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
 }
 
 // 这个窗口编号是否是某个贴图窗。
@@ -1073,7 +925,7 @@ fn zoomTo(slot: usize, requested: f32, anchor: types.Point) void {
     pin.frame = keepReachable(pin, pin.frame);
     // 窗口矩形与帧内容一起更新。
     _ = sendRect(slot);
-    _ = render(slot);
+    refreshSlot(slot);
 }
 
 // 键盘：Esc 关闭，空格进入编辑，其他按键交给核心的贴图快捷键表。
@@ -1204,7 +1056,7 @@ pub fn transformPin(window_id: u32, op: u32) bool {
     const top = center_y - @divTrunc(sized.height(), 2);
     pin.frame = keepReachable(pin, .{ .left = left, .top = top, .right = left + sized.width(), .bottom = top + sized.height() });
     _ = sendRect(slot);
-    _ = render(slot);
+    refreshSlot(slot);
     return true;
 }
 
@@ -1238,7 +1090,6 @@ pub fn shutdown() void {
         if (entry.* == null) continue;
         dropPin(slot);
     }
-    clearPendingSurfaces();
     hidden = false;
 }
 

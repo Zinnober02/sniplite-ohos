@@ -561,7 +561,8 @@ fn dispatchAxis(index: usize, event: ?*anyopaque) void {
     const vertical = OH_ArkUI_AxisEvent_GetVerticalAxisValue(event);
     const horizontal = OH_ArkUI_AxisEvent_GetHorizontalAxisValue(event);
     if (vertical == 0.0 and horizontal == 0.0) return;
-    const delta: f32 = if (vertical != 0.0) @floatCast(vertical) else @floatCast(horizontal);
+    // 鸿蒙的轴值与核心、另外两平台的约定相反：核心以向上滚动为正（Windows 的滚轮前滚、macOS 的 scrollingDeltaY 都为正）。
+    const delta: f32 = -@as(f32, if (vertical != 0.0) @floatCast(vertical) else @floatCast(horizontal));
     compositor.onPointer(
         index,
         .wheel,

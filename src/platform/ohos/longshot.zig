@@ -11,6 +11,8 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const ui_thread = @import("ui_thread.zig");
+// 界面（工具栏、预览条、导出与退出确认）在 longshot_ui.zig；本文件只管采集与滚轮注入。
+const longshot_ui = @import("longshot_ui.zig");
 
 // ---- 核心导出的 C ABI ------------------------------------------------------
 
@@ -792,13 +794,9 @@ pub fn begin(display_id: u64, region: types.Rect, as_probe: bool, listener: List
     return true;
 }
 
-// snip_platform_t.long_capture_start 钩子：按显示序号找 OH 物理屏 id 后开始采集。
+// snip_platform_t.long_capture_start 钩子：按显示序号找 OH 物理屏 id 后建出界面并开始采集。
 pub fn start(_: ?*anyopaque, display_index: i32, region: types.Rect) callconv(.c) bool {
-    const info = state.displayInfo(display_index) orelse {
-        std.log.err("long_capture_start: display_index {d} 未登记，无法确定 OH 物理屏 id", .{display_index});
-        return false;
-    };
-    return begin(info.id, region, false, .{});
+    return longshot_ui.start(display_index, region);
 }
 
 // 结束会话。cancel_core 为真时同时取消核心的 stitcher。
@@ -850,7 +848,8 @@ pub fn probe(display_id: u64, left: i32, top: i32, right: i32, bottom: i32) bool
     return true;
 }
 
-// 关闭进程时停掉采集与滚动线程（platform.stop 调用）。
+// 关闭进程时停掉采集与滚动线程，并让界面收回窗口与状态（platform.stop 调用）。
 pub fn shutdown() void {
     if (session.active) stopSession(true);
+    longshot_ui.shutdown();
 }

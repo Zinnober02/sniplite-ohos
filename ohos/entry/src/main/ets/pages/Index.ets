@@ -17,7 +17,8 @@ import {
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
 import { ensureScreenCapturePermission } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
-import { registerDefaultHotkeys, unregisterAllHotkeys } from '../common/hotkeys';
+import { unregisterAllHotkeys } from '../common/hotkeys';
+import { activatePersistedGrants } from '../common/pickers';
 import { applyStatusBar, noteTrayPresent, refreshTrayMenu, wireTrayListeners } from '../common/statusbar';
 import {
   SnipWindow,
@@ -56,31 +57,15 @@ struct Index {
         dispatchHostOp(op, json, id);
       },
     };
-    this.coreStarted = sniplite.start(host);
-    if (this.coreStarted) {
-      hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
-      // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
-      sniplite.setSystem(systemLanguageId(), systemDark());
-      noteCoreStarted();
-      // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
-      noteTrayPresent();
-      wireTrayListeners();
-      refreshTrayMenu();
-      // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
-      setActionSink((command: number): void => {
-        const dispatched: boolean = sniplite.action(command);
-        if (dispatched) {
-          hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
-        } else {
-          hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
-        }
-      });
-      registerDefaultHotkeys().catch((error: Object): void => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '注册默认全局快捷键失败：%{public}s', describeError(error));
-      });
-    } else {
-      hilog.error(LOG_DOMAIN, LOG_TAG, 'sniplite.start 失败：核心没有初始化');
-    }
+    // 持久化目录授权要先激活，核心启动时才读得到上次选定的配置目录。
+    activatePersistedGrants(context).then(() => {
+      this.startCore(context, host);
+      this.attach();
+    }).catch((error: Object): void => {
+      hilog.error(LOG_DOMAIN, LOG_TAG, '激活持久化目录授权失败：%{public}s', describeError(error));
+      this.startCore(context, host);
+      this.attach();
+    });
     // 窗口与屏幕编号来自窗口属性；拿到以后再交 surface 与节点槽位。
     window.getLastWindow(context).then((mainWindow: window.Window) => {
       const entry: SnipWindow = registerMainWindow(mainWindow);
@@ -95,10 +80,39 @@ struct Index {
     });
   }
 
+  // 启动核心：装 host op 受理处、语言与主题、托盘监听、动作派发、全局快捷键。
+  private startCore(context: common.UIAbilityContext, host: sniplite.Host): void {
+    this.coreStarted = sniplite.start(host);
+    if (!this.coreStarted) {
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'sniplite.start 失败：核心没有初始化');
+      return;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.start 成功');
+    // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
+    sniplite.setSystem(systemLanguageId(), systemDark());
+    noteCoreStarted();
+    // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
+    noteTrayPresent();
+    wireTrayListeners();
+    refreshTrayMenu();
+    // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
+    setActionSink((command: number): void => {
+      const dispatched: boolean = sniplite.action(command);
+      if (dispatched) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
+      } else {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
+      }
+    });
+  }
+
   // 启动顺序：先申请 CUSTOM_SCREEN_CAPTURE（没有就弹权限窗口），再最小化主窗口，最后给一条启动提示。
   private async finishStartup(context: common.UIAbilityContext): Promise<void> {
     const captureGranted: boolean = await ensureScreenCapturePermission(context);
     this.hideMainWindow();
+    if (captureGranted && sniplite.startupCapture()) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '设置页：启动后立刻截图已派发');
+    }
     this.showStartupToast(captureGranted);
   }
 

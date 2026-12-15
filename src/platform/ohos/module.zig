@@ -334,6 +334,21 @@ fn exportLongProbe(env: state.napi_env, info: state.napi_callback_info) callconv
     return booleanValue(env, longshot.probe(@as(u64, display_id), left, top, right, bottom));
 }
 
+// openSettingsPage(page)：打开设置窗并切到指定页签。
+fn exportOpenSettingsPage(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "openSettingsPage", "读取参数失败");
+    if (args.count != 1) return throwError(env, "openSettingsPage", "参数为 (page)");
+    const page = readU32(env, args.values[0]) orelse return throwError(env, "openSettingsPage", "page 必须是非负整数");
+    return booleanValue(env, platform.openSettingsPage(page));
+}
+
+// startupCapture()：设置页「启动后立刻截图」开着时派发抓图动作。
+fn exportStartupCapture(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "startupCapture", "读取参数失败");
+    if (args.count != 0) return throwError(env, "startupCapture", "参数为空");
+    return booleanValue(env, platform.startupCapture());
+}
+
 // ---- 模块注册 -------------------------------------------------------------
 
 fn method(comptime name: [*:0]const u8, comptime callback: state.napi_callback) state.napi_property_descriptor {
@@ -365,6 +380,8 @@ const export_table = [_]state.napi_property_descriptor{
     method("translate", exportTranslate),
     method("pinLabel", exportPinLabel),
     method("setSystem", exportSetSystem),
+    method("openSettingsPage", exportOpenSettingsPage),
+    method("startupCapture", exportStartupCapture),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),
     method("longProbe", exportLongProbe),

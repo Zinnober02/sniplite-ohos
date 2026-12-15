@@ -63,6 +63,12 @@ function answer(id: number, ok: boolean, json: string): void {
   }
 }
 
+// 没有附加字段的成功结果。
+function emptyResult(): EmptyResult {
+  const done: EmptyResult = {};
+  return done;
+}
+
 function showToast(text: string): void {
   if (!hasUiContext()) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'notify：UIContext 还没有就绪，提示只写进 hilog');
@@ -89,8 +95,9 @@ function handleNotification(op: string, json: string): void {
   const request: JsonObject = parseJsonObject(json, op);
   if (op === 'imeCaret') {
     const displayId: number = intField(request, 'displayId', op);
-    const rect: number[] = rectField(request, 'rect', op);
     const visible: boolean = boolField(request, 'visible', op);
+    // 收回光标时核心给的是空矩形，不需要校验宽高。
+    const rect: number[] = visible ? rectField(request, 'rect', op) : [0, 0, 0, 0];
     // windowId 是可选的：设置窗等指定窗口的输入法节点，省略时按屏幕挑承载页面。
     const requestedWindow: number | undefined = optionalIntField(request, 'windowId', op);
     const windowId: number = requestedWindow === undefined ? 0 : requestedWindow;
@@ -162,8 +169,7 @@ async function runRequest(op: string, json: string): Promise<Object> {
     const url: string = stringField(request, 'url', op);
     const want: Want = { action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url };
     await openWithSystem(want, `openLink ${url}`);
-    const done: EmptyResult = {};
-    return done;
+    return emptyResult();
   }
   if (op === 'openPath') {
     const path: string = stringField(request, 'path', op);
@@ -180,8 +186,7 @@ async function runRequest(op: string, json: string): Promise<Object> {
       const want: Want = { action: 'ohos.want.action.viewData', uri: uri, flags: flags };
       await openWithSystem(want, `openPath ${path}`);
     }
-    const done: EmptyResult = {};
-    return done;
+    return emptyResult();
   }
   if (op === 'createWindow') {
     const created: SnipWindow = await createWindowFromRequest(request, op);
@@ -190,29 +195,25 @@ async function runRequest(op: string, json: string): Promise<Object> {
   }
   if (op === 'destroyWindow') {
     await destroyWindow(windowIdField(request, op), op);
-    const result: EmptyResult = {};
-    return result;
+    return emptyResult();
   }
   if (op === 'setWindowRect') {
     const windowId: number = windowIdField(request, op);
     const rect: number[] = rectField(request, 'rect', op);
     await setWindowRect(windowId, rect, op);
-    const result: EmptyResult = {};
-    return result;
+    return emptyResult();
   }
   if (op === 'setWindowVisible') {
     const windowId: number = windowIdField(request, op);
     const visible: boolean = boolField(request, 'visible', op);
     await setWindowVisible(windowId, visible, op);
-    const result: EmptyResult = {};
-    return result;
+    return emptyResult();
   }
   if (op === 'setWindowTopmost') {
     const windowId: number = windowIdField(request, op);
     const topmost: boolean = boolField(request, 'topmost', op);
     await setWindowTopmost(windowId, topmost, op);
-    const result: EmptyResult = {};
-    return result;
+    return emptyResult();
   }
   if (op === 'savePath') {
     const requested: string | undefined = optionalStringField(request, 'suggestedName', op);
@@ -265,7 +266,8 @@ async function runRequest(op: string, json: string): Promise<Object> {
   throw new Error(`unknown op: ${op}`);
 }
 
-// 交给 native 的 host 对象调用的入口。通知类 op 的 id 是 0；异步 op 的 id 为正整数。
+// 交给 native 的 host 对象调用的入口。请求编号 0 表示发起方不需要结果（通知类 op，或
+// 不关心成败的窗口操作）；正整数表示异步 op，完成或失败时用 hostResult 回复。
 export function dispatchHostOp(op: string, json: string, id: number): void {
   if (isNotification(op)) {
     if (id !== 0) {
@@ -278,17 +280,17 @@ export function dispatchHostOp(op: string, json: string, id: number): void {
     }
     return;
   }
-  if (id <= 0) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, 'op %{public}s 需要正整数请求编号，收到 %{public}d', op, id);
-    return;
-  }
   runRequest(op, json).then((result: Object): void => {
-    answer(id, true, JSON.stringify(result));
+    if (id > 0) {
+      answer(id, true, JSON.stringify(result));
+    }
   }).catch((error: Object): void => {
     const cancelled: boolean = error instanceof CancelledError;
     const text: string = describeError(error);
     hilog.error(LOG_DOMAIN, LOG_TAG, 'op %{public}s（id=%{public}d）失败：%{public}s', op, id, text);
-    const failure: ErrorResult = cancelled ? { error: text, cancelled: true } : { error: text };
-    answer(id, false, JSON.stringify(failure));
+    if (id > 0) {
+      const failure: ErrorResult = cancelled ? { error: text, cancelled: true } : { error: text };
+      answer(id, false, JSON.stringify(failure));
+    }
   });
 }

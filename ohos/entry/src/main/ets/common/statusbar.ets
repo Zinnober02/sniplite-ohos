@@ -6,6 +6,7 @@ import { statusBarManager } from '@kit.DeskTopExtensionKit';
 import { image } from '@kit.ImageKit';
 import { emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { abilityContext, hasAbilityContext, requestAction } from './appState';
 import { label, labelFor } from './i18n';
@@ -16,17 +17,21 @@ export interface TrayAction {
   code: string;
   titleKeys: string[];
   command: number;
+  // 有的条目要直接打开设置的指定页签（「快捷键」），不走核心动作派发。
+  page?: number;
 }
 
 export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'capture', titleKeys: ['Capture'], command: 0 },
   { code: 'pin_clipboard', titleKeys: ['Pin Clipboard'], command: 2 },
   { code: 'long_capture', titleKeys: ['Scrolling capture'], command: 5 },
+  { code: 'record_gif', titleKeys: ['Record GIF'], command: 12 },
   { code: 'record_screen', titleKeys: ['Record Screen'], command: 11 },
   { code: 'color_pick', titleKeys: ['Color Picker'], command: 4 },
   { code: 'toggle_pins', titleKeys: ['Show All Pins', 'Hide All Pins'], command: 3 },
   { code: 'close_pins', titleKeys: ['Close All Pins'], command: 15 },
   { code: 'open_settings', titleKeys: ['Preferences'], command: 8 },
+  { code: 'shortcuts', titleKeys: ['Keyboard Shortcuts'], command: 8, page: 6 },
   { code: 'quit', titleKeys: ['Quit'], command: 9 },
 ];
 
@@ -80,6 +85,14 @@ function onRightMenuClick(eventData: emitter.EventData): void {
   const action: TrayAction | null = actionOfMenuCode(code);
   if (action === null) {
     hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
+    return;
+  }
+  if (action.page !== undefined) {
+    if (sniplite.openSettingsPage(action.page)) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 打开设置页签 %{public}d', code, action.page);
+    } else {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s：核心未启动，无法打开设置页签 %{public}d', code, action.page);
+    }
     return;
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);

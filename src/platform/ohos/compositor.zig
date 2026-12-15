@@ -2157,6 +2157,15 @@ pub fn refreshKind(kind_text: []const u8) void {
     }
 }
 
+// 指定窗口重画并呈现（贴图窗的缩放、变换与显隐变化走这里）。
+pub fn refreshWindow(window_id: u32) void {
+    for (&surfaces) |*surface| {
+        if (!surface.used or surface.window_id != window_id) continue;
+        if (hasPaint(surface.kind)) surface.frame_dirty = true;
+        presentSurface(surface);
+    }
+}
+
 // 整块 BGRA 直接送显：T5 的录屏条与对话框都走这里。
 pub fn presentSurfaceBuffer(surface_id: []const u8, pixels: [*]const u32, width: i32, height: i32) bool {
     const index = surfaceIndexById(surface_id) orelse {

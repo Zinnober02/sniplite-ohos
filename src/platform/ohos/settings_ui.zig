@@ -96,8 +96,22 @@ var draft_len: usize = 0;
 var draft_field: u32 = 0;
 var text_hook_warned: bool = false;
 
+// 其他模块改了核心设置（例如快捷键注册失败标记）后要求重画画布。
+pub fn refresh() void {
+    if (visible) _ = render(false, null);
+}
+
+// 配置目录切换完成后刷新画布：画布上的目录文字取自核心的配置路径。
+fn configDirChanged() void {
+    const dir = config.activeDir();
+    std.log.info("设置窗：配置目录已切换为 {s}", .{dir});
+    _ = render(false, null);
+    notifyInfo("配置目录已切换：{s}", .{dir});
+}
+
 // 核心关闭或重新启动时清空全部状态，释放画布与原生窗口。
 pub fn reset() void {
+    image.on_config_dir_picked = configDirChanged;
     if (attached) |*s| s.detach();
     attached = null;
     if (pending_surface) |*s| s.detach();
@@ -353,26 +367,6 @@ fn adoptPendingSurface() void {
     _ = render(false, null);
 }
 
-// 设置窗的页面销毁：窗口已经不在，清掉本地状态。
-pub fn detachSurface(surface_id: []const u8) bool {
-    if (attached) |*s| {
-        if (!s.matches(surface_id)) return false;
-        s.detach();
-        attached = null;
-        releaseWindow();
-        return true;
-    }
-    if (pending_surface) |*s| {
-        if (!s.matches(surface_id)) return false;
-        s.detach();
-        pending_surface = null;
-        pending_surface_window = 0;
-        releaseWindow();
-        return true;
-    }
-    return false;
-}
-
 fn releaseWindow() void {
     snip_core_prefs_blur();
     if (field_focused) {
@@ -386,15 +380,7 @@ fn releaseWindow() void {
     std.log.info("设置窗已关闭", .{});
 }
 
-// 设置窗的 surface 尺寸变化：按新尺寸重新排版并重画。
-pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    const s = attached orelse return false;
-    if (!s.matches(surface_id)) return false;
-    surface_size = .{ .width = @intCast(width), .height = @intCast(height) };
-    return render(false, null);
-}
-
-// 页面被 ArkTS 销毁时由 input 一侧调用的处理器。
+// 页面被 ArkTS 销毁时由输入一侧调用的处理器。
 fn onClosed(_: []const u8, window: u32) void {
     if (window_id != 0 and window != window_id) return;
     if (attached) |*s| s.detach();
@@ -729,7 +715,6 @@ const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
 //
 // 鸿蒙版不适用、只能显式提示的动作：
 //   8 检查更新、12 安装更新：应用由应用市场更新，应用内没有下载与安装通道；
-//   11 改配置目录：配置固定在应用沙箱的 files 目录，应用无法改写到别处；
 //   14 安装 OCR、15 删除 OCR：鸿蒙版没有接 OCR 模块。
 // 这些动作写一行 hilog 并弹一条错误提示，用户能看到原因。
 fn handleAction(action: u32) void {
@@ -737,9 +722,9 @@ fn handleAction(action: u32) void {
         act_open_github => sendOpenLink(repo_url),
         act_manual_update => sendOpenLink(releases_url),
         act_open_config_dir => {
-            const dir = state.runtime.filesDir();
+            const dir = config.activeDir();
             if (dir.len == 0) {
-                std.log.err("设置窗：应用沙箱目录还没有登记，无法显示配置目录", .{});
+                std.log.err("设置窗：配置目录还没有确定，无法显示配置目录", .{});
                 notifyFailure("配置目录未知");
                 return;
             }
@@ -765,8 +750,8 @@ fn handleAction(action: u32) void {
             _ = render(false, null);
         },
         act_choose_config_dir => {
-            std.log.warn("设置窗：鸿蒙版的配置固定在应用沙箱 files 目录，不支持改配置目录", .{});
-            notifyFailure("配置目录固定为应用沙箱目录");
+            std.log.info("设置窗：选择配置目录", .{});
+            _ = image.pickConfigDir();
         },
         act_check_update, act_install_update => {
             std.log.warn("设置窗：鸿蒙版由应用市场更新，动作 {d} 不适用", .{action});

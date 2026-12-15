@@ -217,6 +217,8 @@ pub const PrefsUi = struct {
     ripple: RippleState = .{},
     ocr_state: c_int = 0,
     include_permissions_page: bool = (builtin.os.tag == .macos),
+    // 采集引擎（DXGI/GDI）是 Windows 专属选项。
+    include_engine_choice: bool = (builtin.os.tag == .windows),
     click_effects_available: bool = true,
     last_width: i32 = 740,
     last_height: i32 = 520,
@@ -375,7 +377,7 @@ pub const PrefsUi = struct {
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .rotate_sel, locale.tr(.allow_rotating_capture_selection), cfg.rotate_selection);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .remember_tools, locale.tr(.remember_last_annotation_tool_styles), cfg.remember_tools);
 
-                if (!self.include_permissions_page) {
+                if (self.include_engine_choice) {
                     y += dip(scale, 10);
                     self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.mode), locale.tr(.use_fast_dxgi_by_default));
                     self.add_radio_pair(x0, &y, pane_w, row_h, gap, scale, .engine_primary, locale.tr(.fast_dxgi), !cfg.capture_gdi, .engine_gdi, locale.tr(.low_memory_gdi), cfg.capture_gdi);

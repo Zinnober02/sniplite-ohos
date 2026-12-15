@@ -239,52 +239,14 @@ fn hostSetWindowRect(rect: types.Rect) void {
     if (!state.callHost("setWindowRect", json, null, null)) std.log.warn("调用宿主 op setWindowRect 失败 windowId={d}", .{ui.window_id});
 }
 
-fn jsonEscape(text: []const u8, out: []u8) ?[]const u8 {
-    var len: usize = 0;
-    for (text) |ch| {
-        switch (ch) {
-            '"', '\\' => {
-                if (len + 2 >= out.len) return null;
-                out[len] = '\\';
-                out[len + 1] = ch;
-                len += 2;
-            },
-            '\n' => {
-                if (len + 2 >= out.len) return null;
-                out[len] = '\\';
-                out[len + 1] = 'n';
-                len += 2;
-            },
-            '\r' => {
-                if (len + 2 >= out.len) return null;
-                out[len] = '\\';
-                out[len + 1] = 'r';
-                len += 2;
-            },
-            '\t' => {
-                if (len + 2 >= out.len) return null;
-                out[len] = '\\';
-                out[len + 1] = 't';
-                len += 2;
-            },
-            else => {
-                if (len + 1 >= out.len) return null;
-                out[len] = ch;
-                len += 1;
-            },
-        }
-    }
-    return out[0..len];
-}
-
 fn hostNotify(text: []const u8, level: []const u8) void {
-    var escaped_buf: [512]u8 = undefined;
-    const escaped = jsonEscape(text, &escaped_buf) orelse {
+    var quoted_buf: [512]u8 = undefined;
+    const quoted_text = state.jsonQuote(&quoted_buf, text) orelse {
         std.log.err("notify 文本过长", .{});
         return;
     };
     var json_buf: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"text\":\"{s}\",\"level\":\"{s}\"}}", .{ escaped, level }) catch {
+    const json = std.fmt.bufPrint(&json_buf, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted_text, level }) catch {
         std.log.err("notify 请求过长", .{});
         return;
     };
@@ -579,9 +541,13 @@ fn requestSaveCopy(path: []const u8) void {
     copy.path[path.len] = 0;
     var json_buf: [state.max_path + 64]u8 = undefined;
     const name = baseName(path);
-    var escaped_buf: [256]u8 = undefined;
-    const escaped = jsonEscape(name, &escaped_buf) orelse name;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":\"{s}\"}}", .{escaped}) catch {
+    var quoted_buf: [512]u8 = undefined;
+    const quoted_name = state.jsonQuote(&quoted_buf, name) orelse {
+        allocator.destroy(copy);
+        std.log.err("另存文件名过长", .{});
+        return;
+    };
+    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s}}}", .{quoted_name}) catch {
         allocator.destroy(copy);
         std.log.err("savePath 请求过长", .{});
         return;

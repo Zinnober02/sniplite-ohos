@@ -56,10 +56,13 @@ export const textInput: (text: string, composing: boolean) => boolean;
 
 /**
  * 贴图窗的命令（贴图页面里的菜单与快捷键都走它）。command 取值：1 复制、2 另存为、
- * 3 编辑、4 恢复原始尺寸、5 切换置顶、6 关闭这张贴图、7 关闭全部贴图、
- * 20..23 顺时针旋转、逆时针旋转、水平翻转、垂直翻转。
+ * 3 编辑、4 识别文字、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、
+ * 8 关闭这张贴图、9 关闭全部贴图、10 打开首选项、20..23 顺时针旋转、逆时针旋转、水平翻转、垂直翻转。
  */
 export const pinCommand: (windowId: number, command: number) => boolean;
+
+/** 贴图菜单项的快捷键提示（1 复制、2 另存为，其余返回空串）；不返回 boolean。 */
+export const pinLabel: (command: number) => string;
 
 /**
  * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。
@@ -74,6 +77,15 @@ export const translate: (text: string, language?: number) => string;
  * 核心在 language=system / theme=auto 时按这两个值解析；必须在 start 之后调用。
  */
 export const setSystem: (language: number, dark: boolean) => boolean;
+
+/**
+ * 设置页「启动后立刻截图」开着时派发抓图动作并返回 true；未启动或该开关关闭返回 false。
+ * 在截屏权限确认之后调用。
+ */
+export const startupCapture: () => boolean;
+
+/** 打开设置窗并跳到指定页签（托盘「快捷键」用）；未启动返回 false。 */
+export const openSettingsPage: (page: number) => boolean;
 
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;

@@ -1,6 +1,7 @@
 // 文件与目录选择器：savePath 交出 native 可写的 fd，pickFolder 交出已授权的真实路径。
 
 import { common } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { fileIo as fs, fileShare, fileUri, picker } from '@kit.CoreFileKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -10,6 +11,74 @@ import { dialogHostWindow } from './windowStore';
 import { CancelledError, PickFolderResult, SavePathResult } from './protocol';
 
 const FOLDER_AUTHORIZATION: string = 'SystemCapability.FileManagement.AppFileService.FolderAuthorization';
+
+// 持久化授权要应用自己记下 URI 与模式，应用或设备重启后逐个激活才能继续访问。
+const GRANT_STORE: string = 'sniplite_grants';
+const GRANT_KEY: string = 'policies';
+
+interface StoredPolicy {
+  uri: string;
+  operationMode: number;
+}
+
+async function readStoredPolicies(context: common.UIAbilityContext): Promise<StoredPolicy[]> {
+  const store = await preferences.getPreferences(context, { name: GRANT_STORE });
+  const raw: string = await store.get(GRANT_KEY, '[]') as string;
+  if (raw.length === 0) {
+    return [];
+  }
+  return JSON.parse(raw) as StoredPolicy[];
+}
+
+async function savePolicy(context: common.UIAbilityContext, uri: string, mode: number): Promise<void> {
+  const store = await preferences.getPreferences(context, { name: GRANT_STORE });
+  let list: StoredPolicy[] = [];
+  try {
+    list = await readStoredPolicies(context);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '读取已保存的目录授权失败：%{public}s', describeError(error));
+  }
+  let replaced: boolean = false;
+  for (const item of list) {
+    if (item.uri === uri) {
+      item.operationMode = mode;
+      replaced = true;
+    }
+  }
+  if (!replaced) {
+    list.push({ uri: uri, operationMode: mode });
+  }
+  await store.put(GRANT_KEY, JSON.stringify(list));
+  await store.flush();
+}
+
+// 每次启动、核心读配置之前调用：把上次持久化的目录授权激活进本次进程。
+export async function activatePersistedGrants(context: common.UIAbilityContext): Promise<void> {
+  if (!canIUse(FOLDER_AUTHORIZATION)) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '本机没有 %{public}s，跳过目录授权激活', FOLDER_AUTHORIZATION);
+    return;
+  }
+  let list: StoredPolicy[] = [];
+  try {
+    list = await readStoredPolicies(context);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '读取已保存的目录授权失败：%{public}s', describeError(error));
+    return;
+  }
+  if (list.length === 0) {
+    return;
+  }
+  const policies: fileShare.PolicyInfo[] = [];
+  for (const item of list) {
+    policies.push({ uri: item.uri, operationMode: item.operationMode });
+  }
+  try {
+    await fileShare.activatePermission(policies);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '已激活 %{public}d 个持久化目录授权', policies.length);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '激活持久化目录授权失败：%{public}s', describeError(error));
+  }
+}
 
 function readWriteMode(): number {
   return fileShare.OperationMode.READ_MODE | fileShare.OperationMode.WRITE_MODE;
@@ -83,8 +152,8 @@ export async function savePath(suggestedName: string): Promise<SavePathResult> {
   return result;
 }
 
-// 申请目录的持久化授权并立即激活；失败抛错，调用方写明原因。
-async function grantFolder(uri: string): Promise<void> {
+// 申请目录的持久化授权并立即激活，同时记下 URI 与模式供下次启动激活；失败抛错，调用方写明原因。
+async function grantFolder(context: common.UIAbilityContext, uri: string): Promise<void> {
   if (!canIUse(FOLDER_AUTHORIZATION)) {
     throw new Error(`本机没有 ${FOLDER_AUTHORIZATION}，无法持久化目录授权`);
   }
@@ -105,6 +174,7 @@ async function grantFolder(uri: string): Promise<void> {
   } catch (error) {
     throw new Error(`目录授权激活失败：${describeError(error)}`);
   }
+  await savePolicy(context, uri, mode);
   hilog.info(LOG_DOMAIN, LOG_TAG, '目录授权已激活：%{public}s（mode=%{public}d）', uri, mode);
 }
 
@@ -141,7 +211,7 @@ export async function pickFolder(initialPath: string): Promise<PickFolderResult>
     throw new CancelledError('用户取消了目录选择');
   }
   const uri: string = uris[0];
-  await grantFolder(uri);
+  await grantFolder(context, uri);
   const path: string = new fileUri.FileUri(uri).path;
   if (path.length === 0) {
     throw new Error(`目录 ${uri} 换算不出真实路径`);

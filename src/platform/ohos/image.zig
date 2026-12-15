@@ -12,6 +12,7 @@ const state = @import("state.zig");
 const clipboard = @import("clipboard.zig");
 const dialogs = @import("dialogs.zig");
 const sys = @import("sys.zig");
+const config = @import("config.zig");
 
 // ---- 核心导出 -------------------------------------------------------------
 
@@ -367,7 +368,16 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     save_pending = false;
     if (!ok) {
         std.log.warn("savePath op 未成功: {s}", .{json});
-        const cancelled = std.mem.indexOf(u8, json, "\"cancelled\":true") != null;
+        // 失败答复是 {"error": "...", "cancelled": true}；cancelled 表示用户自己取消，不必再报保存失败。
+        const ErrorReply = struct { cancelled: bool = false };
+        var error_arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
+        defer error_arena.deinit();
+        const cancelled = if (std.json.parseFromSliceLeaky(ErrorReply, error_arena.allocator(), json, .{ .ignore_unknown_fields = true })) |failure|
+            failure.cancelled
+        else |err| blk: {
+            std.log.err("savePath 失败答复无法解析（{s}）: {s}", .{ @errorName(err), json });
+            break :blk false;
+        };
         if (!cancelled) notify("error", std.mem.span(snip_core_translate("Save failed")));
         removeTemp();
         if (save_done_handler) |handler| handler(false, save_done_ctx);
@@ -556,8 +566,12 @@ pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels:
 
 // ---- 目录选择（设置页用，T6 调用） ----------------------------------------
 
+const PickPurpose = enum { save_dir, rec_dir, config_dir };
+
 var pick_pending: bool = false;
-var pick_recording: bool = false;
+var pick_purpose: PickPurpose = .save_dir;
+// 配置目录切换完成后由设置页注册的回调刷新画布。
+pub var on_config_dir_picked: ?*const fn () void = null;
 
 fn pickFolderResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     pick_pending = false;
@@ -580,23 +594,37 @@ fn pickFolderResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
         std.log.err("pickFolder 返回的路径非法: {s}", .{path});
         return;
     }
+    if (pick_purpose == .config_dir) {
+        if (!config.useConfigDirectory(path)) {
+            std.log.err("切换配置目录失败: {s}", .{path});
+            notify("error", "配置目录切换失败");
+            return;
+        }
+        if (on_config_dir_picked) |notify_changed| notify_changed();
+        return;
+    }
+    const recording = pick_purpose == .rec_dir;
     var buffer: [state.max_path]u8 = @splat(0);
     @memcpy(buffer[0..path.len], path);
-    if (!snip_core_set_output_dir(pick_recording, buffer[0..path.len :0].ptr)) {
+    if (!snip_core_set_output_dir(recording, buffer[0..path.len :0].ptr)) {
         std.log.err("snip_core_set_output_dir 失败: {s}", .{path});
         return;
     }
-    std.log.info("输出目录改为 {s}（录屏={}）", .{ path, pick_recording });
+    std.log.info("输出目录改为 {s}（录屏={}）", .{ path, recording });
 }
 
-// 打开目录选择器，成功后把结果写进核心的输出目录（recording 为真时改录屏目录）。
+// 打开目录选择器：初始目录按用途取（保存目录 / 录屏目录 / 配置目录）。
 // 立即返回 true 表示请求已经发出；选择结果异步到达。
-pub fn pickFolder(recording: bool) bool {
+fn pickDirectory(purpose: PickPurpose) bool {
     if (pick_pending) {
         std.log.warn("目录选择器已经打开，忽略重复请求", .{});
         return false;
     }
-    const current = std.mem.span(snip_core_output_dir(recording));
+    const current: []const u8 = switch (purpose) {
+        .save_dir => std.mem.span(snip_core_output_dir(false)),
+        .rec_dir => std.mem.span(snip_core_output_dir(true)),
+        .config_dir => config.activeDir(),
+    };
     var quoted: [state.max_path + 16]u8 = undefined;
     const initial = state.jsonQuote(&quoted, current) orelse {
         std.log.err("初始目录过长: {d} 字节", .{current.len});
@@ -604,7 +632,7 @@ pub fn pickFolder(recording: bool) bool {
     };
     var json_buf: [state.max_path + 32]u8 = undefined;
     const json = std.fmt.bufPrint(&json_buf, "{{\"initialPath\":{s}}}", .{initial}) catch return false;
-    pick_recording = recording;
+    pick_purpose = purpose;
     pick_pending = true;
     if (!state.callHost("pickFolder", json, pickFolderResult, null)) {
         pick_pending = false;
@@ -612,6 +640,16 @@ pub fn pickFolder(recording: bool) bool {
         return false;
     }
     return true;
+}
+
+// 选择输出目录：recording 为真时改录屏目录。
+pub fn pickFolder(recording: bool) bool {
+    return pickDirectory(if (recording) .rec_dir else .save_dir);
+}
+
+// 选择配置目录。
+pub fn pickConfigDir() bool {
+    return pickDirectory(.config_dir);
 }
 
 // 核心停止时清掉未结算状态与临时文件。
@@ -624,4 +662,6 @@ pub fn reset() void {
     save_done_handler = null;
     save_done_ctx = null;
     pick_pending = false;
+    pick_purpose = .save_dir;
+    on_config_dir_picked = null;
 }

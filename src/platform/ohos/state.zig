@@ -138,7 +138,6 @@ pub const Runtime = struct {
     files_dir: [max_path]u8 = @splat(0),
     files_dir_len: usize = 0,
     requests: [max_pending_requests]?PendingRequest = @splat(null),
-    next_request_id: u32 = 1,
 
     // 应用沙箱 files 目录，start 时由 ArkTS 侧给出。
     pub fn filesDir(self: *const Runtime) []const u8 {
@@ -147,6 +146,9 @@ pub const Runtime = struct {
 };
 
 pub var runtime: Runtime = .{};
+
+// 请求编号跨多次 start 递增，避免重启后新请求沿用上一轮未答复的编号。
+var next_request_id: u32 = 1;
 
 // ---- 剪贴板读取（平台实现由 clipboard.zig 挂上，T6 的 pins.zig 调用） ----
 
@@ -370,9 +372,9 @@ fn requestIdPending(id: u32) bool {
 fn allocateRequest(handler: HostHandler, ctx: ?*anyopaque) ?u32 {
     for (&runtime.requests) |*slot| {
         if (slot.* != null) continue;
-        var id = runtime.next_request_id;
+        var id = next_request_id;
         while (requestIdPending(id)) id = nextRequestId(id);
-        runtime.next_request_id = nextRequestId(id);
+        next_request_id = nextRequestId(id);
         slot.* = .{ .id = id, .handler = handler, .ctx = ctx };
         return id;
     }

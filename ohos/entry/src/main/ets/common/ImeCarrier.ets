@@ -38,6 +38,8 @@ export struct ImeCarrier {
   }
 
   aboutToDisappear(): void {
+    // 延时的聚焦回调看着 caretVisible，复位后不会再碰已经销毁的 UIContext。
+    this.caretVisible = false;
     unregisterImeTarget(this.windowId);
   }
 

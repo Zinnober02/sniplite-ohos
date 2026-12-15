@@ -17,6 +17,8 @@ const state = @import("state.zig");
 const longshot = @import("longshot.zig");
 const record = @import("record.zig");
 const record_ui = @import("record_ui.zig");
+// 长截图界面（工具栏、预览条、导出与退出确认）。
+const longshot_ui = @import("longshot_ui.zig");
 const ui_thread = @import("ui_thread.zig");
 const text = @import("text.zig");
 const clipboard = @import("clipboard.zig");
@@ -31,6 +33,7 @@ const config = @import("config.zig");
 const settings_ui = @import("settings_ui.zig");
 // 杂项钩子：退出请求、保存面板、指针微调、工具提示定时器。
 const misc = @import("misc.zig");
+const surface = @import("surface.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -47,6 +50,37 @@ extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 extern "c" fn snip_core_translate_for(lang: u32, english: [*:0]const u8) [*:0]const u8;
 extern "c" fn snip_core_set_system(language: u32, dark: bool) void;
 extern "c" fn snip_core_hotkey_label(slot: u32, out: *[32]u8) void;
+extern "c" fn snip_core_set_hotkey(slot: u32, text: [*:0]const u8) bool;
+extern "c" fn snip_core_hotkey_errors(unavailable: u32) void;
+extern "c" fn snip_core_settings() NativeSettings;
+extern "c" fn snip_core_prefs_set_page(page: u32) void;
+
+// 与核心 snip_core_settings() 的返回值同布局（见 src/main.zig 的 NativeSettings）。
+const NativeSettings = extern struct {
+    show_tray: bool,
+    autostart: bool,
+    open_capture: bool,
+    yield_fullscreen: bool,
+    pin_top: bool,
+    pin_text: bool,
+    rec_border: bool,
+    rec_cursor: bool,
+    app_prefix: bool,
+    app_title: bool,
+    ocr_table: bool,
+    capture_gdi: bool,
+    fps: i32,
+    rec_quality: i32,
+    rec_kbps: i32,
+    rec_countdown: i32,
+    rec_format: i32,
+    rec_audio: i32,
+    detect_mode: i32,
+    rec_click_fx: bool,
+    hdr_output: bool,
+    ocr_enabled: bool,
+    save_jpeg: bool,
+};
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
@@ -54,6 +88,26 @@ var vtable: types.Platform = .{};
 
 fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
     return state.monotonicMs();
+}
+
+// 文本标注的光标矩形（屏幕物理像素）；空矩形表示收起输入法与光标。
+// 核心在钩子非空时自己画静态光标，这里把矩形交给覆盖窗页面上的输入法承载节点。
+fn imeSetCaret(_: ?*anyopaque, display_index: i32, caret_rect: types.Rect) callconv(.c) void {
+    const info = state.displayInfo(display_index) orelse {
+        std.log.warn("ime_set_caret：显示序号 {d} 没有登记", .{display_index});
+        return;
+    };
+    var json_buf: [512]u8 = undefined;
+    const visible = !caret_rect.is_empty();
+    const json = if (visible)
+        std.fmt.bufPrint(&json_buf, "{{\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"visible\":true,\"windowId\":{d}}}", .{
+            info.id, caret_rect.left, caret_rect.top, caret_rect.right, caret_rect.bottom, info.overlay_window_id,
+        }) catch return
+    else
+        std.fmt.bufPrint(&json_buf, "{{\"displayId\":{d},\"rect\":[0,0,0,0],\"visible\":false,\"windowId\":{d}}}", .{
+            info.id, info.overlay_window_id,
+        }) catch return;
+    if (!state.callHost("imeCaret", json, null, null)) std.log.err("发出 imeCaret 失败：{s}", .{json});
 }
 
 // 本轮不做 HDR 输出：核心按 SDR 走，8 位结果照常保存与复制。
@@ -158,6 +212,7 @@ pub fn start() bool {
         .config_replace = config.configReplaceHook,
         .settings_show = settings_ui.settingsShowHook,
         .request_quit = misc.requestQuit,
+        .ime_set_caret = imeSetCaret,
         .tooltip_timer = misc.tooltipTimer,
         .save_panel = misc.savePanel,
         .nudge_cursor = misc.nudgeCursor,
@@ -165,23 +220,102 @@ pub fn start() bool {
     // 钩子表要在核心初始化前交给需要回调平台能力的模块（贴图的复制与另存为），
     // 贴图窗与设置窗的输入处理器与帧驱动也要在这里登记。
     state.hooks = &vtable;
-    state.after_config_replace = sendHotkeys;
+    state.after_config_replace = settingsChanged;
     settings_ui.reset();
     misc.reset();
     bindKindHandlers();
+    // 配置目录要在核心读配置之前定下来（上次在设置页选定的目录）。
+    config.init();
     if (!snip_core_init(&vtable)) {
         state.hooks = null;
         state.after_config_replace = null;
         dialogs.reset();
         return false;
     }
+    tray_visible = true;
     // 自动保存落在应用沙箱的 files 目录（核心的 pictures 目录）。
     snip_core_set_pictures(@ptrCast(&state.runtime.files_dir));
     // 字体族列表是同步钩子要用的，启动时就向 ArkTS 要。
     text.requestFonts();
-    // 全局快捷键按核心当前的配置注册：自定义键位重启后也生效。
+    applyHotkeyDefaults();
+    // 全局快捷键与托盘可见性按核心当前的配置同步：设置页改动重启后也生效。
     sendHotkeys();
+    syncTray();
     return true;
+}
+
+// 托盘图标当前是否显示。入口 Ability 启动常驻窗口之前已经添加过图标。
+var tray_visible: bool = true;
+
+// 打开设置窗并跳到指定页签（托盘「快捷键」入口用）。
+pub fn openSettingsPage(page: u32) bool {
+    if (!state.runtime.started) return false;
+    snip_core_prefs_set_page(page);
+    snip_core_on_action(8);
+    return true;
+}
+
+// 设置页「启动后立刻截图」：权限确认之后由 ArkTS 调用一次，开启时派发抓图动作。
+pub fn startupCapture() bool {
+    if (!state.runtime.started) return false;
+    if (!snip_core_settings().open_capture) return false;
+    snip_core_on_action(0);
+    std.log.info("设置页：启动后立刻截图，已派发抓图动作", .{});
+    return true;
+}
+
+// 设置页「显示托盘图标」写回后同步状态栏图标；状态栏由 ArkTS 侧维护。
+fn syncTray() void {
+    const want = snip_core_settings().show_tray;
+    if (want == tray_visible) return;
+    var json_buf: [64]u8 = undefined;
+    const json = std.fmt.bufPrint(&json_buf, "{{\"visible\":{},\"tooltip\":\"拾影\"}}", .{want}) catch return;
+    if (!state.callHost("statusBar", json, null, null)) {
+        std.log.err("发出 statusBar 失败：{s}", .{json});
+        return;
+    }
+    tray_visible = want;
+    std.log.info("托盘图标已{s}（设置页「显示托盘图标」）", .{if (want) "显示" else "隐藏"});
+}
+
+// 配置文件写回后要跟着做的事：快捷键重新注册、托盘可见性同步。
+fn settingsChanged() void {
+    sendHotkeys();
+    syncTray();
+}
+
+// 鸿蒙的全局快捷键至少要有一个 Ctrl、Shift 或 Alt 修饰键，核心默认的 F1、F3 这类裸键注册不上。
+// 槽位仍是核心默认值时换成鸿蒙的默认组合键（方案第 5 节），用户改过的保持原样；
+// OCR 槽位的默认值在鸿蒙没有对应功能，改成不绑定。
+fn applyHotkeyDefaults() void {
+    // 批量迁移期间不触发写回后的快捷键重发，最后统一由 sendHotkeys 发一次。
+    const notify = state.after_config_replace;
+    state.after_config_replace = null;
+    defer state.after_config_replace = notify;
+    const Default = struct { slot: u32, from: []const u8, to: []const u8 };
+    const defaults = [_]Default{
+        .{ .slot = 0, .from = "F1", .to = "Ctrl+Shift+A" },
+        .{ .slot = 3, .from = "F3", .to = "Ctrl+Shift+V" },
+        .{ .slot = 4, .from = "Shift+F3", .to = "Ctrl+Shift+H" },
+        .{ .slot = 5, .from = "", .to = "Ctrl+Shift+C" },
+        .{ .slot = 6, .from = "", .to = "Ctrl+Shift+R" },
+        .{ .slot = 9, .from = "", .to = "Ctrl+Shift+L" },
+        .{ .slot = 7, .from = "F4", .to = "None" },
+        .{ .slot = 8, .from = "Shift+F4", .to = "None" },
+    };
+    for (defaults) |item| {
+        var label: [32]u8 = @splat(0);
+        snip_core_hotkey_label(item.slot, &label);
+        const current = std.mem.sliceTo(&label, 0);
+        if (!std.mem.eql(u8, current, item.from)) continue;
+        var text_buf: [32]u8 = @splat(0);
+        @memcpy(text_buf[0..item.to.len], item.to);
+        if (!snip_core_set_hotkey(item.slot, @ptrCast(&text_buf))) {
+            std.log.err("写入默认全局快捷键失败：槽位 {d} → {s}", .{ item.slot, item.to });
+        } else {
+            std.log.info("全局快捷键槽位 {d} 的默认值改为 {s}", .{ item.slot, item.to });
+        }
+    }
 }
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
@@ -205,6 +339,13 @@ pub fn stop() void {
     text.reset();
     state.clipboard_read_image = null;
     state.clipboard_read_text = null;
+    state.present_frame = null;
+    state.frame_tick = null;
+    state.dialog_refresh = null;
+    state.record_refresh = null;
+    state.long_refresh = null;
+    state.window_handlers = @splat(null);
+    surface.reset();
 }
 
 // ---- 核心输入入口 ---------------------------------------------------------
@@ -302,6 +443,13 @@ fn hotkeysReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
         std.log.err("hotkeys 的答复里没有 conflicts：{s}", .{json});
         return;
     };
+    var unavailable: u32 = 0;
+    for (conflicts) |row| {
+        const slot = state.objectInt(row, "slot") orelse -1;
+        if (slot >= 0 and slot < hotkey_count) unavailable |= @as(u32, 1) << @intCast(slot);
+    }
+    snip_core_hotkey_errors(unavailable);
+    settings_ui.refresh();
     if (conflicts.len == 0) {
         std.log.info("全局快捷键全部注册成功", .{});
         return;
@@ -347,13 +495,18 @@ pub fn textInput(utf8: []const u8, composing: bool) bool {
 
 // ---- 按窗口种类登记的处理器 -------------------------------------------------
 //
-// kind=pin 与 kind=settings 的输入与重绘由本库的 pins.zig、settings_ui.zig 处理，
-// 处理器登记在 state.zig 的 window_handlers 表里；compositor 的输入分发按 kind 查它。
+// kind=pin、kind=settings 与 kind=long 的输入与重绘由本库的 pins.zig、settings_ui.zig、
+// longshot_ui.zig 处理，处理器登记在 state.zig 的 window_handlers 表里；compositor 的输入分发按 kind 查它。
 
-// 把本库自己实现的两种窗口的处理器登记进表里，并接上帧驱动。
+// 把本库自己实现的三种窗口的处理器登记进表里，并接上帧驱动。
 fn bindKindHandlers() void {
     _ = state.registerWindowHandlers(pins.windowHandlers());
     _ = state.registerWindowHandlers(settings_ui.windowHandlers());
+    _ = state.registerWindowHandlers(longshot_ui.windowHandlers());
+    // 长截图工具栏与预览条靠 long_refresh 出帧：compositor.init 为空就是挂漏了，写一行 hilog。
+    if (state.long_refresh == null) std.log.err("state.long_refresh 还没有登记，长截图窗口无法送显", .{});
+    // 上一次运行留下的长截图界面状态在这里清掉（窗口与 surface 已由 ArkTS 与 compositor 收回）。
+    longshot_ui.reset();
     state.frame_tick = settings_ui.tick;
 }
 
@@ -376,8 +529,8 @@ pub fn setNode(surface_id: []const u8, content: ?*anyopaque) bool {
 }
 
 // 页面销毁时释放对应 surface；没有登记过的 surfaceId 一律返回 false。
+// 设置窗自己的状态由合成器释放时回调的 closed 处理器清理。
 pub fn detachSurface(surface_id: []const u8) bool {
-    _ = settings_ui.detachSurface(surface_id);
     return compositor.detachSurface(surface_id);
 }
 
