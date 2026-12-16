@@ -157,21 +157,42 @@ fn readPixelmap(pixelmap: ?*anyopaque, allocator: std.mem.Allocator) ?struct { p
     const stride_bytes: usize = if (row_stride <= min_bytes) min_bytes else (row_stride + 3) & ~@as(usize, 3);
     const stride_pixels: usize = stride_bytes / 4;
     std.log.info("PixelMap {d}x{d} 行距 {d} 字节 格式 {d}", .{ width, height, row_stride, format });
+    const swap_channels = format == pixel_format_rgba_8888;
+    const pixels = allocator.alloc(u32, @as(usize, width) * @as(usize, height)) catch {
+        std.log.err("分配冻结帧缓冲失败：{d}x{d}", .{ width, height });
+        return null;
+    };
+    // 行距紧凑时直接读进冻结帧缓冲，省掉临时缓冲与一次整屏拷贝。
+    if (stride_pixels == width) {
+        var size: usize = stride_bytes * @as(usize, height);
+        if (OH_PixelmapNative_ReadPixels(pixelmap, @ptrCast(pixels.ptr), &size) != 0) {
+            std.log.err("OH_PixelmapNative_ReadPixels 失败（缓冲 {d} 字节）", .{size});
+            allocator.free(pixels);
+            return null;
+        }
+        if (swap_channels) {
+            for (pixels) |*pixel| {
+                const r = pixel.* & 0xFF;
+                const g = (pixel.* >> 8) & 0xFF;
+                const b = (pixel.* >> 16) & 0xFF;
+                const a = (pixel.* >> 24) & 0xFF;
+                pixel.* = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+        return .{ .pixels = pixels, .width = @intCast(width), .height = @intCast(height) };
+    }
     const raw = allocator.alloc(u32, stride_pixels * @as(usize, height)) catch {
         std.log.err("分配抓屏缓冲失败：{d} 字节", .{stride_bytes * height});
+        allocator.free(pixels);
         return null;
     };
     defer allocator.free(raw);
     var size: usize = stride_bytes * @as(usize, height);
     if (OH_PixelmapNative_ReadPixels(pixelmap, @ptrCast(raw.ptr), &size) != 0) {
         std.log.err("OH_PixelmapNative_ReadPixels 失败（缓冲 {d} 字节）", .{size});
+        allocator.free(pixels);
         return null;
     }
-    const pixels = allocator.alloc(u32, @as(usize, width) * @as(usize, height)) catch {
-        std.log.err("分配冻结帧缓冲失败：{d}x{d}", .{ width, height });
-        return null;
-    };
-    const swap_channels = format == pixel_format_rgba_8888;
     var row: usize = 0;
     while (row < height) : (row += 1) {
         const src = raw[row * stride_pixels ..][0..width];

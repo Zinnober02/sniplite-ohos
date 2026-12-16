@@ -517,7 +517,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       }).catch((error: Object): void => {
         hilog.error(LOG_DOMAIN, LOG_TAG, '显示常驻覆盖窗 %{public}d 失败：%{public}s', existing.windowId, describeError(error));
       });
-    }, 8);
+    }, 0);
     return existing;
   }
   nameSequence += 1;
