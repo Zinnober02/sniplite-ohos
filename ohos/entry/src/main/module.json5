@@ -53,8 +53,9 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
+        // 启动窗用 1x1 空白图标与透明背景，避免开屏时出现大图标。
+        "startWindowIcon": "$media:start_blank",
+        "startWindowBackground": "$color:start_window_transparent",
         "exported": true,
         "skills": [
           {
@@ -74,8 +75,8 @@
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
+        "startWindowIcon": "$media:start_blank",
+        "startWindowBackground": "$color:start_window_transparent",
         "exported": false
       },
       {
