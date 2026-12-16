@@ -66,9 +66,14 @@ let overlayWindowId: number = 0;
 let persistentOverlay: SnipWindow | null = null;
 let persistentOverlayPrepare: Promise<SnipWindow> | null = null;
 
-async function buildPersistentOverlay(displayId: number, what: string): Promise<SnipWindow> {
+async function createHiddenOverlay(displayId: number, what: string): Promise<SnipWindow> {
   const entry: SnipWindow = await createFloatWindow('overlay', displayId, null, true, true, what, true);
   await entry.win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
+  return entry;
+}
+
+async function buildPersistentOverlay(displayId: number, what: string): Promise<SnipWindow> {
+  const entry: SnipWindow = await createHiddenOverlay(displayId, what);
   persistentOverlay = entry;
   persistentOverlayPrepare = null;
   hilog.info(LOG_DOMAIN, LOG_TAG, '常驻覆盖窗 %{public}d 已准备（隐藏，状态 %{public}d）',
@@ -511,6 +516,12 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         // 主窗口默认带标题栏与三键；贴图、录屏条、长截图工具栏自己画，全部隐藏。
         win.setWindowDecorVisible(false);
         win.setWindowTitleButtonVisible(false, false, false);
+        // 结束窗口时的转场动画设为 0，贴图等小窗关闭直接消失。
+        const transition: window.TransitionAnimation = {
+          config: { curve: window.WindowAnimationCurve.LINEAR, duration: 0 },
+          opacity: 0,
+        };
+        await win.setWindowTransitionAnimation(window.WindowTransitionType.DESTROY, transition);
         if (immersive) {
           await win.setWindowLayoutFullScreen(true);
           win.setImmersiveModeEnabledState(true);
@@ -679,10 +690,22 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   if (entry.role === 'main') {
     throw new Error(`${what}: 窗口 ${windowId} 是主窗口，不能经 destroyWindow 销毁`);
   }
-  // 常驻覆盖窗结束时只隐藏，不销毁 Ability，下次抓图直接复用。
+  // 常驻覆盖窗结束时先准备好下一张隐藏覆盖窗，再结束当前窗口；销毁转场动画为 0，窗口直接消失。
   if (entry.role === 'overlay' && persistentOverlay !== null && persistentOverlay.windowId === windowId) {
-    await entry.win.minimize();
-    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：常驻覆盖窗 %{public}d 已隐藏', what, windowId);
+    const next: SnipWindow = await createHiddenOverlay(entry.displayId, what);
+    persistentOverlay = next;
+    windows.delete(windowId);
+    earlySurfaces.delete(windowId);
+    surfaceWaiters.delete(windowId);
+    const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
+    if (ability !== undefined) {
+      floatContexts.delete(windowId);
+      await ability.terminateSelf();
+    } else {
+      await entry.win.destroyWindow();
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：常驻覆盖窗 %{public}d 已结束，下一张 %{public}d 已准备',
+      what, windowId, next.windowId);
     return;
   }
   windows.delete(windowId);

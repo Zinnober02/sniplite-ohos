@@ -47,7 +47,7 @@ import {
 import { pickFolder, savePath } from './pickers';
 import { HotkeyBinding, HotkeyConflict, bindingsFromRequest, registerHotkeys } from './hotkeys';
 import { ImeRect, setImeCaret } from './ime';
-import { applyStatusBar } from './statusbar';
+import { applyStatusBar, refreshTrayMenu } from './statusbar';
 
 function isNotification(op: string): boolean {
   return op === 'imeCaret' || op === 'notify' || op === 'quit' || op === 'statusBar' || op === 'cursor';
@@ -277,6 +277,8 @@ async function runRequest(op: string, json: string): Promise<Object> {
     } catch (error) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, '刷新设置窗标题失败：%{public}s', describeError(error));
     }
+    // 配置写回后语言可能变了：托盘菜单文字也跟着换。
+    refreshTrayMenu();
     const rows: HotkeyConflictRow[] = [];
     for (let index = 0; index < conflicts.length; index++) {
       const conflict: HotkeyConflict = conflicts[index];

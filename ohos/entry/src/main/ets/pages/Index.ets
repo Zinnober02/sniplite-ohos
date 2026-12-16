@@ -1,4 +1,4 @@
-import { common } from '@kit.AbilityKit';
+import { AbilityConstant, common, Configuration, ConfigurationConstant, EnvironmentCallback } from '@kit.AbilityKit';
 import { NodeContent, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -25,9 +25,27 @@ import {
   clearMainWindow,
   forgetWindow,
   prepareOverlayWindow,
+  refreshSettingsTitle,
   registerMainWindow,
   updateMainSurfaceId,
 } from '../common/windowStore';
+
+// 系统语言与深浅色切换后同步给核心，并刷新托盘菜单与设置窗标题。
+class SystemEnvironmentCallback extends EnvironmentCallback {
+  onConfigurationUpdated(config: Configuration): void {
+    const language: number = systemLanguageId();
+    const dark: boolean = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    sniplite.setSystem(language, dark);
+    refreshTrayMenu();
+    refreshSettingsTitle('系统环境变化').catch((error: Object): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '刷新设置窗标题失败：%{public}s', describeError(error));
+    });
+    hilog.info(LOG_DOMAIN, LOG_TAG, '系统环境变化：语言 %{public}d，系统深色 %{public}s',
+      language, dark ? 'true' : 'false');
+  }
+
+  onMemoryLevel(_level: AbilityConstant.MemoryLevel): void {}
+}
 
 // 主窗口的最小启动壳：起核心、装 host op 受理处、交出节点槽位、注册全局快捷键与状态栏托盘。
 // 界面全部由核心自绘：native 往 ContentSlot 里挂自己建的 XComponent 节点并接收输入事件。
@@ -45,12 +63,17 @@ struct Index {
   private surfaceId: string = '';
   private attached: boolean = false;
   private coreStarted: boolean = false;
+  private appContext: common.ApplicationContext | null = null;
+  private environmentId: number = -1;
 
   aboutToAppear(): void {
     // 页面所在窗口的上下文；getContext 已弃用，从 UIContext 取宿主上下文。
     const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     setAbilityContext(context);
     setUiContext(this.getUIContext());
+    // 监听系统语言与深浅色变化，交给核心并刷新界面。
+    this.appContext = context.getApplicationContext();
+    this.environmentId = this.appContext.on('environment', new SystemEnvironmentCallback());
     // 宿主对象：native 调 host(op, json, id)，受理处立刻返回，异步结果经 hostResult 交回。
     const host: sniplite.Host = {
       filesDir: context.filesDir,
@@ -179,6 +202,12 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    if (this.appContext !== null && this.environmentId >= 0) {
+      this.appContext.off('environment', this.environmentId).catch((error: Object): void => {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '注销系统环境监听失败：%{public}s', describeError(error));
+      });
+      this.environmentId = -1;
+    }
     clearActionSink();
     unregisterAllHotkeys();
     applyStatusBar(false, '').catch((error: Object): void => {

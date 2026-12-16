@@ -121,7 +121,7 @@ ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，nativ
 
 ### setSystem(language: number, dark: boolean): boolean
 
-把系统语言（`core/config.zig` 的 Language 编号）与系统深色设置交给核心；核心在 `lang=auto`、`theme=auto` 时按这两个值解析。必须在 `start` 之后调用，未启动返回 `false`。
+把系统语言（`core/config.zig` 的 Language 编号）与系统深色设置交给核心；核心在 `lang=auto`、`theme=auto` 时按这两个值解析。必须在 `start` 之后调用，未启动返回 `false`。平台层随后重画设置窗、确认框、取色框、录屏条、长截图工具栏、贴图窗与覆盖窗。`Index` 在 `ApplicationContext.on('environment')` 回调里调用它，系统语言或深浅色变化后再次同步，并刷新托盘菜单与设置窗标题。
 
 ### openSettingsPage(page: number): boolean
 

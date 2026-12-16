@@ -579,7 +579,16 @@ pub fn translate(english: [:0]const u8, language: u32) []const u8 {
 // ArkTS 在 start 之后调用一次，其它平台在进程启动时同样设置。
 pub fn setSystem(language: u32, dark: bool) void {
     snip_core_set_system(language, dark);
-    std.log.info("系统语言 {d}、系统深色 {} 已交给核心", .{ language, dark });
+    settings_ui.refresh();
+    if (state.dialog_refresh) |refresh| {
+        refresh("confirm");
+        refresh("color");
+    }
+    if (state.record_refresh) |refresh| refresh();
+    if (state.long_refresh) |refresh| refresh();
+    compositor.refreshKind("pin");
+    compositor.refreshKind("overlay");
+    std.log.info("系统语言 {d}、系统深色 {} 已交给核心并刷新界面", .{ language, dark });
 }
 
 // 贴图菜单项的快捷键提示文字（核心 snip_core_pin_label：1 复制、2 另存为，其余为空）。
