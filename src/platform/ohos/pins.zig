@@ -740,6 +740,7 @@ pub fn ownsWindow(target: u32) bool {
     return findSlotByWindow(target) != null;
 }
 
+// 贴图的指针回调收到的是桌面坐标（compositor 按 kind 分发）。
 fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
     const event = types.PointerEvent{
         .kind = phase,
@@ -784,8 +785,9 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
                 return;
             }
             if (event.button != .left) return;
-            const corner = gripAt(pin, event.x, event.y);
-            pin.drag_start = .{ .x = pin.frame.left + event.x, .y = pin.frame.top + event.y };
+            // 事件坐标是桌面坐标；抓取角要按窗口内相对位置判断。
+            const corner = gripAt(pin, event.x - pin.frame.left, event.y - pin.frame.top);
+            pin.drag_start = .{ .x = event.x, .y = event.y };
             pin.drag_frame = pin.frame;
             pin.drag_zoom = pin.zoom;
             if (corner.x == 0 or corner.y == 0) {
@@ -798,7 +800,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
         .double_click => closePin(slot),
         .move => {
             if (pin.drag == .none) return;
-            const at = types.Point{ .x = pin.frame.left + event.x, .y = pin.frame.top + event.y };
+            const at = types.Point{ .x = event.x, .y = event.y };
             const dx = at.x - pin.drag_start.x;
             const dy = at.y - pin.drag_start.y;
             if (pin.drag == .move) {
@@ -836,7 +838,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
             pin.wheel_residual = delta - @as(f32, @floatFromInt(steps));
             if (steps == 0) return;
             const zoom = snip_core_pin_zoom(pin.zoom, steps, @max(pin.width, pin.height));
-            zoomTo(slot, zoom, .{ .x = pin.frame.left + event.x, .y = pin.frame.top + event.y });
+            zoomTo(slot, zoom, .{ .x = event.x, .y = event.y });
         },
     }
 }

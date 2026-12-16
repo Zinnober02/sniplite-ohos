@@ -2682,7 +2682,10 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
     }
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.pointer) |handler| {
-            if (handler(kindName(surface.kind), surface.window_id, phase, win_x, win_y, button, wheel, modifiers)) {
+            // 贴图拖动按桌面坐标算位移：窗口自身在动，窗口内坐标会跟着变，不能用来算滑动量。
+            const px: i32 = if (surface.kind == .pin) global_x else win_x;
+            const py: i32 = if (surface.kind == .pin) global_y else win_y;
+            if (handler(kindName(surface.kind), surface.window_id, phase, px, py, button, wheel, modifiers)) {
                 surface.frame_dirty = true;
                 presentSurface(surface);
                 return;

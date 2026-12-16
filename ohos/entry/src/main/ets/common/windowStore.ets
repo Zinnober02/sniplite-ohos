@@ -65,6 +65,31 @@ let overlayWindowId: number = 0;
 // 常驻覆盖窗：应用启动时创建一次，抓图只显示与隐藏，不再每次启动 Ability。
 let persistentOverlay: SnipWindow | null = null;
 let persistentOverlayPrepare: Promise<SnipWindow> | null = null;
+// 覆盖窗结束后隔一小段时间再后台准备下一张，避开贴图窗等的 Ability 启动高峰。
+const OVERLAY_REPLACE_DELAY_MS: number = 200;
+let overlayReplaceTimer: number = -1;
+// 覆盖窗是否正在显示，以及正在结束的覆盖窗编号；贴图窗等新 Ability 要等覆盖窗真正消失后再启动，
+// 避免同一进程里新主窗口创建和全屏覆盖窗销毁同时进行时系统把它们串行拖慢。
+let overlayVisible: boolean = false;
+let overlayHidingId: number = 0;
+let overlayHiddenWaiters: Array<() => void> = [];
+
+function waitOverlayHidden(): Promise<void> {
+  if (!overlayVisible && overlayHidingId === 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve: () => void): void => {
+    overlayHiddenWaiters.push(resolve);
+  });
+}
+
+function releaseOverlayWaiters(): void {
+  const waiters: Array<() => void> = overlayHiddenWaiters;
+  overlayHiddenWaiters = [];
+  for (let index = 0; index < waiters.length; index++) {
+    waiters[index]();
+  }
+}
 
 async function createHiddenOverlay(displayId: number, what: string): Promise<SnipWindow> {
   const entry: SnipWindow = await createFloatWindow('overlay', displayId, null, true, true, what, true);
@@ -175,6 +200,10 @@ export function forgetWindow(windowId: number): void {
   if (windowId === overlayWindowId) {
     overlayWindow = null;
     overlayWindowId = 0;
+  }
+  if (windowId === overlayHidingId) {
+    overlayHidingId = 0;
+    releaseOverlayWaiters();
   }
   if (persistentOverlay !== null && persistentOverlay.windowId === windowId) {
     persistentOverlay = null;
@@ -431,6 +460,10 @@ function floatStartOptions(displayId: number, role: string): StartOptions {
 
 // 退出应用前结束所有辅助 Ability：贴图/录屏条/长截图窗口与设置窗的宿主。
 export function terminateAuxiliaryAbilities(): void {
+  if (overlayReplaceTimer >= 0) {
+    clearTimeout(overlayReplaceTimer);
+    overlayReplaceTimer = -1;
+  }
   const contexts: common.UIAbilityContext[] = [];
   floatContexts.forEach((ctx: common.UIAbilityContext): void => {
     contexts.push(ctx);
@@ -460,6 +493,10 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
   if (role.length === 0 || role === 'main') {
     throw new Error(`${what}: role 无效（${role}）`);
   }
+  // 贴图窗从覆盖窗里创建：等覆盖窗真正消失后再启动它的 Ability，覆盖窗先消失、贴图窗快速出现。
+  if (role === 'pin') {
+    await waitOverlayHidden();
+  }
   let frame: number[];
   if (role === 'overlay') {
     frame = displayBounds(displayId);
@@ -471,6 +508,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
   // 抓图时复用启动时建好的常驻覆盖窗：只还原窗口，不新建 Ability。
   if (role === 'overlay' && !hidden) {
     const existing: SnipWindow = await prepareOverlayWindow(displayId, what);
+    overlayVisible = true;
     hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗请求复用常驻窗口 %{public}d（%{public}s）', existing.windowId, what);
     // 等 native 收到窗口编号并画好新一帧后再显示，避免露出上一张画面。
     setTimeout((): void => {
@@ -479,7 +517,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       }).catch((error: Object): void => {
         hilog.error(LOG_DOMAIN, LOG_TAG, '显示常驻覆盖窗 %{public}d 失败：%{public}s', existing.windowId, describeError(error));
       });
-    }, 24);
+    }, 8);
     return existing;
   }
   nameSequence += 1;
@@ -690,10 +728,12 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   if (entry.role === 'main') {
     throw new Error(`${what}: 窗口 ${windowId} 是主窗口，不能经 destroyWindow 销毁`);
   }
-  // 常驻覆盖窗结束时先准备好下一张隐藏覆盖窗，再结束当前窗口；销毁转场动画为 0，窗口直接消失。
+  // 常驻覆盖窗结束时先结束当前窗口（销毁转场动画为 0，窗口直接消失），
+  // 下一张隐藏覆盖窗稍后在后台准备，避免和贴图窗等新 Ability 同时启动拖慢当前窗口消失。
   if (entry.role === 'overlay' && persistentOverlay !== null && persistentOverlay.windowId === windowId) {
-    const next: SnipWindow = await createHiddenOverlay(entry.displayId, what);
-    persistentOverlay = next;
+    persistentOverlay = null;
+    overlayVisible = false;
+    overlayHidingId = windowId;
     windows.delete(windowId);
     earlySurfaces.delete(windowId);
     surfaceWaiters.delete(windowId);
@@ -704,8 +744,15 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
     } else {
       await entry.win.destroyWindow();
     }
-    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：常驻覆盖窗 %{public}d 已结束，下一张 %{public}d 已准备',
-      what, windowId, next.windowId);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：常驻覆盖窗 %{public}d 已结束', what, windowId);
+    overlayReplaceTimer = setTimeout((): void => {
+      overlayReplaceTimer = -1;
+      prepareOverlayWindow(entry.displayId, what).then((next: SnipWindow): void => {
+        hilog.info(LOG_DOMAIN, LOG_TAG, '下一张常驻覆盖窗 %{public}d 已准备', next.windowId);
+      }).catch((error: Object): void => {
+        hilog.error(LOG_DOMAIN, LOG_TAG, '后台准备下一张常驻覆盖窗失败：%{public}s', describeError(error));
+      });
+    }, OVERLAY_REPLACE_DELAY_MS);
     return;
   }
   windows.delete(windowId);
@@ -725,8 +772,12 @@ export async function setWindowRect(windowId: number, rect: number[], what: stri
   const entry: SnipWindow = requireWindow(windowId, what);
   const width: number = rect[2] - rect[0];
   const height: number = rect[3] - rect[1];
+  const current: window.Rect = entry.win.getWindowProperties().windowRect;
+  // 只移动时不再重复 resize，避免贴图拖动时每帧都走尺寸变更。
+  if (current.width !== width || current.height !== height) {
+    await entry.win.resize(width, height);
+  }
   await entry.win.moveWindowTo(rect[0], rect[1]);
-  await entry.win.resize(width, height);
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d 移到 (%{public}d,%{public}d) 尺寸 %{public}d x %{public}d',
     what, windowId, rect[0], rect[1], width, height);
 }

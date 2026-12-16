@@ -57,7 +57,7 @@ export function trayActionTitle(action: TrayAction): string {
 }
 
 // 从托盘菜单触发的抓屏类动作等菜单收起再派发：菜单是系统窗口，立刻抓屏会把菜单冻进画面。
-const TRAY_MENU_SETTLE_MS: number = 200;
+const TRAY_MENU_SETTLE_MS: number = 60;
 
 function waitsForMenuClose(command: number): boolean {
   return command === 0 || command === 4 || command === 5 || command === 11 || command === 12;
