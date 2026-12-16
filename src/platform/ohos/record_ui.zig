@@ -433,6 +433,8 @@ fn baseName(path: []const u8) []const u8 {
 }
 
 fn onSavePathResult(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
+    // 选择器关闭后录屏控制条才能收尾：它一直充当选择器的宿主窗口。
+    defer cleanupUi();
     const allocator = std.heap.c_allocator;
     const copy: *SaveCopy = @ptrCast(@alignCast(ctx orelse return));
     defer allocator.destroy(copy);
@@ -483,36 +485,43 @@ fn openFdFromJson(json: []const u8) ?c_int {
     return @intCast(fd);
 }
 
-fn requestSaveCopy(path: []const u8) void {
+// 发起另存：选择器挂在录屏控制条窗口上，控制条要等保存结果回来再销毁。返回是否已发出请求。
+fn requestSaveCopy(path: []const u8) bool {
+    if (ui.window_id == 0) {
+        std.log.err("录屏另存没有可用的控制条窗口", .{});
+        return false;
+    }
     const allocator = std.heap.c_allocator;
     if (path.len >= state.max_path) {
         std.log.err("另存路径过长", .{});
-        return;
+        return false;
     }
     const copy = allocator.create(SaveCopy) catch {
         std.log.err("另存上下文分配失败", .{});
-        return;
+        return false;
     };
     @memcpy(copy.path[0..path.len], path);
     copy.len = path.len;
     copy.path[path.len] = 0;
-    var json_buf: [state.max_path + 64]u8 = undefined;
+    var json_buf: [state.max_path + 96]u8 = undefined;
     const name = baseName(path);
     var quoted_buf: [512]u8 = undefined;
     const quoted_name = state.jsonQuote(&quoted_buf, name) orelse {
         allocator.destroy(copy);
         std.log.err("另存文件名过长", .{});
-        return;
+        return false;
     };
-    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s}}}", .{quoted_name}) catch {
+    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, ui.window_id }) catch {
         allocator.destroy(copy);
         std.log.err("savePath 请求过长", .{});
-        return;
+        return false;
     };
     if (!state.callHost("savePath", json, onSavePathResult, copy)) {
         allocator.destroy(copy);
         std.log.warn("调用宿主 op savePath 失败，文件保留在沙箱", .{});
+        return false;
     }
+    return true;
 }
 
 fn recordStarted(_: ?*anyopaque) callconv(.c) void {
@@ -532,7 +541,7 @@ fn recordFinished(_: ?*anyopaque, ok: bool, path: [*:0]const u8) callconv(.c) vo
         const line = std.fmt.bufPrint(&line_buf, "{s}   {s}", .{ text, path }) catch text;
         hostNotify(line, "info");
         std.log.info("录屏已保存：{s}", .{path});
-        requestSaveCopy(std.mem.span(path));
+        if (requestSaveCopy(std.mem.span(path))) return;
     } else if (!ui.discard_requested) {
         hostNotify("录制失败", "error");
         std.log.err("录屏保存失败", .{});

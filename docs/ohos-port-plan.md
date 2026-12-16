@@ -127,7 +127,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ime_set_caret` | ArkTS 可编辑节点定位 |
 | `clipboard_write_image` / `clipboard_write_text` | `OH_Pasteboard`（`libpasteboard.so`）；写不需要权限，读要 `READ_PASTEBOARD` |
 | `image_save_file` | PNG/JPEG 用 `OH_ImagePackerNative`（`libimage_packer.so`），BMP 由 Zig 写 |
-| `image_save_dialog` | ArkTS 文件保存 picker（`picker.DocumentViewPicker`），返回 URI 后 native 写 |
+| `image_save_dialog` | ArkTS 文件保存 picker（`picker.DocumentViewPicker`，挂在发起保存的窗口上），返回 URI 后 native 写 |
 | `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_move_editor` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `FloatAbility` 贴图窗（置顶可切换）；native 渲染；移动用窗口 API |
 | `long_capture_start` | `OH_AVScreenCapture` 连续帧 + `OH_Input_InjectMouseEvent` 轴事件滚轮（`CONTROL_DEVICE`；没有该权限时用 `OH_Input_RequestInjection` 弹窗授权），拼接用核心 `stitcher.zig` |
 | `record_start` | `OH_AVScreenCapture`（`SetCaptureArea`）+ `libnative_media_venc.so` + `libnative_media_avmuxer.so` 写 MP4；GIF 用核心 `gif.zig`；录屏条由核心 `record_bar.zig` 自绘 |
@@ -136,7 +136,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `settings_show` | ArkTS 拉起 `SettingsAbility`，它的主窗口作为设置窗，核心 `preferences.zig` 自绘 |
 | `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `sniplite.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
-| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器以覆盖窗为宿主（覆盖窗保持显示）、指针移动注入、录屏状态 |
+| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器（抓图与长截图以最近输入窗口为宿主，贴图另存以贴图窗为宿主，录屏另存以录屏条为宿主并等选择器关闭再收尾）、指针移动注入、录屏状态 |
 | `hdr_output` | 返回 false（关闭 HDR 输出） |
 | `ocr_recognize_async` / `ocr_show_result` / `ocr_panel` | null（本轮不做） |
 | `snip_platform_t` 未列出的项 | 暂传 null，核心按空判定禁用 |

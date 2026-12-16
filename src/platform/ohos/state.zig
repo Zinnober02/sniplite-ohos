@@ -147,6 +147,9 @@ pub const Runtime = struct {
 
 pub var runtime: Runtime = .{};
 
+// 最近一次收到指针或键盘输入的窗口编号；核心同步触发的保存对话框用它作为选择器宿主。
+pub var last_input_window_id: u32 = 0;
+
 // 请求编号跨多次 start 递增，避免重启后新请求沿用上一轮未答复的编号。
 var next_request_id: u32 = 1;
 

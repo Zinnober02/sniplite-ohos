@@ -256,14 +256,20 @@ async function runRequest(op: string, json: string): Promise<Object> {
   }
   if (op === 'savePath') {
     const requested: string | undefined = optionalStringField(request, 'suggestedName', op);
-    const requestedWindow: number | undefined = optionalIntField(request, 'windowId', op);
-    const result: SavePathResult = await savePath(requested === undefined ? '' : requested,
-      requestedWindow === undefined ? 0 : requestedWindow);
+    const hostWindow: number = intField(request, 'windowId', op);
+    if (hostWindow <= 0) {
+      throw new Error(`${op}.windowId: 必须是正整数`);
+    }
+    const result: SavePathResult = await savePath(requested === undefined ? '' : requested, hostWindow);
     return result;
   }
   if (op === 'pickFolder') {
     const requested: string | undefined = optionalStringField(request, 'initialPath', op);
-    const result: PickFolderResult = await pickFolder(requested === undefined ? '' : requested);
+    const hostWindow: number = intField(request, 'windowId', op);
+    if (hostWindow <= 0) {
+      throw new Error(`${op}.windowId: 必须是正整数`);
+    }
+    const result: PickFolderResult = await pickFolder(requested === undefined ? '' : requested, hostWindow);
     return result;
   }
   if (op === 'fonts') {

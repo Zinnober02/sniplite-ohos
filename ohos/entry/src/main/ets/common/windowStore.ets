@@ -163,27 +163,14 @@ export async function refreshSettingsTitle(what: string): Promise<void> {
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：设置窗 %{public}d 标题已刷新', what, settings.windowId);
 }
 
-// 文件选择器这类模态窗挂在哪个窗口：请求里给了发起窗口编号时优先挂在那个窗口上（贴图另存就是
-// 从贴图窗发起的）；没有编号或那个窗口不在窗口表里时，设置窗开着就挂在设置窗上，否则挂在覆盖窗上。
-// 常驻主窗口始终最小化，不能挂在它上面。
-export function dialogHostWindow(requestedWindowId: number = 0): window.Window | null {
-  if (requestedWindowId > 0) {
-    const requested: SnipWindow | null = windowOf(requestedWindowId);
-    if (requested !== null) {
-      return requested.win;
-    }
-    hilog.warn(LOG_DOMAIN, LOG_TAG, '选择器的发起窗口 %{public}d 不在窗口表里，回退到默认宿主窗口', requestedWindowId);
+// 文件选择器的宿主窗口：请求必须带发起窗口编号，选择器就挂在这个窗口上；
+// 窗口不在表里直接报错，不做其他窗口的回退。
+export function dialogHostWindow(windowId: number): window.Window {
+  const entry: SnipWindow | null = windowOf(windowId);
+  if (entry === null) {
+    throw new Error(`选择器宿主窗口 ${windowId} 不在窗口表里`);
   }
-  let settings: window.Window | null = null;
-  let overlay: window.Window | null = null;
-  windows.forEach((entry: SnipWindow): void => {
-    if (entry.role === 'settings') {
-      settings = entry.win;
-    } else if (entry.role === 'overlay') {
-      overlay = entry.win;
-    }
-  });
-  return settings !== null ? settings : overlay;
+  return entry.win;
 }
 
 // EntryAbility 的窗口阶段销毁时摘掉主窗口的登记。

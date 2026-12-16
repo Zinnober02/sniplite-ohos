@@ -89,13 +89,9 @@ function directoryMode(): number {
     fileShare.OperationMode.DELETE_MODE | fileShare.OperationMode.RENAME_MODE;
 }
 
-// 选择器显示在发起请求的窗口里：请求带窗口编号时挂在那个窗口上，否则按设置窗、覆盖窗选宿主，
-// 都没有时不给窗口。
+// 选择器显示在请求指定的宿主窗口里；宿主窗口必须有效，不做无窗口回退。
 function makePicker(context: common.UIAbilityContext, windowId: number): picker.DocumentViewPicker {
-  const own: window.Window | null = dialogHostWindow(windowId);
-  if (own === null) {
-    return new picker.DocumentViewPicker(context);
-  }
+  const own: window.Window = dialogHostWindow(windowId);
   return new picker.DocumentViewPicker(context, own);
 }
 
@@ -180,7 +176,7 @@ async function grantFolder(context: common.UIAbilityContext, uri: string): Promi
 }
 
 // pickFolder：目录选择器 → 持久化授权 → 授权 URI 换算成真实路径。
-export async function pickFolder(initialPath: string): Promise<PickFolderResult> {
+export async function pickFolder(initialPath: string, windowId: number): Promise<PickFolderResult> {
   const context: common.UIAbilityContext = abilityContext();
   const options: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
   options.selectMode = picker.DocumentSelectMode.FOLDER;
@@ -204,7 +200,7 @@ export async function pickFolder(initialPath: string): Promise<PickFolderResult>
   }
   let uris: string[] = [];
   try {
-    uris = await makePicker(context, 0).select(options);
+    uris = await makePicker(context, windowId).select(options);
   } catch (error) {
     throw new Error(`目录选择器失败：${describeError(error)}`);
   }

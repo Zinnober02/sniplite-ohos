@@ -496,6 +496,10 @@ pub fn imageSaveFile(_: ?*anyopaque, path_utf8: [*:0]const u8, format: types.Ima
 }
 
 fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32, replay: bool, host_window_id: u32) bool {
+    if (host_window_id == 0) {
+        std.log.err("另存为对话框缺少宿主窗口编号", .{});
+        return false;
+    }
     if (width <= 0 or height <= 0 or stride_pixels < width) {
         std.log.err("image_save_dialog 参数非法: {d}x{d} stride={d}", .{ width, height, stride_pixels });
         return false;
@@ -529,14 +533,9 @@ fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width
         std.log.err("另存为建议文件名转义失败", .{});
         return false;
     };
-    // 宿主拿到发起窗口编号后把保存 picker 挂到那个窗口上；没有编号时由宿主按默认顺序选。
+    // 保存 picker 挂在发起保存的窗口上，窗口编号由调用方明确给出。
     var json_buf: [1200]u8 = undefined;
-    var json: []const u8 = undefined;
-    if (host_window_id == 0) {
-        json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s}}}", .{quoted_name}) catch return false;
-    } else {
-        json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, host_window_id }) catch return false;
-    }
+    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, host_window_id }) catch return false;
     const temp = tempPath() orelse return false;
     const temp_fd = open(temp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_uint, 0o600));
     if (temp_fd < 0) {
@@ -574,7 +573,12 @@ pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels:
         std.log.warn("另存为对话框已经打开，忽略重复请求", .{});
         return false;
     }
-    _ = startSaveDialog(default_name_utf8, pixels, width, height, stride_pixels, true, 0);
+    const host_window_id = state.last_input_window_id;
+    if (host_window_id == 0) {
+        std.log.err("另存为对话框：没有可用的输入窗口作为选择器宿主", .{});
+        return false;
+    }
+    _ = startSaveDialog(default_name_utf8, pixels, width, height, stride_pixels, true, host_window_id);
     return false;
 }
 
@@ -639,7 +643,11 @@ fn pickFolderResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
 
 // 打开目录选择器：初始目录按用途取（保存目录 / 录屏目录 / 配置目录）。
 // 立即返回 true 表示请求已经发出；选择结果异步到达。
-fn pickDirectory(purpose: PickPurpose) bool {
+fn pickDirectory(purpose: PickPurpose, host_window_id: u32) bool {
+    if (host_window_id == 0) {
+        std.log.err("目录选择器缺少宿主窗口编号", .{});
+        return false;
+    }
     if (pick_pending) {
         std.log.warn("目录选择器已经打开，忽略重复请求", .{});
         return false;
@@ -654,8 +662,8 @@ fn pickDirectory(purpose: PickPurpose) bool {
         std.log.err("初始目录过长: {d} 字节", .{current.len});
         return false;
     };
-    var json_buf: [state.max_path + 32]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"initialPath\":{s}}}", .{initial}) catch return false;
+    var json_buf: [state.max_path + 64]u8 = undefined;
+    const json = std.fmt.bufPrint(&json_buf, "{{\"initialPath\":{s},\"windowId\":{d}}}", .{ initial, host_window_id }) catch return false;
     pick_purpose = purpose;
     pick_pending = true;
     if (!state.callHost("pickFolder", json, pickFolderResult, null)) {
@@ -666,14 +674,14 @@ fn pickDirectory(purpose: PickPurpose) bool {
     return true;
 }
 
-// 选择输出目录：recording 为真时改录屏目录。
-pub fn pickFolder(recording: bool) bool {
-    return pickDirectory(if (recording) .rec_dir else .save_dir);
+// 选择输出目录：recording 为真时改录屏目录；window_id 是设置窗的窗口编号。
+pub fn pickFolder(recording: bool, window_id: u32) bool {
+    return pickDirectory(if (recording) .rec_dir else .save_dir, window_id);
 }
 
-// 选择配置目录。
-pub fn pickConfigDir() bool {
-    return pickDirectory(.config_dir);
+// 选择配置目录；window_id 是设置窗的窗口编号。
+pub fn pickConfigDir(window_id: u32) bool {
+    return pickDirectory(.config_dir, window_id);
 }
 
 // 核心停止时清掉未结算状态与临时文件。

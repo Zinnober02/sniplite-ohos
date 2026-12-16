@@ -735,8 +735,8 @@ fn handleAction(action: u32) void {
             std.log.info("设置窗：配置文件 {s}", .{buffer[0..length]});
             sendOpenPath(buffer[0..length]);
         },
-        act_choose_save_dir => _ = image.pickFolder(false),
-        act_choose_rec_dir => _ = image.pickFolder(true),
+        act_choose_save_dir => _ = image.pickFolder(false, window_id),
+        act_choose_rec_dir => _ = image.pickFolder(true, window_id),
         act_apply_field => applyField(),
         act_reset_field => {
             resetFieldDraft();
@@ -744,7 +744,7 @@ fn handleAction(action: u32) void {
         },
         act_choose_config_dir => {
             std.log.info("设置窗：选择配置目录", .{});
-            _ = image.pickConfigDir();
+            _ = image.pickConfigDir(window_id);
         },
         act_check_update, act_install_update => {
             std.log.warn("设置窗：鸿蒙版由应用市场更新，动作 {d} 不适用", .{action});

@@ -2691,6 +2691,7 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
     if (surface_index >= surfaces.len) return;
     const surface = &surfaces[surface_index];
     if (!surface.used) return;
+    state.last_input_window_id = surface.window_id;
     pokeTicks(state.monotonicMs());
     keepTickerAlive();
     if (surface.kind == .record) {
@@ -2749,6 +2750,7 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
     if (surface_index >= surfaces.len) return false;
     const surface = &surfaces[surface_index];
     if (!surface.used) return false;
+    state.last_input_window_id = surface.window_id;
     pokeTicks(state.monotonicMs());
     keepTickerAlive();
     if (surface.kind == .record) {
