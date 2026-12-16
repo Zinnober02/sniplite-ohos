@@ -26,6 +26,9 @@ export interface SnipWindow {
   role: string;
   win: window.Window;
   surfaceId: string;
+  // 窗口在桌面上的目标矩形；隐藏贴图移到屏幕外后，显示时按它恢复。
+  rect: number[];
+  visible: boolean;
 }
 
 // 建好的窗口按 windowId 登记；主窗口的角色是 main。
@@ -99,7 +102,16 @@ function requireWindow(windowId: number, what: string): SnipWindow {
 export function registerMainWindow(win: window.Window): SnipWindow {
   const props: window.WindowProperties = win.getWindowProperties();
   const displayId: number = props.displayId === undefined ? 0 : props.displayId;
-  const entry: SnipWindow = { windowId: props.id, displayId: displayId, role: 'main', win: win, surfaceId: '' };
+  const frame: window.Rect = props.windowRect;
+  const entry: SnipWindow = {
+    windowId: props.id,
+    displayId: displayId,
+    role: 'main',
+    win: win,
+    surfaceId: '',
+    rect: [frame.left, frame.top, frame.left + frame.width, frame.top + frame.height],
+    visible: true,
+  };
   windows.set(props.id, entry);
   mainWindowId = props.id;
   return entry;
@@ -174,6 +186,12 @@ function displayBounds(displayId: number): number[] {
   return [0, 0, screen.width, screen.height];
 }
 
+// 隐藏窗口的落脚点：屏幕右下角 1x1 透明区域，不占可见画面。
+function offstageRect(displayId: number): number[] {
+  const bounds: number[] = displayBounds(displayId);
+  return [bounds[2] - 1, bounds[3] - 1, bounds[2], bounds[3]];
+}
+
 // 页面交出 surface 之后调用：接上等待中的建窗流程。
 export function noteSurfaceAttached(windowId: number, surfaceId: string): void {
   const waiter: ((surfaceId: string | null) => void) | undefined = surfaceWaiters.get(windowId);
@@ -234,9 +252,9 @@ interface WindowBuild {
   prepare?: (win: window.Window) => Promise<void>;
   // 是否按 rect 摆放窗口；全屏模式启动的覆盖窗不需要 moveWindowTo 与 resize。
   placeGeometry?: boolean;
-  // 建好后保持隐藏（常驻覆盖窗启动时准备用），等真正抓图时再显示。
+  // 建好后保持隐藏（隐藏贴图用）：窗口移到屏幕外并取消聚焦，显示时再移回目标矩形。
   keepHidden?: boolean;
-  // 显示窗口的方式：FloatAbility 主窗口从最小化启动，用 restore() 还原；子窗用 showWindow()。
+  // 显示窗口的方式；FloatAbility 主窗口与子窗都用 showWindow()。
   show?: (win: window.Window) => Promise<void>;
   // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
   afterShown?: (win: window.Window, windowId: number) => Promise<void>;
@@ -257,16 +275,30 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     const props: window.WindowProperties = created.getWindowProperties();
     windowId = props.id;
     const actualDisplay: number = props.displayId === undefined ? displayId : props.displayId;
-    windows.set(windowId, { windowId: windowId, displayId: actualDisplay, role: role, win: created, surfaceId: '' });
+    const keepHidden: boolean = build.keepHidden === true;
+    windows.set(windowId, {
+      windowId: windowId,
+      displayId: actualDisplay,
+      role: role,
+      win: created,
+      surfaceId: '',
+      rect: rect,
+      visible: !keepHidden,
+    });
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d 已创建（role=%{public}s display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
       kind, windowId, role, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
     const prepare: ((win: window.Window) => Promise<void>) | undefined = build.prepare;
     if (prepare !== undefined) {
       await prepare(created);
     }
-    // 建窗配置里没有几何：按 role 算出的矩形把窗口摆好、定尺寸；全屏模式启动的覆盖窗跳过这一步。
+    // 隐藏窗口放到屏幕外并取消聚焦；其余窗口按 rect 摆放，全屏覆盖窗跳过这一步。
     const placeGeometry: boolean = build.placeGeometry === undefined ? true : build.placeGeometry;
-    if (placeGeometry) {
+    if (keepHidden) {
+      const offstage: number[] = offstageRect(actualDisplay);
+      await created.setWindowFocusable(false);
+      await created.moveWindowTo(offstage[0], offstage[1]);
+      await created.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+    } else if (placeGeometry) {
       await created.moveWindowTo(rect[0], rect[1]);
       await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
     }
@@ -282,7 +314,6 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     // 先让 native 收下 surface 并把首帧画好，再显示窗口：显示时第一帧已经就绪，不闪空白帧。
     const surfaceId: string = await awaitPageSurface(windowId);
     const ready: boolean = sniplite.windowReady(windowId);
-    const keepHidden: boolean = build.keepHidden === true;
     if (!keepHidden) {
       const show: ((win: window.Window) => Promise<void>) | undefined = build.show;
       if (show !== undefined) {
@@ -299,7 +330,15 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
         onShown(windowId);
       }
     }
-    const entry: SnipWindow = { windowId: windowId, displayId: actualDisplay, role: role, win: created, surfaceId: surfaceId };
+    const entry: SnipWindow = {
+      windowId: windowId,
+      displayId: actualDisplay,
+      role: role,
+      win: created,
+      surfaceId: surfaceId,
+      rect: rect,
+      visible: !keepHidden,
+    };
     windows.set(windowId, entry);
     if (role === 'overlay') {
       overlayWindow = created;
@@ -369,15 +408,9 @@ function awaitFloatWindow(requestId: number, what: string): Promise<window.Windo
   });
 }
 
-// 设置窗打开时由它发起同应用的辅助窗口启动，启动动画的关闭选项才能在自由窗口状态下生效。
-function launchAbilityContext(): common.UIAbilityContext {
-  return settingsAbilityContext !== null ? settingsAbilityContext : abilityContext();
-}
-
 // 常驻上层窗口的启动参数：不占 Dock，由调用方摆好几何后再显示。
 interface FloatWindowCreateParams {
   excludeFromDock: boolean;
-  minimizeOnStart?: boolean;
   needAnimation: boolean;
 }
 
@@ -390,17 +423,17 @@ interface FloatStartOptions {
   windowCreateParams: FloatWindowCreateParams;
 }
 
-function floatStartOptions(displayId: number, role: string, hidden: boolean): StartOptions {
+function floatStartOptions(displayId: number, role: string): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
     // 关掉 Ability 启动动画与启动窗，抓图时不再出现开屏动画。
     withAnimation: false,
     hideStartWindow: true,
     startWindowBackgroundColor: '#00000000',
-    windowCreateParams: { excludeFromDock: true, minimizeOnStart: hidden, needAnimation: false },
+    windowCreateParams: { excludeFromDock: true, needAnimation: false },
   };
   if (role === 'overlay') {
-    // 覆盖窗直接以全屏模式启动，还原时第一帧就是整屏。
+    // 覆盖窗直接以全屏模式启动，第一帧就是整屏。
     options.windowMode = AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN;
   }
   return options as StartOptions;
@@ -468,7 +501,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await launchAbilityContext().startAbility(want, floatStartOptions(displayId, role, hidden));
+          await abilityContext().startAbility(want, floatStartOptions(displayId, role));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }
@@ -496,7 +529,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         }
         await win.setWindowTopmost(topmost);
       },
-      // 主窗口直接显示，不经过最小化还原，避免系统还原动画。
+      // 主窗口直接显示，不经过系统窗口状态切换。
       show: async (win: window.Window): Promise<void> => {
         await win.showWindow();
       },
@@ -671,6 +704,12 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
 
 export async function setWindowRect(windowId: number, rect: number[], what: string): Promise<void> {
   const entry: SnipWindow = requireWindow(windowId, what);
+  entry.rect = rect;
+  if (!entry.visible) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：隐藏窗口 %{public}d 只记下矩形 [%{public}d,%{public}d,%{public}d,%{public}d]',
+      what, windowId, rect[0], rect[1], rect[2], rect[3]);
+    return;
+  }
   const width: number = rect[2] - rect[0];
   const height: number = rect[3] - rect[1];
   const current: window.Rect = entry.win.getWindowProperties().windowRect;
@@ -687,8 +726,11 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
   const entry: SnipWindow = requireWindow(windowId, what);
   if (visible) {
     if (floatContexts.has(windowId)) {
-      // FloatAbility 主窗口从最小化还原要用 restore()，showWindow 在 2in1 上还原不完整。
-      await entry.win.restore();
+      // 隐藏贴图移回目标矩形后直接显示。
+      await entry.win.setWindowFocusable(true);
+      await entry.win.moveWindowTo(entry.rect[0], entry.rect[1]);
+      await entry.win.resize(entry.rect[2] - entry.rect[0], entry.rect[3] - entry.rect[1]);
+      await entry.win.showWindow();
     } else {
       await entry.win.showWindow();
     }
@@ -701,9 +743,17 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=settings）已关闭', what, windowId);
     return;
   } else {
-    // minimize 对独立子窗与 FloatAbility 主窗口都是隐藏，showWindow 恢复。
-    await entry.win.minimize();
+    if (floatContexts.has(windowId)) {
+      // 隐藏贴图移到屏幕外并取消聚焦，不经过系统最小化。
+      const offstage: number[] = offstageRect(entry.displayId);
+      await entry.win.setWindowFocusable(false);
+      await entry.win.moveWindowTo(offstage[0], offstage[1]);
+      await entry.win.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+    } else {
+      await entry.win.minimize();
+    }
   }
+  entry.visible = visible;
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d visible=%{public}s', what, windowId, visible ? 'true' : 'false');
 }
 
