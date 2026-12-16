@@ -35,7 +35,6 @@ export interface SnipWindow {
   // 窗口在桌面上的目标矩形；隐藏贴图移到屏幕外后，显示时按它恢复。
   rect: number[];
   visible: boolean;
-  hiddenByStartup: boolean;
 }
 
 // 建好的窗口按 windowId 登记；主窗口的角色是 main。
@@ -189,7 +188,6 @@ export function registerMainWindow(win: window.Window): SnipWindow {
     surfaceId: '',
     rect: [frame.left, frame.top, frame.left + frame.width, frame.top + frame.height],
     visible: true,
-    hiddenByStartup: false,
   };
   windows.set(props.id, entry);
   mainWindowId = props.id;
@@ -265,12 +263,6 @@ function displayBounds(displayId: number): number[] {
   return [0, 0, screen.width, screen.height];
 }
 
-// 隐藏窗口的落脚点：屏幕右下角 1x1 透明区域，不占可见画面。
-function offstageRect(displayId: number): number[] {
-  const bounds: number[] = displayBounds(displayId);
-  return [bounds[2] - 1, bounds[3] - 1, bounds[2], bounds[3]];
-}
-
 // 页面交出 surface 之后调用：接上等待中的建窗流程。
 export function noteSurfaceAttached(windowId: number, surfaceId: string): void {
   const waiter: ((surfaceId: string | null) => void) | undefined = surfaceWaiters.get(windowId);
@@ -336,10 +328,10 @@ interface WindowBuild {
   placeGeometry?: boolean;
   // StartOptions 已给全几何与最小尺寸；窗口矩形不一致时再退回 prepare、moveWindowTo 与 resize。
   geometryInStartOptions?: boolean;
-  // 建好后保持隐藏（隐藏贴图用）：窗口移到屏幕外并取消聚焦，显示时再移回目标矩形。
+  // 建好后保持隐藏（隐藏贴图用），显示时由宿主 Ability 的 showAbility 拉回前台。
   keepHidden?: boolean;
-  // 隐藏贴图由 startupVisibility 隐藏，不需要移到屏幕外。
-  hiddenByStartup?: boolean;
+  // 隐藏贴图在托盘未注册时用 minimize() 收起，等 showAbility() 显示。
+  hideWithMinimize?: boolean;
   // 显示窗口的方式；FloatAbility 主窗口与子窗都用 showWindow()。
   show?: (win: window.Window) => Promise<void>;
   // 启动时隐藏的 Ability 在显示前先拉回前台。
@@ -377,14 +369,13 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       surfaceId: '',
       rect: rect,
       visible: !keepHidden,
-      hiddenByStartup: build.hiddenByStartup === true,
     });
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d 已创建（role=%{public}s display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
       kind, windowId, role, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
     const prepare: ((win: window.Window) => Promise<void>) | undefined = build.prepare;
     // 隐藏窗口放到屏幕外并取消聚焦；其余窗口优先使用 StartOptions 给出的几何，不一致时再补 IPC。
     const placeGeometry: boolean = build.placeGeometry === undefined ? true : build.placeGeometry;
-    const geometryInStart: boolean = build.geometryInStartOptions === true && !keepHidden;
+    const geometryInStart: boolean = build.geometryInStartOptions === true;
     let geometryApplied: boolean = false;
     if (geometryInStart) {
       const current: window.Rect = created.getWindowProperties().windowRect;
@@ -397,20 +388,18 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
         hilog.warn(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 的 StartOptions 几何没有生效，退回 moveWindowTo 与 resize', windowId);
       }
     }
-    if (keepHidden) {
-      if (build.hiddenByStartup !== true) {
-        const offstage: number[] = offstageRect(actualDisplay);
-        await created.setWindowFocusable(false);
-        await created.setWindowTouchable(false);
-        await created.moveWindowTo(offstage[0], offstage[1]);
-        await created.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
-      }
-    } else if (placeGeometry && !geometryApplied) {
+    if (!keepHidden && placeGeometry && !geometryApplied) {
       if (prepare !== undefined) {
         await prepare(created);
       }
       await created.moveWindowTo(rect[0], rect[1]);
       await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
+    } else if (keepHidden && geometryInStart && !geometryApplied) {
+      await created.moveWindowTo(rect[0], rect[1]);
+      await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
+    }
+    if (keepHidden && build.hideWithMinimize === true) {
+      await created.minimize();
     }
     const storage: LocalStorage = new LocalStorage();
     storage.setOrCreate('snipRole', role);
@@ -454,7 +443,6 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       surfaceId: surfaceId,
       rect: rect,
       visible: !keepHidden,
-      hiddenByStartup: build.hiddenByStartup === true,
     };
     windows.set(windowId, entry);
     if (role === 'overlay') {
@@ -635,8 +623,8 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       placeGeometry: role !== 'overlay',
       geometryInStartOptions: role !== 'overlay',
       revealAbility: startupHidden,
-      hiddenByStartup: startupHidden,
       keepHidden: hidden,
+      hideWithMinimize: role === 'pin' && hidden && !startupHidden,
       open: async (): Promise<OpenedWindow> => {
         const ready: Promise<FloatReady> = awaitFloatWindow(requestId, what);
         try {
@@ -883,16 +871,8 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
   const entry: SnipWindow = requireWindow(windowId, what);
   if (visible) {
     if (entry.kind === 'float') {
-      if (entry.hiddenByStartup) {
-        if (entry.context !== null) {
-          await entry.context.showAbility();
-        }
-      } else {
-        await entry.win.setWindowFocusable(true);
-        await entry.win.setWindowTouchable(true);
-        await entry.win.moveWindowTo(entry.rect[0], entry.rect[1]);
-        await entry.win.resize(entry.rect[2] - entry.rect[0], entry.rect[3] - entry.rect[1]);
-        await entry.win.showWindow();
+      if (entry.context !== null) {
+        await entry.context.showAbility();
       }
     } else {
       await entry.win.showWindow();
@@ -907,15 +887,7 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     return;
   } else {
     if (entry.kind === 'float') {
-      if (entry.hiddenByStartup) {
-        await entry.win.minimize();
-      } else {
-        const offstage: number[] = offstageRect(entry.displayId);
-        await entry.win.setWindowFocusable(false);
-        await entry.win.setWindowTouchable(false);
-        await entry.win.moveWindowTo(offstage[0], offstage[1]);
-        await entry.win.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
-      }
+      await entry.win.minimize();
     } else {
       await entry.win.minimize();
     }
