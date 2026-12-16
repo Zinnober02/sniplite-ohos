@@ -251,7 +251,7 @@ export async function registerHotkeys(bindings: HotkeyBinding[]): Promise<Hotkey
       conflicts.push({ slot: binding.slot, combo: binding.combo, owners: owners });
       continue;
     }
-    // 同一批里的重复组合、重复槽位都在本地判掉。
+    // 同一批里的重复组合在本地判掉。
     const signature: string = `${parsed.bareMask}/${parsed.finalKey}`;
     let duplicateOwner: number = -1;
     for (let seen = 0; seen < takenCombos.length; seen++) {

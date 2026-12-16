@@ -235,8 +235,6 @@ pub const PrefsUi = struct {
     include_detect_mode: bool = !is_ohos,
     // 鸿蒙版不做 HDR 输出。
     include_hdr_output: bool = !is_ohos,
-    // 贴图窗是带 WINDOW_TOPMOST 的 FloatAbility 主窗口，可以切换置顶。
-    include_pin_top: bool = true,
     // 鸿蒙版由应用市场更新，不在应用内检查与安装。
     include_in_app_update: bool = !is_ohos,
     click_effects_available: bool = true,
@@ -409,7 +407,7 @@ pub const PrefsUi = struct {
             },
             2 => {
                 // PG_PIN
-                if (self.include_pin_top) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_top, locale.tr(.keep_pinned_windows_always_on), cfg.pin_always_on_top);
+                self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_top, locale.tr(.keep_pinned_windows_always_on), cfg.pin_always_on_top);
                 self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .pin_text, locale.tr(.allow_pinning_plain_clipboard_text), cfg.pin_text_enabled);
             },
             3 => {
@@ -867,6 +865,7 @@ pub const PrefsUi = struct {
     pub fn on_mouse(
         self: *PrefsUi,
         cfg: *config.Config,
+        platform: *const types.Platform,
         kind: types.PointerKind,
         x: i32,
         y: i32,
@@ -984,7 +983,7 @@ pub const PrefsUi = struct {
                     return .none;
                 },
                 .button => {
-                    return self.apply_button(cfg, w.id, out_config_changed);
+                    return self.apply_button(cfg, platform, w.id, out_config_changed);
                 },
                 else => {},
             }
@@ -1145,7 +1144,7 @@ pub const PrefsUi = struct {
         }
     }
 
-    fn apply_button(self: *PrefsUi, cfg: *config.Config, id: WidgetId, out_changed: *bool) HostAction {
+    fn apply_button(self: *PrefsUi, cfg: *config.Config, platform: *const types.Platform, id: WidgetId, out_changed: *bool) HostAction {
         switch (id) {
             .choose_save_dir => return .choose_save_dir,
             .choose_rec_dir => return .choose_rec_dir,
@@ -1165,7 +1164,7 @@ pub const PrefsUi = struct {
             .about_github => return .open_github,
             .field_apply => return .apply_field,
             .restore_defaults => {
-                cfg.restore_page_defaults(self.active_page);
+                cfg.restore_page_defaults(self.active_page, platform);
                 out_changed.* = true;
                 if (self.active_page == 6) {
                     if (self.temporary) |keys| @memset(keys, @splat(0));

@@ -24,7 +24,7 @@ const ArgList = struct {
     count: usize = 0,
 };
 
-// 一次导出调用最多读 8 个参数；契约里的入口都不超过 4 个。
+// 一次导出调用最多读 8 个参数；边界里的入口都不超过 4 个。
 fn readArgs(env: state.napi_env, info: state.napi_callback_info) ?ArgList {
     var list: ArgList = .{};
     var argc: usize = list.values.len;
@@ -192,18 +192,6 @@ fn exportDetachSurface(env: state.napi_env, info: state.napi_callback_info) call
     return booleanValue(env, platform.detachSurface(surface_id));
 }
 
-// surfaceResized(surfaceId, width, height)
-fn exportSurfaceResized(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
-    const args = readArgs(env, info) orelse return throwError(env, "surfaceResized", "读取参数失败");
-    if (args.count != 3) return throwError(env, "surfaceResized", "参数为 (surfaceId, width, height)");
-    var id_buffer: [64]u8 = undefined;
-    const surface_id = readString(env, args.values[0], &id_buffer) orelse
-        return throwError(env, "surfaceResized", "surfaceId 必须是字符串");
-    const width = readU32(env, args.values[1]) orelse return throwError(env, "surfaceResized", "width 必须是非负整数");
-    const height = readU32(env, args.values[2]) orelse return throwError(env, "surfaceResized", "height 必须是非负整数");
-    return booleanValue(env, platform.surfaceResized(surface_id, width, height));
-}
-
 // windowReady(windowId)
 fn exportWindowReady(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "windowReady", "读取参数失败");
@@ -272,16 +260,6 @@ fn exportTranslate(env: state.napi_env, info: state.napi_callback_info) callconv
         return throwError(env, "translate", "创建返回字符串失败");
     }
     return out;
-}
-
-// pinLabel(command)：贴图菜单项的快捷键提示文字（1 复制、2 另存为，其余返回空串）。
-fn exportPinLabel(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
-    const args = readArgs(env, info) orelse return throwError(env, "pinLabel", "读取参数失败");
-    if (args.count != 1) return throwError(env, "pinLabel", "参数为 (command)");
-    const command = readU32(env, args.values[0]) orelse return throwError(env, "pinLabel", "command 必须是非负整数");
-    var buffer: [32]u8 = @splat(0);
-    platform.pinLabel(command, &buffer);
-    return stringValue(env, std.mem.sliceTo(&buffer, 0));
 }
 
 // setSystem(language, dark)：系统语言（1..8，见 config.Language）与系统深色。
@@ -377,14 +355,12 @@ const export_table = [_]state.napi_property_descriptor{
     method("attachSurface", exportAttachSurface),
     method("setNode", exportSetNode),
     method("detachSurface", exportDetachSurface),
-    method("surfaceResized", exportSurfaceResized),
     method("windowReady", exportWindowReady),
     method("hotkey", exportHotkey),
     method("action", exportAction),
     method("textInput", exportTextInput),
     method("pinCommand", exportPinCommand),
     method("translate", exportTranslate),
-    method("pinLabel", exportPinLabel),
     method("setSystem", exportSetSystem),
     method("openSettingsPage", exportOpenSettingsPage),
     method("pinsHidden", exportPinsHidden),

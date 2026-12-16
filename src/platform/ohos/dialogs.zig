@@ -1,11 +1,7 @@
 //
 // dialogs.zig
 //
-// 两个同步钩子的两阶段实现：confirm_exit 与 choose_color。
-// 第一次调用立即返回 false，并经 host op confirm / chooseColor 让 ArkTS 建独立子窗
-// 自绘窗口；窗口内容由这里用 OH_Drawing 画在窗口 surface 上，点击/按键经 compositor
-// 送到这里判定；判定后发 destroyWindow 关窗、置位并重放触发这次钩子的核心输入。
-// 核心第二次调用钩子时返回确认结果或选中的颜色。
+// 确认与取色对话框的两阶段钩子实现。
 //
 
 const std = @import("std");
@@ -21,7 +17,7 @@ extern "c" fn snip_core_disable_exit_ask(source: types.ExitSource) bool;
 extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
 
-// 主屏信息与缩放统一走 state.defaultDisplay（唯一来源见 state.zig）。
+// 主屏信息与缩放统一走 state.defaultDisplay。
 
 // ---- 触发输入记录与重放 ----------------------------------------------------
 
@@ -289,24 +285,25 @@ fn parseWindowReply(json: []const u8, arena: *std.heap.ArenaAllocator) ?WindowRe
     return reply;
 }
 
+fn failConfirm(source: types.ExitSource) void {
+    confirm_active = false;
+    confirm_window = 0;
+    confirm_trigger = .none;
+    confirm_hover = .none;
+    confirm_pressed = .none;
+    if (confirm_done_handler) |handler| handler(false, source, confirm_done_ctx);
+}
+
 fn confirmWindowResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (!ok) {
         std.log.warn("confirm op 未成功（窗口没建出来）: {s}", .{json});
-        if (confirm_active) {
-            confirm_active = false;
-            confirm_window = 0;
-            confirm_trigger = .none;
-        }
+        if (confirm_active) failConfirm(confirm_source);
         return;
     }
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const reply = parseWindowReply(json, &arena) orelse {
-        if (confirm_active) {
-            confirm_active = false;
-            confirm_window = 0;
-            confirm_trigger = .none;
-        }
+        if (confirm_active) failConfirm(confirm_source);
         return;
     };
     if (!confirm_active) {
@@ -331,7 +328,7 @@ fn openConfirm(source: types.ExitSource, editing: bool) void {
     var display_id: u64 = 0;
     var rect: types.Rect = .{};
     if (!windowRect(confirm_logical_w, confirm_logical_h, &display_id, &rect)) {
-        confirm_trigger = .none;
+        failConfirm(source);
         return;
     }
     confirm_scale = @as(f32, @floatFromInt(rect.width())) / confirm_logical_w;
@@ -343,32 +340,31 @@ fn openConfirm(source: types.ExitSource, editing: bool) void {
     var title_buf: [256]u8 = undefined;
     const title_quoted = state.jsonQuote(&title_buf, confirmTitle()) orelse {
         std.log.err("确认对话框标题过长", .{});
-        confirm_trigger = .none;
+        failConfirm(source);
         return;
     };
     var confirm_buf: [128]u8 = undefined;
     const confirm_quoted = state.jsonQuote(&confirm_buf, std.mem.span(snip_core_translate("Leave"))) orelse {
         std.log.err("确认对话框按钮文案过长", .{});
-        confirm_trigger = .none;
+        failConfirm(source);
         return;
     };
     var cancel_buf: [128]u8 = undefined;
     const cancel_quoted = state.jsonQuote(&cancel_buf, confirmCancelText()) orelse {
         std.log.err("取消按钮文案过长", .{});
-        confirm_trigger = .none;
+        failConfirm(source);
         return;
     };
     var json_buf: [1024]u8 = undefined;
     const json = std.fmt.bufPrint(&json_buf, "{{\"title\":{s},\"message\":\"\",\"confirmText\":{s},\"cancelText\":{s},\"source\":\"{s}\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{ title_quoted, confirm_quoted, cancel_quoted, source_name, display_id, rect.left, rect.top, rect.right, rect.bottom }) catch {
         std.log.err("确认对话框请求 JSON 过长", .{});
-        confirm_trigger = .none;
+        failConfirm(source);
         return;
     };
     confirm_active = true;
     if (!state.callHost("confirm", json, confirmWindowResult, null)) {
-        confirm_active = false;
-        confirm_trigger = .none;
         std.log.err("confirm op 发送失败", .{});
+        failConfirm(source);
         return;
     }
     std.log.info("confirm_exit: 请求确认窗口 source={s} editing={} rect=[{d},{d},{d},{d}] displayId={d}", .{ source_name, editing, rect.left, rect.top, rect.right, rect.bottom, display_id });
@@ -868,11 +864,7 @@ fn dialogClosed(kind: []const u8) void {
     if (std.mem.eql(u8, kind, "confirm")) {
         if (!confirm_active) return;
         std.log.info("确认窗口被关闭，按取消处理", .{});
-        confirm_active = false;
-        confirm_window = 0;
-        confirm_trigger = .none;
-        confirm_hover = .none;
-        confirm_pressed = .none;
+        failConfirm(confirm_source);
         return;
     }
     if (std.mem.eql(u8, kind, "color")) {
@@ -916,19 +908,34 @@ pub fn chooseColor(_: ?*anyopaque, rgb: *u32) callconv(.c) bool {
     return false;
 }
 
+fn pointerDispatch(kind: []const u8, _: u32, phase: types.PointerKind, x: i32, y: i32, _: types.Button, _: f32, _: u32) bool {
+    return dialogPointer(kind, phase, x, y);
+}
+
+fn keyDispatch(kind: []const u8, _: u32, event: *const types.KeyEvent) bool {
+    return dialogKey(kind, event.key, event.is_down);
+}
+
+fn paintDispatch(kind: []const u8, _: u32, width: i32, height: i32, pixels: [*]u32) bool {
+    return dialogPaint(kind, width, height, pixels);
+}
+
+fn closedDispatch(kind: []const u8, _: u32) void {
+    dialogClosed(kind);
+}
+
+fn handlersFor(kind: []const u8) state.WindowHandlers {
+    return .{ .kind = kind, .pointer = pointerDispatch, .key = keyDispatch, .paint = paintDispatch, .closed = closedDispatch };
+}
+
 // 在 platform.start() 里登记 compositor 要调用的处理表。
 pub fn install() void {
-    state.dialog_handlers = .{
-        .pointer = dialogPointer,
-        .key = dialogKey,
-        .paint = dialogPaint,
-        .closed = dialogClosed,
-    };
+    _ = state.registerWindowHandlers(handlersFor("confirm"));
+    _ = state.registerWindowHandlers(handlersFor("color"));
 }
 
 // 核心停止时清掉未结算的对话框与触发记录。
 pub fn reset() void {
-    state.dialog_handlers = null;
     confirm_active = false;
     confirm_answered = null;
     confirm_window = 0;

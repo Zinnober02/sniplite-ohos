@@ -7,13 +7,17 @@ import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 
 export const SCREEN_CAPTURE_PERMISSION: Permissions = 'ohos.permission.CUSTOM_SCREEN_CAPTURE';
 
+function queryGrant(permission: Permissions): abilityAccessCtrl.GrantStatus {
+  const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
+  const tokenId: number = bundleManager.getBundleInfoForSelfSync(flags).appInfo.accessTokenId;
+  const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+  return atManager.checkAccessTokenSync(tokenId, permission);
+}
+
 // 同步查询抓屏权限是否已授予，不发申请（启动流程授权由入口 Ability 在可见窗口上完成）。
 export function screenCaptureGranted(): boolean {
   try {
-    const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
-    const tokenId: number = bundleManager.getBundleInfoForSelfSync(flags).appInfo.accessTokenId;
-    const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
-    return atManager.checkAccessTokenSync(tokenId, SCREEN_CAPTURE_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    return queryGrant(SCREEN_CAPTURE_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   } catch (error) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败：%{public}s', SCREEN_CAPTURE_PERMISSION, describeError(error));
     return false;
@@ -24,10 +28,7 @@ export function screenCaptureGranted(): boolean {
 export async function ensureScreenCapturePermission(context: common.UIAbilityContext): Promise<boolean> {
   const permission: Permissions = SCREEN_CAPTURE_PERMISSION;
   try {
-    const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
-    const tokenId: number = bundleManager.getBundleInfoForSelfSync(flags).appInfo.accessTokenId;
-    const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
-    const state: abilityAccessCtrl.GrantStatus = atManager.checkAccessTokenSync(tokenId, permission);
+    const state: abilityAccessCtrl.GrantStatus = queryGrant(permission);
     if (state === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 已经授予', permission);
       return true;

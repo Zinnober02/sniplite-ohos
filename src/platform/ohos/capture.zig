@@ -9,6 +9,7 @@
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const pixelmap_io = @import("pixelmap.zig");
 
 const gpa = std.heap.c_allocator;
 
@@ -53,19 +54,7 @@ extern "c" fn OH_NativeDisplayManager_DestroyAllDisplays(all: ?*DisplaysInfo) vo
 extern "c" fn OH_NativeDisplayManager_CaptureScreenPixelmap(display_id: u32, pixelmap: *?*anyopaque) c_int;
 extern "c" fn OH_NativeDisplayManager_GetDisplayPosition(display_id: u64, x: *i32, y: *i32) c_int;
 
-// 图像框架的 PixelMap：只用到读像素与尺寸这几件。
-extern "c" fn OH_PixelmapImageInfo_Create(info: *?*anyopaque) c_int;
-extern "c" fn OH_PixelmapImageInfo_Release(info: ?*anyopaque) c_int;
-extern "c" fn OH_PixelmapNative_GetImageInfo(pixelmap: ?*anyopaque, info: ?*anyopaque) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetWidth(info: ?*anyopaque, width: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetHeight(info: ?*anyopaque, height: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetRowStride(info: ?*anyopaque, stride: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetPixelFormat(info: ?*anyopaque, format: *i32) c_int;
-extern "c" fn OH_PixelmapNative_ReadPixels(pixelmap: ?*anyopaque, dest: [*]u8, size: *usize) c_int;
 extern "c" fn OH_PixelmapNative_Release(pixelmap: ?*anyopaque) c_int;
-
-const pixel_format_rgba_8888: i32 = 3;
-const pixel_format_bgra_8888: i32 = 4;
 const display_manager_ok: c_int = 0;
 const display_manager_no_permission: c_int = 201;
 
@@ -94,22 +83,12 @@ pub fn count() usize {
     return frame_count;
 }
 
-pub fn displayId(index: usize) ?u32 {
-    if (index >= frame_count) return null;
-    return frames[index].display_id;
-}
-
 pub fn displayIndexForId(id: u32) ?i32 {
     var i: usize = 0;
     while (i < frame_count) : (i += 1) {
         if (frames[i].display_id == id) return @intCast(i);
     }
     return null;
-}
-
-pub fn bounds(index: usize) ?types.Rect {
-    if (index >= frame_count) return null;
-    return frames[index].bounds;
 }
 
 
@@ -128,94 +107,6 @@ pub fn frameSize(index: usize) ?FrameSize {
 // ---- 抓屏 -----------------------------------------------------------------
 
 const Candidate = struct { id: u32, left: i32, top: i32, width: i32, height: i32, scale: f32 };
-
-// 把抓到的像素读成预乘 BGRA：PixelMap 若是 RGBA_8888 就交换红蓝。
-fn readPixelmap(pixelmap: ?*anyopaque, allocator: std.mem.Allocator) ?struct { pixels: []u32, width: i32, height: i32 } {
-    var info: ?*anyopaque = null;
-    if (OH_PixelmapImageInfo_Create(&info) != 0 or info == null) {
-        std.log.err("OH_PixelmapImageInfo_Create 失败", .{});
-        return null;
-    }
-    defer _ = OH_PixelmapImageInfo_Release(info);
-    if (OH_PixelmapNative_GetImageInfo(pixelmap, info) != 0) {
-        std.log.err("OH_PixelmapNative_GetImageInfo 失败", .{});
-        return null;
-    }
-    var width: u32 = 0;
-    var height: u32 = 0;
-    var row_stride: u32 = 0;
-    var format: i32 = 0;
-    _ = OH_PixelmapImageInfo_GetWidth(info, &width);
-    _ = OH_PixelmapImageInfo_GetHeight(info, &height);
-    _ = OH_PixelmapImageInfo_GetRowStride(info, &row_stride);
-    _ = OH_PixelmapImageInfo_GetPixelFormat(info, &format);
-    if (width == 0 or height == 0) {
-        std.log.err("PixelMap 尺寸为 0", .{});
-        return null;
-    }
-    if (format != pixel_format_rgba_8888 and format != pixel_format_bgra_8888) {
-        std.log.err("不支持的 PixelMap 像素格式 {d}", .{format});
-        return null;
-    }
-    // rowStride 是字节数：小于 width 乘 4 时按 width 紧凑排。
-    const min_bytes: usize = @as(usize, width) * 4;
-    const stride_bytes: usize = if (row_stride <= min_bytes) min_bytes else (row_stride + 3) & ~@as(usize, 3);
-    const stride_pixels: usize = stride_bytes / 4;
-    std.log.info("PixelMap {d}x{d} 行距 {d} 字节 格式 {d}", .{ width, height, row_stride, format });
-    const swap_channels = format == pixel_format_rgba_8888;
-    const pixels = allocator.alloc(u32, @as(usize, width) * @as(usize, height)) catch {
-        std.log.err("分配冻结帧缓冲失败：{d}x{d}", .{ width, height });
-        return null;
-    };
-    // 行距紧凑时直接读进冻结帧缓冲，省掉临时缓冲与一次整屏拷贝。
-    if (stride_pixels == width) {
-        var size: usize = stride_bytes * @as(usize, height);
-        if (OH_PixelmapNative_ReadPixels(pixelmap, @ptrCast(pixels.ptr), &size) != 0) {
-            std.log.err("OH_PixelmapNative_ReadPixels 失败（缓冲 {d} 字节）", .{size});
-            allocator.free(pixels);
-            return null;
-        }
-        if (swap_channels) {
-            for (pixels) |*pixel| {
-                const r = pixel.* & 0xFF;
-                const g = (pixel.* >> 8) & 0xFF;
-                const b = (pixel.* >> 16) & 0xFF;
-                const a = (pixel.* >> 24) & 0xFF;
-                pixel.* = (a << 24) | (r << 16) | (g << 8) | b;
-            }
-        }
-        return .{ .pixels = pixels, .width = @intCast(width), .height = @intCast(height) };
-    }
-    const raw = allocator.alloc(u32, stride_pixels * @as(usize, height)) catch {
-        std.log.err("分配抓屏缓冲失败：{d} 字节", .{stride_bytes * height});
-        allocator.free(pixels);
-        return null;
-    };
-    defer allocator.free(raw);
-    var size: usize = stride_bytes * @as(usize, height);
-    if (OH_PixelmapNative_ReadPixels(pixelmap, @ptrCast(raw.ptr), &size) != 0) {
-        std.log.err("OH_PixelmapNative_ReadPixels 失败（缓冲 {d} 字节）", .{size});
-        allocator.free(pixels);
-        return null;
-    }
-    var row: usize = 0;
-    while (row < height) : (row += 1) {
-        const src = raw[row * stride_pixels ..][0..width];
-        const dst = pixels[row * width ..][0..width];
-        if (swap_channels) {
-            for (src, dst) |pixel, *out| {
-                const r = pixel & 0xFF;
-                const g = (pixel >> 8) & 0xFF;
-                const b = (pixel >> 16) & 0xFF;
-                const a = (pixel >> 24) & 0xFF;
-                out.* = (a << 24) | (r << 16) | (g << 8) | b;
-            }
-        } else {
-            @memcpy(dst, src);
-        }
-    }
-    return .{ .pixels = pixels, .width = @intCast(width), .height = @intCast(height) };
-}
 
 // 覆盖窗建好之后的路由：把 windowId 记到对应屏幕。
 fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
@@ -242,14 +133,14 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     std.log.info("屏幕 {d}: 覆盖窗 windowId={d}", .{ index, frames[index].overlay_window });
 }
 
-// 申请每屏一个覆盖窗（ArkTS 用独立子窗承载）；窗口的 surface 稍后由 ArkTS 经 attachSurface 交来。
+// 申请每屏一个覆盖窗；surface 稍后由 ArkTS 经 attachSurface 交来。
 fn requestOverlays() void {
     overlay_generation +%= 1;
     if (overlay_generation == 0) overlay_generation = 1;
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {
         const request_key: usize = (@as(usize, overlay_generation) << overlay_index_bits) | index;
-        if (!state.sendCreateWindow("overlay", frames[index].display_id, null, true, true, overlayCreated, @ptrFromInt(request_key))) {
+        if (!state.sendCreateWindow("overlay", frames[index].display_id, null, true, true, true, overlayCreated, @ptrFromInt(request_key))) {
             std.log.err("屏幕 {d}: 发不出 createWindow op", .{index});
         }
     }
@@ -289,7 +180,7 @@ pub fn begin(out_displays: *types.DisplayList) bool {
             .top = y,
             .width = display.width,
             .height = display.height,
-            .scale = state.uiScale(),
+            .scale = if (display.density_pixels > 0.0) display.density_pixels else state.uiScale(),
         };
         candidate_count += 1;
     }
@@ -341,7 +232,7 @@ pub fn begin(out_displays: *types.DisplayList) bool {
         }
         defer _ = OH_PixelmapNative_Release(pixelmap);
         std.log.info("屏幕 {d}: PixelMap 已取到，开始读像素", .{candidate.id});
-        const decoded = readPixelmap(pixelmap, gpa) orelse {
+        const decoded = pixelmap_io.read(pixelmap, gpa, 32768) orelse {
             const area = types.Rect{
                 .left = candidate.left,
                 .top = candidate.top,

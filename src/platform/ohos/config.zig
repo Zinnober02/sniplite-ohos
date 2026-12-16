@@ -1,8 +1,7 @@
 //
 // config.zig
 //
-// 鸿蒙平台层的配置存取：sniplite.ini 位于应用沙箱的 files 目录，
-// 写入先写同目录的临时文件再改名，读者只会看到完整的文件。
+// 鸿蒙平台层的配置存取。
 //
 
 const std = @import("std");
@@ -144,7 +143,7 @@ fn writeAtomic(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
     return true;
 }
 
-// 原子替换配置文件：先写同目录的 .tmp 文件，写满并 fsync 后改名覆盖。
+// 原子替换配置文件。
 pub fn configReplace(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
     const path = std.mem.span(path_z);
     if (path.len == 0) {
@@ -157,7 +156,7 @@ pub fn configReplace(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool
     }
     if (!writeAtomic(path_z, utf8, size)) return false;
     // 设置已经写回文件：平台层借此把新的全局快捷键表发给 ArkTS（改键重启后生效）。
-    if (state.after_config_replace) |notify| notify();
+    if (state.config_changed) |notify| notify();
     return true;
 }
 
@@ -294,6 +293,7 @@ pub fn useConfigDirectory(path: []const u8) bool {
         chosen_dir_len = 0;
         @memset(chosen_dir[0..], 0);
         snip_core_reload_config();
+        if (state.config_changed) |notify| notify();
         std.log.info("配置目录改回 {s}", .{files_dir});
         return true;
     }
@@ -308,6 +308,7 @@ pub fn useConfigDirectory(path: []const u8) bool {
     chosen_dir[trimmed.len] = 0;
     chosen_dir_len = trimmed.len;
     snip_core_reload_config();
+    if (state.config_changed) |notify| notify();
     std.log.info("配置目录改为 {s}", .{trimmed});
     return true;
 }

@@ -38,11 +38,6 @@ pub const Surface = struct {
         return self.id_text[0..self.id_len];
     }
 
-    // 记下这个 surface 的 text 是否就是给定的 surfaceId 文本。
-    pub fn matches(self: *const Surface, surface_id_text: []const u8) bool {
-        return std.mem.eql(u8, self.id(), surface_id_text);
-    }
-
     // 页面销毁或窗口关闭：记下尺寸失效，呈现方会收到同样的通知。
     pub fn detach(self: *Surface) void {
         self.width = 0;

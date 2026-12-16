@@ -162,18 +162,6 @@ pub const ClipboardImage = struct { pixels: []u32, width: i32, height: i32 };
 pub var clipboard_read_image: ?*const fn () ?ClipboardImage = null;
 pub var clipboard_read_text: ?*const fn () ?[]u8 = null;
 
-// ---- 对话框窗口（dialogs.zig 填表，compositor 按 kind 取用） ----------------
-
-// 自绘对话框窗口的处理表：kind 取 confirm / color，坐标是窗口内物理像素。
-pub const DialogHandlers = struct {
-    pointer: ?*const fn (kind: []const u8, phase: types.PointerKind, x: i32, y: i32) bool = null,
-    key: ?*const fn (kind: []const u8, code: types.KeyCode, is_down: bool) bool = null,
-    paint: ?*const fn (kind: []const u8, width: i32, height: i32, pixels: [*]u32) bool = null,
-    closed: ?*const fn (kind: []const u8) void = null,
-};
-
-pub var dialog_handlers: ?DialogHandlers = null;
-
 // 对话框内容变化后请求重画某个 kind 的全部 surface；由 compositor 在初始化时设置。
 pub var dialog_refresh: ?*const fn (kind: []const u8) void = null;
 
@@ -448,18 +436,18 @@ pub fn callHost(op: []const u8, json: []const u8, handler: ?HostHandler, ctx: ?*
 // ---- 窗口与通知 op 的统一发送：请求 JSON 的字段名与形状只在这里拼 -------------
 
 // createWindow：rect 为空时不带 rect 字段（overlay 铺满屏幕）。
-pub fn sendCreateWindow(role: []const u8, display_id: u64, rect: ?types.Rect, immersive: bool, topmost: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+pub fn sendCreateWindow(role: []const u8, display_id: u64, rect: ?types.Rect, immersive: bool, topmost: bool, visible: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
     var buffer: [256]u8 = undefined;
     const json = if (rect) |r|
-        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":{s},\"topmost\":{s}}}", .{
-            role, display_id, r.left, r.top, r.right, r.bottom, if (immersive) "true" else "false", if (topmost) "true" else "false",
+        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"immersive\":{s},\"topmost\":{s},\"visible\":{s}}}", .{
+            role, display_id, r.left, r.top, r.right, r.bottom, if (immersive) "true" else "false", if (topmost) "true" else "false", if (visible) "true" else "false",
         }) catch {
             std.log.err("createWindow 请求超出 {d} 字节缓冲（role={s}）", .{ buffer.len, role });
             return false;
         }
     else
-        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"immersive\":{s},\"topmost\":{s}}}", .{
-            role, display_id, if (immersive) "true" else "false", if (topmost) "true" else "false",
+        std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"displayId\":{d},\"immersive\":{s},\"topmost\":{s},\"visible\":{s}}}", .{
+            role, display_id, if (immersive) "true" else "false", if (topmost) "true" else "false", if (visible) "true" else "false",
         }) catch {
             std.log.err("createWindow 请求超出 {d} 字节缓冲（role={s}）", .{ buffer.len, role });
             return false;
@@ -554,13 +542,12 @@ pub fn registerWindowHandlers(handlers: WindowHandlers) bool {
     return false;
 }
 
-// 帧驱动回调：设置窗的点击涟漪要逐帧重画，compositor 在每次 present 与输入后调它。
-pub var frame_tick: ?*const fn (now_ms: f64) void = null;
+// 帧驱动回调：返回是否还需要下一帧；有逐帧动画的窗口才让它保持运行。
+pub var frame_tick: ?*const fn (now_ms: f64) bool = null;
+// 当前是否有窗口在等下一帧，没有动画时 ticker 不启动。
+pub var animation_active: ?*const fn () bool = null;
 
-// ---- 主屏查询与缩放（各平台模块共用）-------------------------------------
-//
-// OH_NativeDisplayManager 的默认屏查询只在这里声明一份，抓屏、对话框、设置页、
-// 贴图与录屏控制条都调下面的函数，不再各自写 extern 与判空。
+// ---- 主屏查询与缩放 --------------------------------------------------------
 
 const display_manager_ok: c_int = 0;
 
@@ -636,7 +623,7 @@ pub var hooks: ?*const types.Platform = null;
 
 // 配置文件成功写入后的通知：配置重写意味着设置变了，平台层用它把新的全局快捷键表
 // 重新发给 ArkTS（hotkeys op）。核心关闭后清空。
-pub var after_config_replace: ?*const fn () void = null;
+pub var config_changed: ?*const fn () void = null;
 
 
 // ---- 整帧呈现 --------------------------------------------------------------
@@ -690,13 +677,7 @@ pub fn setDisplayInfo(index: usize, info: DisplayInfo) void {
 }
 
 
-// 清空登记表（目前只有单元测试与进程收尾会调；capture_end 只清覆盖窗编号，
-// 其余字段保留给 capture_end 之后运行的 long_capture_start、贴图与窗口识别）。
-pub fn clearDisplayInfo() void {
-    display_infos = @splat(.{});
-}
-
-// 按显示序号取登记项；尺寸为零表示该槽位没有登记（capture_end 会清零）。
+// 按显示序号取登记项；尺寸为零表示该槽位没有登记。
 pub fn displayInfo(index: i32) ?DisplayInfo {
     if (index < 0) return null;
     const slot: usize = @intCast(index);
@@ -706,23 +687,7 @@ pub fn displayInfo(index: i32) ?DisplayInfo {
     return info;
 }
 
-// ---- 跨任务的窗口处理登记 --------------------------------------------------
-//
-// 每种窗口（confirm / color / record 等）的绘制与输入处理由拥有它的模块登记，合成器与
-// 输入按 kind 取用。这样各任务的源文件互不引用，也能分别构建。
-
-// 录屏控制条（kind = record），由录屏模块在会话建立时登记、结束时置空。
-pub const RecordPaint = *const fn (width: i32, height: i32, pixels: [*]u32) callconv(.c) bool;
-pub const RecordPointer = *const fn (phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool;
-pub const RecordKey = *const fn (key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool;
-
-pub const RecordHandlers = struct {
-    paint: RecordPaint,
-    pointer: RecordPointer,
-    key: RecordKey,
-};
-
-pub var record_handlers: ?RecordHandlers = null;
+// ---- 窗口处理登记 ----------------------------------------------------------
 
 // 要求马上重画并送显录屏条窗口；compositor.init 填上。
 pub var record_refresh: ?*const fn () callconv(.c) void = null;

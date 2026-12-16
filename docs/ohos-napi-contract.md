@@ -16,7 +16,7 @@
 
 约定：
 
-- 导出默认返回 `boolean`；`translate` 与 `pinLabel` 返回字符串。参数个数或类型不对就抛 JS Error（`napi_throw_error`，消息以入口名开头）；运行期失败返回 `false` 并写一行 hilog。
+- 导出默认返回 `boolean`；`translate` 返回字符串。参数个数或类型不对就抛 JS Error（`napi_throw_error`，消息以入口名开头）；运行期失败返回 `false` 并写一行 hilog。
 - 所有导出只在 UI 线程调用。native 不在别的线程调 ArkTS；别处的异步工作完成后经 `hostResult` 回到 UI 线程。
 - 核心未启动时 `hotkey`、`action`、`textInput`、`hostResult` 返回 `false`，`stop` 是空操作。
 - 核心没有提供的能力让对应钩子保持空指针，核心按空判定禁用该功能（方案第 6 节）。
@@ -52,13 +52,9 @@ surfaceId 没有登记过、或者节点创建失败时返回 `false` 并写 hil
 
 页面销毁时调用。没有登记过的 surfaceId 返回 `false`。
 
-### surfaceResized(surfaceId: string, width: number, height: number): boolean
-
-窗口尺寸变化，`width`、`height` 为非负整数像素。native 从 SurfaceHolder 回调就能拿到尺寸，这个入口保留给其他调用方。
-
 ### windowReady(windowId: number): boolean
 
-ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，native 以它作为可呈现的判据；这样窗口显示时第一帧已经画好。主窗口与浮动窗口都由建窗方在页面交出 surface 后调用。已实现（T2 的 `compositor.zig`）。
+ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，native 以它作为可呈现的判据；这样窗口显示时第一帧已经画好。主窗口与浮动窗口都由建窗方在页面交出 surface 后调用。
 
 ### hotkey(slot: number): boolean
 
@@ -111,13 +107,9 @@ ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，nativ
 
 未启动、窗口编号不认识或命令编号不认识时返回 `false` 并写 hilog。旋转与翻转用核心的 `snip_core_pin_transform`，窗口按新宽高重画。
 
-### pinLabel(command: number): string
-
-贴图菜单项的快捷键提示文字，取核心 `snip_core_pin_label`（1 复制、2 另存为对应编辑器与保存的快捷键，其余命令返回空串）。贴图菜单显示时把提示接在标题后面。参数类型不对抛 Error。
-
 ### translate(text: string, language?: number): string
 
-标签翻译：传入核心 i18n 原生标签表（`src/platform/ohos/labels.tsv`）里的英文原文，返回译文。与 `pinLabel` 是两个返回字符串的导出（其余导出返回 boolean）。`language` 省略或为 0 时用核心当前语言（`sniplite.ini` 的设置，`snip_core_translate`）；否则是 `core/config.zig` 的 `Language` 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文，`snip_core_translate_for`）。标签表里没有这条英文时返回英文原文；核心还没启动时用传入的 `language`，没有传则返回英文原文。参数类型不对抛 Error。
+标签翻译：传入核心 i18n 原生标签表（`src/platform/ohos/labels.tsv`）里的英文原文，返回译文。`language` 省略或为 0 时用核心当前语言（`sniplite.ini` 的设置，`snip_core_translate`）；否则是 `core/config.zig` 的 `Language` 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文，`snip_core_translate_for`）。标签表里没有这条英文时返回英文原文；核心还没启动时用传入的 `language`，没有传则返回英文原文。参数类型不对抛 Error。
 
 ### setSystem(language: number, dark: boolean): boolean
 
@@ -167,7 +159,7 @@ interface Host {
 
 | op | 类别 | 请求 json | 成功结果 | 调用方 |
 | --- | --- | --- | --- | --- |
-| createWindow | 异步 | `{"role":"overlay"\|"pin"\|"settings"\|"record"\|"long"\|"confirm"\|"color"\|任意 Role,"displayId":N,"rect":[l,t,r,b],"immersive":bool,"topmost":bool}` | `{"windowId":N}` | T2 覆盖窗与录屏条、T6 贴图与设置窗、长截图工具栏与预览条（对话框窗由 confirm / chooseColor 自建） |
+| createWindow | 异步 | `{"role":"overlay"\|"pin"\|"settings"\|"record"\|"long"\|"confirm"\|"color"\|任意 Role,"displayId":N,"rect":[l,t,r,b],"immersive":bool,"topmost":bool,"visible":bool}` | `{"windowId":N}` | T2 覆盖窗与录屏条、T6 贴图与设置窗、长截图工具栏与预览条（对话框窗由 confirm / chooseColor 自建） |
 | destroyWindow | 异步或通知 | `{"windowId":N}` | `{}` | 覆盖窗（抓取结束）、录屏条（id 为 0 的通知）、贴图、确认/取色窗 |
 | setWindowRect | 异步或通知 | `{"windowId":N,"rect":[l,t,r,b]}` | `{}` | 贴图移动与缩放、录屏条拖动（id 为 0 的通知） |
 | setWindowVisible | 异步 | `{"windowId":N,"visible":bool}` | `{}` | 覆盖窗、贴图、设置窗（收起即关闭设置 Ability） |
@@ -189,7 +181,7 @@ interface Host {
 各 op 的细节：
 
 
-- `createWindow`：`role` 是任意非空字符串（`main` 保留给常驻主窗，不能传）。`role=settings` 拉起独立的 `SettingsAbility`，用它的主窗口作为设置窗（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；标题按核心当前语言取 `sniplite Preferences` 的译文，配置写回后平台层随 `hotkeys` 下发，ArkTS 在 `hotkeys` 处理里刷新已打开设置窗的标题）。启动 `SettingsAbility` 时传 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`；`module.json5` 里 `SettingsAbility` 与 `FloatAbility` 的 `startWindowIcon` 用 1x1 空白图标 `start_blank`、`startWindowBackground` 用透明色 `start_window_transparent`，打开这些窗口时不显示大图标开屏。`role=overlay` 使用进程内常驻的唯一覆盖窗：`Index` 启动时调用 `prepareOverlayWindow` 以隐藏方式创建（`FloatAbility` 主窗口，启动选项 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`、`windowMode: AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN`、`windowCreateParams: { excludeFromDock: true, minimizeOnStart: true, needAnimation: false }`，跳过 `moveWindowTo` 与 `resize`，不显示），页面交出 surface 后 `windowReady` 并 `maximize(MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)`；抓图时 `createWindow(role=overlay)` 返回这个常驻窗口的编号，等 native 画出新一帧后再 `restore()` 显示（显示动作比返回窗口编号晚 24 毫秒），下一次抓图复用同一窗口。`role=pin`、`role=record`、`role=long` 启动 `FloatAbility`（multiton）的一个新实例并用它的主窗口：启动选项同样关掉 Ability 打开动画与启动窗（`withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`）。主窗口以 `minimizeOnStart: true` 启动，装页面前用 `setWindowLimits({ minWidth: 1, minHeight: 1 }, true)` 把最小尺寸降到约 40 vp（实测 76 像素），用 `setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，用 `setWindowTopmost(topmost)`（`WINDOW_TOPMOST`）保持在其他应用窗口上方。`role=confirm`、`role=color` 用覆盖窗的子窗（`createSubWindowWithOptions`，`decorEnabled: false`，`isModal: false`，`windowRect` 给最终矩形）；覆盖窗不存在时挂在常驻主窗口下。所有窗口都按矩形 `moveWindowTo` 加 `resize`，装 `pages/FloatWindow`，页面交出 surface 与节点后调 `windowReady`，再显示窗口（`FloatAbility` 主窗口已最小化，用 `restore()` 还原；子窗用 `showWindow()`）。`role=overlay` 在显示前已经 `maximize(MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)`，第一帧就是整屏并隐藏标题栏与 Dock，覆盖任务栏。`role=overlay` 的 `destroyWindow` 结束当前覆盖窗所在的 `FloatAbility`（销毁转场动画长度为 0）；窗口页面销毁 200 毫秒后在后台以隐藏方式准备下一张覆盖窗，下一次 `createWindow(role=overlay)` 返回新窗口的编号。从覆盖窗创建 `role=pin` 时，贴图窗的 Ability 等覆盖窗页面销毁后再启动。`setWindowRect` 只在尺寸变化时 `resize`，只移动时仅 `moveWindowTo`；贴图的拖动、角上缩放与滚轮缩放使用桌面坐标计算。`role=overlay` 的矩形取 `displayId` 的整屏（`rect` 可省略，给了也会被整屏覆盖），`role=pin`、`role=settings`、`role=record`、`role=long`、`role=confirm`、`role=color` 必须给 `rect`（物理像素，屏幕坐标；录屏条、长截图工具栏与预览条是小窗）。`immersive` 默认对 overlay 为真，其余默认假：为真时 `setWindowLayoutFullScreen(true)` 加 `setImmersiveModeEnabledState(true)`。窗口页面在 `aboutToAppear` 里以窗口编号生成 `surfaceId`（`w<windowId>`），调 `attachSurface` 与 `setNode`，`kind` 等于 `role`；建窗方等页面把 surface 与节点交出来（8 秒超时）之后回 `windowId` 并调 `windowReady`。`createWindow` 失败回 ok=false，错误里带平台错误码与原因。
+- `createWindow`：`role` 是任意非空字符串（`main` 保留给常驻主窗，不能传）。`role=settings` 拉起独立的 `SettingsAbility`，用它的主窗口作为设置窗（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；标题按核心当前语言取 `sniplite Preferences` 的译文，配置写回后平台层随 `hotkeys` 下发，ArkTS 在 `hotkeys` 处理里刷新已打开设置窗的标题）。启动 `SettingsAbility` 时传 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`；`module.json5` 里 `SettingsAbility` 与 `FloatAbility` 的 `startWindowIcon` 用 1x1 空白图标 `start_blank`、`startWindowBackground` 用透明色 `start_window_transparent`，打开这些窗口时不显示大图标开屏。`role=overlay` 使用进程内常驻的唯一覆盖窗：`Index` 启动时调用 `prepareOverlayWindow` 以隐藏方式创建（`FloatAbility` 主窗口，启动选项 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`、`windowMode: AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN`、`windowCreateParams: { excludeFromDock: true, minimizeOnStart: true, needAnimation: false }`，跳过 `moveWindowTo` 与 `resize`，不显示），页面交出 surface 后 `windowReady` 并 `maximize(MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)`；抓图时 `createWindow(role=overlay)` 返回这个常驻窗口的编号，等 native 画出新一帧后再 `restore()` 显示（显示动作经 `setTimeout(0)` 排在 `createWindow` 返回之后），下一次抓图复用同一窗口。`role=pin`、`role=record`、`role=long` 启动 `FloatAbility`（multiton）的一个新实例并用它的主窗口：启动选项同样关掉 Ability 打开动画与启动窗（`withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`）。主窗口以 `minimizeOnStart: true` 启动，装页面前用 `setWindowLimits({ minWidth: 1, minHeight: 1 }, true)` 把最小尺寸降到约 40 vp（实测 76 像素），用 `setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，用 `setWindowTopmost(topmost)`（`WINDOW_TOPMOST`）保持在其他应用窗口上方。`role=confirm`、`role=color` 用覆盖窗的子窗（`createSubWindowWithOptions`，`decorEnabled: false`，`isModal: false`，`windowRect` 给最终矩形）；覆盖窗不存在时挂在常驻主窗口下。所有窗口都按矩形 `moveWindowTo` 加 `resize`，装 `pages/FloatWindow`，页面交出 surface 与节点后调 `windowReady`，再显示窗口（`FloatAbility` 主窗口已最小化，用 `restore()` 还原；子窗用 `showWindow()`）。`role=overlay` 在显示前已经 `maximize(MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)`，第一帧就是整屏并隐藏标题栏与 Dock，覆盖任务栏。`role=overlay` 的 `destroyWindow` 结束当前覆盖窗所在的 `FloatAbility`（销毁转场动画长度为 0）；窗口页面销毁 200 毫秒后在后台以隐藏方式准备下一张覆盖窗，下一次 `createWindow(role=overlay)` 返回新窗口的编号。从覆盖窗创建 `role=pin` 时，贴图窗的 Ability 等覆盖窗页面销毁后再启动。`setWindowRect` 只在尺寸变化时 `resize`，只移动时仅 `moveWindowTo`；贴图的拖动、角上缩放与滚轮缩放使用桌面坐标计算。`role=overlay` 的矩形取 `displayId` 的整屏（`rect` 可省略，给了也会被整屏覆盖），`role=pin`、`role=settings`、`role=record`、`role=long`、`role=confirm`、`role=color` 必须给 `rect`（物理像素，屏幕坐标；录屏条、长截图工具栏与预览条是小窗）。`displayId`、`immersive`、`topmost`、`visible` 都由 native 显式给出；`immersive=true` 时 `setWindowLayoutFullScreen(true)` 加 `setImmersiveModeEnabledState(true)`；`visible=false` 时窗口建好但不显示（贴图全部收起时新建贴图走这条路径）。窗口页面在 `aboutToAppear` 里以窗口编号生成 `surfaceId`（`w<windowId>`），调 `attachSurface` 与 `setNode`，`kind` 等于 `role`；建窗方等页面把 surface 与节点交出来（8 秒超时）之后回 `windowId` 并调 `windowReady`。`createWindow` 失败回 ok=false，错误里带平台错误码与原因。
 - `destroyWindow`：窗口原本就不存在也回 ok=true；主窗口不能经它销毁（回 ok=false）。`FloatAbility` 窗口结束它所在的 Ability，子窗调用 `destroyWindow()`。
 - `setWindowRect`：`moveWindowTo` 加 `resize`；`rect` 的宽高必须为正。
 - `setWindowVisible`：`visible=true` 对子窗调 `showWindow`，对 `FloatAbility` 主窗口调 `restore()`；`false` 对子窗与 `FloatAbility` 主窗口是 `minimize` 隐藏，对设置窗是结束 `SettingsAbility`（主窗口与 Dock 图标一起消失，下次打开重新建窗）。
@@ -197,8 +189,8 @@ interface Host {
 - `savePath`：ArkTS 用文件保存 picker 建出目标文件（`newFileNames=[suggestedName]`，并用 `fileSuffixChoices` 把可选后缀限定成 suggestedName 的那个扩展名，用户改不了后缀），`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。`windowId` 必填，是发起保存的窗口编号；ArkTS 用 `windowStore.dialogHostWindow(windowId)` 找到那个窗口并把 picker 挂上去，窗口不在窗口表里直接报错。native 侧：抓图与长截图经核心钩子保存时取最近一次收到指针或键盘输入的窗口（`state.last_input_window_id`，compositor 在指针与键盘分发时记录）；贴图另存用贴图窗编号；录屏另存用录屏控制条编号，控制条保持到 picker 关闭后收尾；目录选择用设置窗编号。常驻主窗口始终最小化，不能作为宿主。用户取消回 ok=false 加 `"cancelled":true`。
 - `pickFolder`：`windowId` 必填，为设置窗的窗口编号，picker 挂在设置窗上。ArkTS 用目录 picker 选目录，`authMode` 固定 `false`（常规文件管理界面，能自由浏览；为 `true` 时系统拉起的是文管授权界面，只停在指定目录申请授权），`initialPath` 能换成 `file://docs` 下的 URI 时只作为 `defaultFilePathUri` 定位初始目录，否则从默认位置打开并记 WARN。选完做 `fileShare.persistPermission`（目录完整模式 `READ|WRITE|CREATE|DELETE|RENAME`，失败退回 `READ|WRITE` 并记 WARN）与 `fileShare.activatePermission` 授权持久化，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
 - `fonts`：`UIContext.getFont().getSystemFontList()` 的字体名单。
-- `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键（OHOS 全局快捷键需要 1 到 4 个 Ctrl/Shift/Alt 修饰键加一个主键）`（解析不出或用了 Cmd）、`注册失败：<错误>`（订阅时抛出的其他错误）。平台层收到冲突后把槽位掩码交给 `snip_core_hotkey_errors`，设置页把失败槽位标红。启动时与每次配置写回后唯一的注册入口是平台层的 `sendHotkeys()`：配置写回前先跑 `applyHotkeyDefaults()`（设置页「恢复默认」把快捷键还原成核心裸键默认值时立即改回鸿蒙组合键），核心配置里仍是库存默认值的槽位由 `applyHotkeyDefaults()` 换成鸿蒙的默认组合键（方案第 5 节：抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、隐藏/显示贴图 Ctrl+Shift+H 槽位 4、取色 Ctrl+Shift+C 槽位 5、录屏 Ctrl+Shift+R 槽位 6、长截图 Ctrl+Shift+L 槽位 9；OCR 槽位改不绑定），用户改过的槽位保持原样。
-- `imeCaret`：请求里可带 `windowId`（设置窗的字段编辑会带），ArkTS 先找那个窗口页面里的承载节点；没有 `windowId` 或那个窗口没有承载节点时，找到 `displayId` 上承载输入法的页面（优先 kind=overlay，否则该屏窗口编号最大的页面）。把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。页面上没有承载节点时写 WARN。
+- `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键（OHOS 全局快捷键需要 1 到 4 个 Ctrl/Shift/Alt 修饰键加一个主键）`（解析不出或用了 Cmd）、`注册失败：<错误>`（订阅时抛出的其他错误）。平台层收到冲突后把槽位掩码交给 `snip_core_hotkey_errors`，设置页把失败槽位标红。启动时与每次配置写回、切换配置目录后唯一的注册入口是平台层的 `sendHotkeys()`。鸿蒙默认组合键由平台在核心初始化配置时通过 `default_hotkey` 钩子给出（抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、隐藏/显示贴图 Ctrl+Shift+H 槽位 4、取色 Ctrl+Shift+C 槽位 5、录屏 Ctrl+Shift+R 槽位 6、长截图 Ctrl+Shift+L 槽位 9；OCR 槽位 7、8 不绑定）；配置 INI 里的用户设置覆盖这些默认值，用户把槽位设为 `None` 或保留内置组合时不会被再次改写。
+- `imeCaret`：请求里必带 `windowId` 与 `displayId`（覆盖窗由平台层取该屏覆盖窗编号，设置窗带自己的窗口编号），ArkTS 只把光标交给这个窗口页面里的承载节点；找不到就返回失败并写 WARN。把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。
 - `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建覆盖窗的子窗（role 分别是 `confirm` 与 `color`，无装饰；覆盖窗不存在时挂在常驻主窗口下），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
 - `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
 - `quit`：先结束所有 `FloatAbility` 实例与设置窗的宿主 Ability，再 `UIAbilityContext.terminateSelf()` 结束常驻 Ability；失败记 ERROR。
@@ -206,10 +198,9 @@ interface Host {
 - `openLink`：`startAbility` 带 `ohos.want.action.viewData`、`entity.system.browsable` 与 `uri`，交给系统浏览器或默认处理应用打开链接。
 - `openPath`：用 `fileUri.getUriFromPath` 把沙箱路径换成 URI。目录走 `context.openLink('filemanager://openDirectory', { appLinkingOnly: false, parameters: { fileUri: uri } })`，文件管理器会定位到该目录（包括应用沙箱目录）；文件用 `startAbility` 带 `ohos.want.action.viewData` 与 `FLAG_AUTH_READ_URI_PERMISSION | FLAG_AUTH_WRITE_URI_PERMISSION` 交系统选应用（配置文件用文本编辑器打开）。
 
-- `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；`surfaceResized` 按新尺寸重画，页面销毁走 `detachSurface`。
+- `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；页面销毁走 `detachSurface`。
 - 窗口识别没有独立的 host op：`window.getAllMainWindowInfo()` 与 native 的 `OH_WindowManager_GetAllMainWindowInfo` 只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形。
-- `imeCaret` 的请求里带 `windowId`（设置窗的路径字段编辑时发），ArkTS 据此优先使用该窗口页面里的承载节点。
-- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单用系统 `Menu` 与 `MenuItem`（正文走 `content`，快捷键提示走 `labelInfo`），右键菜单与「⋯」按钮都通过 `ContextMenuOptions.systemMaterial` 设置 `uiMaterial.ImmersiveMaterial`（`ImmersiveStyle.THICK`），背景模糊、边缘流光与菜单项悬停、按压反馈由系统提供；菜单项就是 `pinCommand` 支持的 11 条（1 复制、2 另存为、3 编辑、4 恢复原始尺寸、5 置顶、6 关闭、7 关闭全部、20..23 旋转与翻转），标题走 `translate`（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
+- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单用系统 `Menu` 与 `MenuItem`（正文走 `content`，快捷键提示走 `labelInfo`），右键菜单与「⋯」按钮都通过 `ContextMenuOptions.systemMaterial` 设置 `uiMaterial.ImmersiveMaterial`（`ImmersiveStyle.THICK`）。`PIN_MENU_ITEMS` 共 13 项：1 复制、2 另存为、3 编辑、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、20..23 旋转与翻转、8 关闭、9 关闭全部、10 首选项；4 识别文字在 OCR 未接入时不显示。标题走标签表（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep pins on top by default`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`、`Preferences`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
 - 启动顺序：主页面 `start(host)` 成功后注册默认热键与状态栏，交出主窗口的 surface 与节点，然后查 `CUSTOM_SCREEN_CAPTURE`：没授予就 `requestPermissionsFromUser`；权限流程结束后最小化主窗口（主窗口只是 native 渲染的宿主，常驻的是托盘与全局快捷键），并弹一条 toast（已授予：标签 `拾影 is ready: Ctrl+Shift+A to capture`；未授予：`拾影 is ready, but screen capture permission is missing`），提示文字经 `translate` 取译文。页面再次显示（用户从任务栏或托盘召回）时重新最小化。
 
 ## 5. 时序
@@ -239,10 +230,10 @@ sequenceDiagram
 
 ## 6. 两个两阶段同步钩子
 
-`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。弹窗是 native 自绘的独立子窗（`role=confirm` / `color`，`zLevelAboveParentLoosened: true`），流程分两阶段：
+`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。弹窗是 native 自绘的独立子窗（`role=confirm` / `color`），流程分两阶段：
 
 1. 第一次调用：立即返回 `false`（或返回未确认），同时发 `confirm`（或 `chooseColor`）op，请求里带 `displayId` 与物理像素 `rect`（按默认屏密度算好的居中尺寸：confirm 440x220、color 400x340 逻辑像素）。
-2. ArkTS 按 `rect` 建独立子窗并 `showWindow`，页面 XComponent 走 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")`，然后 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`。窗口名就是 kind；native 的 `dialogs.zig` 在窗口 surface 上用 OH_Drawing 画整帧（`paint`），并把该窗口的指针/按键事件交给 `dialogs.pointer` / `dialogs.key`（经 `state.dialog_handlers`，T2 的 compositor 在 `attachSurface` 时按 kind 登记）。
+2. ArkTS 按 `rect` 建独立子窗并 `showWindow`，页面 XComponent 走 `attachSurface(surfaceId, windowId, displayId, "confirm"|"color")`，然后 `hostResult(id, true, {"windowId":N,"surfaceId":"..."})`。窗口名就是 kind；native 的 `dialogs.zig` 在窗口 surface 上用 OH_Drawing 画整帧（`paint`），并把该窗口的指针/按键事件交给 `dialogs.pointer` / `dialogs.key`（经统一的 `state.window_handlers`）。
 3. 用户做出选择（确认/取消/取色/Apply）：native 判定后发 `destroyWindow` 关窗，置位结果，再重放触发这次钩子的核心输入（T2 的 `input.zig` 经 `platform.onPointer` / `platform.onKey` 送核心，这两个入口在调用核心前记下事件；工具栏关闭按钮在指针抬起时触发，重放时先补一个同坐标的按下）。核心第二次调用钩子时返回确认结果或选中的颜色。取消不重放：第一次调用已经返回未确认，核心保持当前状态。
 
 重放与置位都在 UI 线程完成，核心代码不需要改动。确认框在 `source` 为 `esc` / `right` 时带"下次不再确认"复选框，取消勾选并确认后调 `snip_core_disable_exit_ask(source)`；取色框结果写回 `*rgb`（`0xRRGGBB`）。
@@ -259,7 +250,7 @@ sequenceDiagram
 | --- | --- | --- |
 | start / stop | 已实现（核心初始化、host 引用、进程状态） | — |
 | hotkey / action / textInput / hostResult | 已实现（派发核心、结算请求） | — |
-| attachSurface / setNode / detachSurface / surfaceResized / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现）；`kind=pin` 与 `kind=long` 的整帧来自 compositor 的 `paint` 回调，`kind=settings` 由 `settings_ui.zig` 经 `surface.present` → `state.present_frame`（`compositor.presentFrame`）送显 | T2、T6 |
+| attachSurface / setNode / detachSurface / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现）；`kind=pin` 与 `kind=long` 的整帧来自 compositor 的 `paint` 回调，`kind=settings` 由 `settings_ui.zig` 经 `surface.present` → `state.present_frame`（`compositor.presentFrame`）送显 | T2、T6 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets`，标签翻译在 `i18n.ets`（`translate` 导出） | T4 |
 | 贴图窗菜单（右键与「⋯」悬浮按钮）、托盘与贴图菜单的本地化文字、启动后最小化主窗口并弹提示 | 已实现（`pages/FloatWindow.ets`、`common/pinMenu.ets`、`common/statusbar.ets`、`common/i18n.ets`、`pages/Index.ets`）；`translate` 导出在 `module.zig` / `platform.zig`，标签行在 `src/platform/ohos/labels.tsv` | T4 |
@@ -270,23 +261,23 @@ sequenceDiagram
 | 图像保存钩子 | T3：PNG/JPEG 走 OH_ImagePackerNative（按 fd 写文件），BMP 自写 32 位；自动保存按核心命名规则落在 `filesDir`（`snip_core_set_pictures`）；`image_save_dialog` 异步见第 6 节；`image.pickFolder(recording)` 供 T6 设置页 | `image.zig` |
 | 对话框钩子 `confirm_exit` / `choose_color` | T3：两阶段 + native 自绘窗，见第 6 节 | `dialogs.zig` |
 | 平台钩子 `snap_query_async`、`pin_*`、`quick_save`、`config_*`、`settings_show` | 已实现（T6：`snap.zig`、`pins.zig`、`config.zig`、`settings_ui.zig`） | — |
-| 贴图窗、长截图、录屏条与对话框的画面呈现 | compositor 的 `paint` 回调整帧绘制后由交换链送显（贴图内容变化经 `compositor.refreshWindow` 重画）；设置窗经 `present_frame` 推送整帧 | T2 `compositor.zig`、`longshot_ui.zig` |
+| 贴图窗、长截图、录屏条与对话框的画面呈现 | compositor 的 `paint` 回调整帧绘制后由交换链送显（内容变化经 `refreshWindow` / `refreshKind` 标记并在下一帧重画）；设置窗只经 `present_frame` 推送整帧 | T2 `compositor.zig`、`longshot_ui.zig` |
 | 其余平台钩子 | 空指针，核心按空判定禁用；按方案第 6 节与第 10 节的任务划分逐个接入 | T2、T3、T5、T6 |
 
 ## 8. 平台层内部接口（各任务的接缝）
 
-下面这些不是 NAPI 导出，而是 `src/platform/ohos/` 里各文件之间的接口。签名改了就同时改这一节。
+下面这些是 `src/platform/ohos/` 里各文件之间的接口，不经 NAPI 导出。签名改了就同时改这一节。
 
 | 接口 | 位置 | 由谁用 | 约定 |
 | --- | --- | --- | --- |
 | `state.present_frame: ?*const fn (surface_id: []const u8, pixels: []const u32, width: i32, height: i32) bool` | `state.zig` | `compositor.init()`（`platform.start` 里调用）挂上 `compositor.presentFrame` | 把 `width×height` 的 BGRA（实心内容，无透明区域，行距 `width`）整帧上传成该 surface 的一张纹理并 present，成功返回 `true`；surface 没 attach 或没有交换链时返回 `false` 并写 hilog。设置窗（`settings_ui.zig`）每帧调它（涟漪动画期间逐帧调用）。为空时 `surface.zig` 显式失败并写一行 hilog。不依赖从 surfaceId 建 OHNativeWindow 的路径；surface 经 SurfaceHolder 取得。 |
-| `state.window_handlers`、`state.WindowHandlers{kind, pointer, key, paint, closed, resized}`、`state.registerWindowHandlers(handlers)` | `state.zig` | `compositor.zig` 的输入分发与 `paintSurface` 按 surface 的 kind 查表；`platform.start` 的 `bindKindHandlers` 登记 `pin`、`settings` 与 `long` 三项（`pins.windowHandlers()`、`settings_ui.windowHandlers()`、`longshot_ui.windowHandlers()`） | `pointer(kind, window_id, phase, x, y, button, wheel, modifiers) bool`：坐标是窗口内容区物理像素，phase 取 move/down/up，返回 `true` 表示已消费；`key(kind, window_id, event: *const snip_key_event_t) bool`：带 `virtual_key` 与 `modifiers`（设置页改键录制与贴图快捷键要用）；`paint(kind, window_id, width, height, pixels) bool`：把该窗口当前整帧写进 `pixels`（BGRA，行距 `width`），写完返回 `true`；`closed(kind, window_id)`：页面销毁；`resized(kind, window_id, surface_id, width, height)`：交换链按新尺寸重建后通知（设置窗据此更新画布尺寸）。没有登记的 kind（`main`、`overlay`）事件照旧送核心。 |
-| `state.frame_tick: ?*const fn (now_ms: f64) void` | `state.zig` | `compositor.pokeTicks` 在每次 present 与每次输入后调一次 | 驱动设置窗的点击涟漪；没有动画时立即返回。`platform.start` 的 `bindKindHandlers()` 挂上 `settings_ui.tick`。 |
-| `state.display_infos: [state.max_session_displays]state.DisplayInfo{id, scale, width, height, overlay_window_id}`、`state.setDisplayInfo(index, info)`、`state.setDisplayOverlayWindow(index, window_id)`、`state.clearDisplayInfo()`、`state.displayInfo(index)` | `state.zig` | `capture.zig` 在 `capture_begin` 枚举显示后登记，覆盖窗建好或销毁时更新窗口编号，`capture_end` 清空 | `id` 是原生物理屏编号（主屏就是 0），`width`/`height` 是物理像素尺寸，`overlay_window_id` 是该屏覆盖窗（`kind=overlay`）的窗口编号（`createWindow` 答复里的 `windowId`，0 表示还没有）。`snap.zig` 用它取屏幕上的可见窗口矩形，`pins.zig` 用它算贴图窗初始位置并用 `overlay_window_id` 实现 `pin_move_editor`。尺寸为零表示槽位没有登记：这两处显式失败并写 hilog。 |
+| `state.window_handlers`、`state.WindowHandlers{kind, pointer, key, paint, closed, resized}`、`state.registerWindowHandlers(handlers)` | `state.zig` | `compositor.zig` 的输入分发与 `paintSurface` 按 surface 的 kind 查表；`platform.start` 的 `bindKindHandlers` 登记 `pin`、`settings`、`record`、`long`（`pins.windowHandlers()`、`settings_ui.windowHandlers()`、`record_ui.windowHandlers()`、`longshot_ui.windowHandlers()`），`dialogs.install()` 登记 `confirm` 与 `color` | `pointer(kind, window_id, phase, x, y, button, wheel, modifiers) bool`：坐标是窗口内容区物理像素，phase 取 move/down/up，返回 `true` 表示已消费；`key(kind, window_id, event: *const snip_key_event_t) bool`：带 `virtual_key` 与 `modifiers`（设置页改键录制与贴图快捷键要用）；`paint(kind, window_id, width, height, pixels) bool`：把该窗口当前整帧写进 `pixels`（BGRA，行距 `width`），写完返回 `true`；`closed(kind, window_id)`：页面销毁；`resized(kind, window_id, surface_id, width, height)`：交换链按新尺寸重建后通知（设置窗据此更新画布尺寸）。没有登记的 kind（`main`、`overlay`）事件照旧送核心。 |
+| `state.frame_tick: ?*const fn (now_ms: f64) bool`、`state.animation_active: ?*const fn () bool` | `state.zig` | `compositor.pokeTicks` 在每次输入后调用；`keepTickerAlive` 只在动画需要时启动 vsync ticker | `frame_tick` 驱动设置窗的点击涟漪并在仍需下一帧时返回 `true`；`animation_active` 报告当前是否有动画。`platform.start` 的 `bindKindHandlers()` 挂上 `settings_ui.tick` 与 `settings_ui.animationActive`。 |
+| `state.display_infos: [state.max_session_displays]state.DisplayInfo{id, scale, width, height, left, top, overlay_window_id}`、`state.setDisplayInfo(index, info)`、`state.displayInfo(index)` | `state.zig` | `capture.zig` 在 `capture_begin` 枚举显示后登记，覆盖窗建好时写编号，`capture_end` 只清覆盖窗编号 | `id` 是原生物理屏编号（主屏就是 0），`width`/`height` 是物理像素尺寸，`scale` 取该屏 `density_pixels`，`left`/`top` 是屏幕原点，`overlay_window_id` 是该屏覆盖窗的窗口编号。尺寸为零表示槽位没有登记：查找失败显式报错并写 hilog。 |
 | `state.clipboard_read_image`、`state.clipboard_read_text` | `state.zig` | `clipboard.zig` 在 `platform.start` 挂上 `clipboard.readImage` / `clipboard.readText` | `readImage() ?state.ClipboardImage`：`pixels` 为 `std.heap.c_allocator` 分配的紧排 BGRA（alpha 预乘、stride 等于 width、自上而下），`readText() ?[]u8`：UTF-8 文本。调用方（`pins.zig` 的 `pin_clipboard`）用同一个 allocator 释放。读不到或没有权限时返回 `null` 并写 hilog。 |
 | `state.hooks: ?*const snip_platform_t`、`state.monotonicMs()` | `state.zig` | `platform.start` 在核心初始化前挂上钩子表；`pins.zig` 用钩子表做贴图复制（`clipboard_write_image`）与另存为（`image_save_dialog`） | `pins.zig` 的贴图命令不再经过核心。 |
 
-设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求里额外带 `windowId`）、`notify`（动作不可用时提示）。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。平台侧没有对应能力的画布动作（打开链接、打开文件管理器、改配置目录、更新检查、OCR 安装）按失败处理并写 hilog。
+设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10/11）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求带 `windowId`）、`notify`（对话提示）。打开链接、打开路径、切换配置目录由平台层实现，更新检查与 OCR 安装明确提示不支持。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`，`visible=false` 表示建好后隐藏）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。
 
 设置窗的路径字段文字由 `settings_ui.zig` 用钩子表里的 `text_rasterize` 画进画布；该钩子为空（`text.zig` 还没接上）时只提示一次并留空字段文字，不假装成功。
 
@@ -313,11 +304,11 @@ T5 的 `longshot.zig`、`record.zig`、`record_ui.zig` 与 T2 的 `capture.zig`�
 
 ### 显示登记（capture.zig → state.zig）
 
-`capture.zig` 在 `capture_begin` 枚举显示、填完 `snip_display_list_t` 后，按 `snip_display_t` 的下标逐项登记；`capture_end` 清空：
+`capture.zig` 在 `capture_begin` 枚举显示、填完 `snip_display_list_t` 后，按 `snip_display_t` 的下标逐项登记；`capture_end` 只清覆盖窗编号，其余字段保留给长截图、贴图与窗口识别使用：
 
 ```zig
-state.setDisplayInfo(index, .{ .id = display_id, .scale = scale_factor, .width = pixel_width, .height = pixel_height });
-state.clearDisplayInfo();
+state.setDisplayInfo(index, .{ .id = display_id, .scale = scale_factor, .width = pixel_width, .height = pixel_height, .left = left, .top = top });
+// capture_end: for (&state.display_infos) |*info| info.overlay_window_id = 0;
 ```
 
 `longshot.zig` 与 `record.zig` 用钩子收到的 `display_index` 调 `state.displayInfo(index)` 取 OH 物理屏 id 供 `OH_AVScreenCapture` 与 `SetCaptureArea` 使用；`record_ui.zig` 用 `scale` 与屏幕尺寸摆放并缩放控制条。没有登记时显式失败并写 hilog。

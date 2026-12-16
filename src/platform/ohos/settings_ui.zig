@@ -1,16 +1,13 @@
 //
 // settings_ui.zig
 //
-// 设置窗：核心 ui/views/preferences.zig 自绘的画布。本文件负责窗口的建立与
-// 显隐、逐帧渲染与呈现、指针与键盘分发、路径字段的编辑，以及画布动作
-// （选目录、应用字段、重置字段等）的执行。
+// 设置窗：窗口呈现、输入分发、路径字段与画布动作。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const surface = @import("surface.zig");
-const sys = @import("sys.zig");
 // 选目录走 image.zig（它负责 pickFolder op、权限激活与 snip_core_set_output_dir）。
 const image = @import("image.zig");
 // 配置目录与配置文件的位置（动作 2、3 显示给用户）。
@@ -82,8 +79,6 @@ var pending_surface: ?surface.Surface = null;
 var pending_surface_window: u32 = 0;
 var surface_size: types.Size = .{};
 var canvas: []u32 = &.{};
-var canvas_w: i32 = 0;
-var canvas_h: i32 = 0;
 var layout_scale: f32 = 1.0;
 // 屏幕密度在开窗时取一次，逐帧重画不再重复查询。
 var density: f32 = 1.0;
@@ -107,7 +102,10 @@ fn configDirChanged() void {
     const dir = config.activeDir();
     std.log.info("设置窗：配置目录已切换为 {s}", .{dir});
     _ = render(false, null);
-    notifyInfo("配置目录已切换：{s}", .{dir});
+    var message_buf: [640]u8 = undefined;
+    if (std.fmt.bufPrint(&message_buf, "{s}: {s}", .{ t(snip_core_translate("Configuration folder changed")), dir })) |message| {
+        notify("info", message);
+    } else |_| {}
 }
 
 // 核心关闭或重新启动时清空全部状态，释放画布与原生窗口。
@@ -120,8 +118,6 @@ pub fn reset() void {
     pending_surface_window = 0;
     if (canvas.len != 0) allocator.free(canvas);
     canvas = &.{};
-    canvas_w = 0;
-    canvas_h = 0;
     window_id = 0;
     pending_create = false;
     visible = false;
@@ -154,7 +150,7 @@ fn requestOf(ctx: ?*anyopaque) ?Request {
 }
 
 fn sendCreate() bool {
-    if (!state.sendCreateWindow("settings", display_id, frame, false, false, hostReply, tagOf(.create))) {
+    if (!state.sendCreateWindow("settings", display_id, frame, false, false, true, hostReply, tagOf(.create))) {
         std.log.err("发出设置窗的 createWindow 失败", .{});
         return false;
     }
@@ -174,6 +170,10 @@ fn sendVisible(shown: bool) bool {
 
 // imeCaret：把输入法接收节点挪到字段位置。字段没聚焦时收回。
 fn sendImeCaret(visible_now: bool) void {
+    if (window_id == 0) {
+        std.log.warn("设置窗：窗口编号还没有就绪，跳过 imeCaret", .{});
+        return;
+    }
     const rect = screenFieldRect();
     var buffer: [192]u8 = undefined;
     // windowId 是给 ArkTS 的提示：设置窗的输入法节点应该落在设置窗页面里。
@@ -194,15 +194,6 @@ fn notifyFailure(message: []const u8) void {
     notify("error", message);
 }
 
-// 按格式拼一条 info 通知。
-fn notifyInfo(comptime format: []const u8, args: anytype) void {
-    var buffer: [512]u8 = undefined;
-    const message = std.fmt.bufPrint(&buffer, format, args) catch {
-        std.log.err("通知文本超出 {d} 字节缓冲", .{buffer.len});
-        return;
-    };
-    notify("info", message);
-}
 
 // openLink：让 ArkTS 用浏览器打开链接（动作 1「项目主页」与动作 13「手动检查更新」）。
 fn sendOpenLink(url: []const u8) void {
@@ -215,14 +206,14 @@ fn sendOpenLink(url: []const u8) void {
     const json = std.fmt.bufPrint(&buffer, "{{\"url\":{s}}}", .{quoted_url}) catch return;
     if (!state.callHost("openLink", json, openLinkReply, null)) {
         std.log.err("发出 openLink 失败：{s}", .{json});
-        notifyFailure("无法打开浏览器");
+        notifyFailure(t(snip_core_translate("Could not open the browser")));
     }
 }
 
 fn openLinkReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (!ok) {
         std.log.warn("打开链接失败：{s}", .{json});
-        notifyFailure("无法打开浏览器");
+        notifyFailure(t(snip_core_translate("Could not open the browser")));
     }
 }
 
@@ -237,14 +228,14 @@ fn sendOpenPath(path: []const u8) void {
     const json = std.fmt.bufPrint(&buffer, "{{\"path\":{s}}}", .{quoted_path}) catch return;
     if (!state.callHost("openPath", json, openPathReply, null)) {
         std.log.err("发出 openPath 失败：{s}", .{json});
-        notifyFailure("无法打开文件管理器");
+        notifyFailure(t(snip_core_translate("Could not open the file manager")));
     }
 }
 
 fn openPathReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (!ok) {
         std.log.warn("打开路径失败：{s}", .{json});
-        notifyFailure("无法打开文件管理器");
+        notifyFailure(t(snip_core_translate("Could not open the file manager")));
     }
 }
 
@@ -298,8 +289,9 @@ pub fn show() void {
         std.log.warn("设置窗还在创建中", .{});
         return;
     }
-    const display = sys.defaultDisplay() orelse return;
-    density = display.density;
+    const display = state.defaultDisplay();
+    if (display.width <= 0 or display.height <= 0) return;
+    density = display.scale;
     const want_w: i32 = @intFromFloat(@round(logical_width * density));
     const want_h: i32 = @intFromFloat(@round(logical_height * density));
     const width = @max(1, @min(want_w, display.width));
@@ -387,8 +379,6 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
         std.log.err("设置窗：缓冲 {d} 像素装不下 {d}x{d}", .{ pixels.len, width, height });
         return false;
     }
-    canvas_w = width;
-    canvas_h = height;
     layout_scale = layoutScaleFor(width);
     if (!field_focused) syncDraft();
     const now_ms = now orelse state.monotonicMs();
@@ -433,10 +423,15 @@ fn layoutScaleFor(width: i32) f32 {
     return @min(@max(density, 1.0), fit);
 }
 
-// 逐帧回调：只有点击涟漪在动的时候才重画；present 内部回调进来的重入直接返回。
-pub fn tick(now_ms: f64) void {
-    if (presenting or !visible or !animating) return;
+// 逐帧回调：返回动画是否还需要下一帧；present 内部回调进来的重入直接返回。
+pub fn tick(now_ms: f64) bool {
+    if (presenting or !visible or !animating) return false;
     _ = render(true, now_ms);
+    return animating;
+}
+
+pub fn animationActive() bool {
+    return visible and animating;
 }
 
 // 字段文字由平台画：核心的画布只画字段底框。
@@ -519,7 +514,7 @@ fn blendMask(dst: []u32, dst_stride: i32, left: i32, top: i32, mask: []const u8,
 
 // 按窗口种类登记的处理器：platform.zig 在 start 时登记到 state.zig 的表里。
 pub fn windowHandlers() state.WindowHandlers {
-    return .{ .kind = "settings", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed, .resized = onResizeDispatch };
+    return .{ .kind = "settings", .pointer = onPointerDispatch, .key = onKeyDispatch, .closed = onClosed, .resized = onResizeDispatch };
 }
 
 // 交换链尺寸变化：画布跟着改，之后每帧都按 surface 的尺寸画。
@@ -626,6 +621,14 @@ fn resetFieldDraft() void {
     draft_len = copied;
 }
 
+// 设置窗失去系统焦点时收起字段编辑，避免输入法文本继续写进草稿。
+pub fn onWindowFocus(window: u32, focused: bool) void {
+    if (focused or !ownsWindow(window) or !field_focused) return;
+    snip_core_prefs_blur();
+    blurField();
+    _ = render(false, null);
+}
+
 // 输入法交来的文本：字段聚焦时进草稿，返回 true 表示已经收下。
 pub fn onText(text: []const u8) bool {
     if (!field_focused or text.len == 0) return false;
@@ -682,13 +685,6 @@ fn onKeyDispatch(_: []const u8, window: u32, event: *const types.KeyEvent) bool 
     return onKey(window, event.virtual_key, event.modifiers, event.is_down);
 }
 
-// compositor 要重画设置窗时调它：把画布重新画好并拷进它给的缓冲。
-fn onPaintDispatch(_: []const u8, window: u32, width: i32, height: i32, pixels: [*]u32) bool {
-    if (!ownsWindow(window)) return false;
-    if (width <= 0 or height <= 0) return false;
-    const needed: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
-    return drawFrame(pixels[0..needed], width, height, false, null);
-}
 
 // 退格删一个 UTF-8 码点。
 fn dropLastCodepoint() void {
@@ -704,12 +700,7 @@ fn dropLastCodepoint() void {
 const repo_url = "https://github.com/MrTangLuyao/sniplite";
 const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
 
-// 执行画布给出的动作编号。
-//
-// 鸿蒙版不适用、只能显式提示的动作：
-//   8 检查更新、12 安装更新：应用由应用市场更新，应用内没有下载与安装通道；
-//   14 安装 OCR、15 删除 OCR：鸿蒙版没有接 OCR 模块。
-// 这些动作写一行 hilog 并弹一条错误提示，用户能看到原因。
+// 执行画布动作；鸿蒙不支持的更新与 OCR 动作给出提示。
 fn handleAction(action: u32) void {
     switch (action) {
         act_open_github => sendOpenLink(repo_url),
@@ -718,7 +709,7 @@ fn handleAction(action: u32) void {
             const dir = config.activeDir();
             if (dir.len == 0) {
                 std.log.err("设置窗：配置目录还没有确定，无法显示配置目录", .{});
-                notifyFailure("配置目录未知");
+                notifyFailure(t(snip_core_translate("Configuration folder is unknown")));
                 return;
             }
             std.log.info("设置窗：配置目录 {s}", .{dir});
@@ -729,7 +720,7 @@ fn handleAction(action: u32) void {
             const length = config.configPath(&buffer, buffer.len);
             if (length == 0) {
                 std.log.err("设置窗：取配置路径失败", .{});
-                notifyFailure("配置路径未知");
+                notifyFailure(t(snip_core_translate("Configuration path is unknown")));
                 return;
             }
             std.log.info("设置窗：配置文件 {s}", .{buffer[0..length]});
@@ -748,11 +739,11 @@ fn handleAction(action: u32) void {
         },
         act_check_update, act_install_update => {
             std.log.warn("设置窗：鸿蒙版由应用市场更新，动作 {d} 不适用", .{action});
-            notifyFailure("鸿蒙版请通过应用市场更新");
+            notifyFailure(t(snip_core_translate("Update the HarmonyOS version from AppGallery")));
         },
         act_install_ocr, act_remove_ocr => {
             std.log.warn("设置窗：鸿蒙版没有接 OCR 模块，动作 {d} 不可用", .{action});
-            notifyFailure("鸿蒙版暂不支持文字识别");
+            notifyFailure(t(snip_core_translate("Text recognition is not available in the HarmonyOS version")));
         },
         else => std.log.err("设置窗：不认识的动作编号 {d}", .{action}),
     }
@@ -773,7 +764,7 @@ fn applyField() void {
         buffer[trimmed.len] = 0;
         if (!snip_core_set_block_apps(@ptrCast(&buffer))) {
             std.log.err("设置窗：写入屏蔽应用名单失败", .{});
-            notifyFailure("保存失败");
+            notifyFailure(t(snip_core_translate("Save failed")));
             return;
         }
         resetFieldDraft();
@@ -806,7 +797,7 @@ fn applyField() void {
     }
     if (!snip_core_set_output_dir(recording, path_z)) {
         std.log.err("设置窗：写入输出目录失败：{s}", .{trimmed});
-        notifyFailure("保存设置失败");
+        notifyFailure(t(snip_core_translate("Could not save the settings")));
         return;
     }
     resetFieldDraft();

@@ -100,6 +100,7 @@ pub fn load_settings(state: *CoreState, reload: bool) void {
         cfg.system_dark = state.cfg.system_dark;
         cfg.pictures = state.cfg.pictures;
     }
+    cfg.applyPlatformHotkeys(&state.platform);
     load_config_file(&state.platform, &cfg);
     if (reload) {
         // A different INI may contain an obsolete login setting. Only

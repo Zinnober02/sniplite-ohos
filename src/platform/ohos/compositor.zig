@@ -1,9 +1,7 @@
 //
 // compositor.zig
 //
-// 鸿蒙 Vulkan 合成器：ArkTS 交出 NodeContent 之后，本侧在这里建 XComponent 节点、
-// 从 SurfaceHolder 拿 OHNativeWindow，用 VK_OHOS_surface 建交换链，把核心的 25 个
-// 语义层合成到每屏一个的 surface 上；不画层的窗口（对话框、录屏条、贴图）走整帧纹理。
+// 鸿蒙 Vulkan 合成器：语义层与整帧窗口的呈现。
 //
 
 const std = @import("std");
@@ -12,6 +10,7 @@ const state = @import("state.zig");
 const platform = @import("platform.zig");
 const capture = @import("capture.zig");
 const input = @import("input.zig");
+const settings_ui = @import("settings_ui.zig");
 const ui_thread = @import("ui_thread.zig");
 
 const gpa = std.heap.c_allocator;
@@ -1099,7 +1098,7 @@ fn destroyTexture(g: *Gpu, texture: *Texture) void {
     texture.* = .{};
 }
 
-// 3 个交换链图像之外的固定数：交换链图像数与帧缓冲按驱动回报的建。
+// 交换链图像与帧缓冲按驱动回报的数值创建。
 const SwapchainSlot = struct {
     image: u64 = 0,
     view: u64 = 0,
@@ -1160,6 +1159,8 @@ const Surface = struct {
     frame_width: i32 = 0,
     frame_height: i32 = 0,
     frame_dirty: bool = false,
+    // owner 的绘制内容变了，下一次呈现需要重新调用 paint 回调。
+    content_dirty: bool = true,
     // 这一帧的像素已经由 present_frame（整帧缓冲）填好，呈现时不要再调一次 paint 回调。
     frame_filled: bool = false,
     present_count: u32 = 0,
@@ -1190,10 +1191,7 @@ var layers: [max_layers]Layer = @splat(.{});
 
 // ---- 各窗口种类的绘制与输入处理 -------------------------------------------
 //
-// 处理函数按窗口种类登记在 state.zig 的三张表里，各任务的源文件互不引用：
-//   dialog_handlers —— confirm / color 对话框（dialogs.zig）
-//   record_handlers —— 录屏控制条（录屏模块）
-//   window_handlers —— 其它窗口（pin、settings 等）
+// 处理函数按窗口种类登记在 state.window_handlers 一张表里。
 // 合成器按 surface 的 kind 找到处理函数：有 paint 的种类走整帧纹理，其余走 25 个语义层。
 
 fn kindName(kind: Kind) []const u8 {
@@ -1219,16 +1217,9 @@ fn windowHandlersFor(kind: Kind) ?state.WindowHandlers {
     return null;
 }
 
-fn dialogHandlersFor(kind: Kind) ?state.DialogHandlers {
-    if (kind != .confirm and kind != .color) return null;
-    return state.dialog_handlers;
-}
-
 // 该种类是否有整帧绘制来源。
 fn hasPaint(kind: Kind) bool {
-    if (kind == .record) return state.record_handlers != null;
     if (windowHandlersFor(kind)) |entry| return entry.paint != null;
-    if (dialogHandlersFor(kind)) |handlers| return handlers.paint != null;
     return false;
 }
 
@@ -1237,29 +1228,20 @@ fn paintSurface(surface: *Surface, buf: [*]u32) bool {
     const name = kindName(surface.kind);
     const width: i32 = @intCast(surface.width);
     const height: i32 = @intCast(surface.height);
-    if (surface.kind == .record) {
-        const handlers = state.record_handlers orelse return false;
-        return handlers.paint(width, height, buf);
-    }
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.paint) |paint| return paint(name, surface.window_id, width, height, buf);
-    }
-    if (dialogHandlersFor(surface.kind)) |handlers| {
-        if (handlers.paint) |paint| return paint(name, width, height, buf);
     }
     return false;
 }
 
 // ---- 帧驱动 ---------------------------------------------------------------
 //
-// 需要逐帧推进的状态（设置窗的点击涟漪等）经 state.frame_tick 注册。驱动有两条：
-// 输入分发时立刻调一次，以及下面这个由 native vsync 触发、投到 UI 线程的 ticker。
-// present 路径不调 tick：呈现可能由 tick 自己引起（tick -> render -> present_frame
-// -> presentSurface），从 present 回调 tick 就成了同步递归。
+// 逐帧动画经 state.frame_tick 驱动，只有动画需要时才启动 vsync ticker。
 
-// 一次 tick：在 UI 线程上调用已注册的帧驱动。
-pub fn pokeTicks(now_ms: f64) void {
-    if (state.frame_tick) |tick| tick(now_ms);
+// 一次 tick：返回是否还需要下一帧。
+pub fn pokeTicks(now_ms: f64) bool {
+    if (state.frame_tick) |tick| return tick(now_ms);
+    return false;
 }
 
 const VsyncTicker = struct {
@@ -1272,12 +1254,12 @@ const VsyncTicker = struct {
 
 var vsync_ticker: VsyncTicker = .{};
 
-// 让 ticker 在接下来的一段时间里持续出帧：任何输入或呈现都会把窗口往后推。
-// 动画停下来之后这扇窗过期，ticker 自己停，不空转。
+// 动画期间保持 ticker 运行，动画停止后自动退出。
 const ticker_window_ms: f64 = 600.0;
 
 fn keepTickerAlive() void {
-    if (state.frame_tick == null) return;
+    const active = state.animation_active orelse return;
+    if (!active()) return;
     vsync_ticker.active_until_ms = state.monotonicMs() + ticker_window_ms;
     requestTickerFrame();
 }
@@ -1324,7 +1306,10 @@ fn tickerOnUi(data: ?*anyopaque) callconv(.c) void {
         vsync_ticker.active_until_ms = 0.0;
         return;
     }
-    pokeTicks(now);
+    if (!pokeTicks(now)) {
+        vsync_ticker.active_until_ms = 0.0;
+        return;
+    }
     requestTickerFrame();
 }
 
@@ -1370,11 +1355,7 @@ pub fn presentFrame(surface_id: []const u8, pixels: []const u32, width: i32, hei
 
 // 新窗口出现时让它按当前状态出一帧。
 fn requestPaint(surface: *Surface) void {
-    if (surface.kind == .record) {
-        if (state.record_refresh) |refresh| refresh();
-        return;
-    }
-    surface.frame_dirty = true;
+    surface.content_dirty = true;
 }
 
 // ---- 表面生命周期 ---------------------------------------------------------
@@ -1387,17 +1368,13 @@ fn surfaceIndexById(id: []const u8) ?usize {
     return null;
 }
 
-var primary_fallback_warned: bool = false;
-
-// surface 的 displayId 换成抓屏显示表里的下标；对不上时按主屏处理并写明。
+// surface 的 displayId 换成抓屏显示表里的下标；找不到返回 null。
 fn displayIndexOf(surface: *const Surface) ?i32 {
     if (capture.displayIndexForId(surface.display_id)) |index| return index;
-    if (capture.count() == 0) return null;
-    if (!primary_fallback_warned) {
-        primary_fallback_warned = true;
-        std.log.warn("surface {s} 的 displayId={d} 不在抓屏屏幕之间，按主屏（序号 0）呈现", .{ surface.idSlice(), surface.display_id });
+    if (capture.count() != 0) {
+        std.log.err("surface {s} 的 displayId={d} 不在抓屏屏幕之间", .{ surface.idSlice(), surface.display_id });
     }
-    return 0;
+    return null;
 }
 
 // ArkTS 交出 surface 的名称、窗口编号、屏幕编号与种类。
@@ -1439,9 +1416,6 @@ fn releaseSurface(index: usize) void {
     if (!surface.used) return;
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.closed) |closed| closed(kindName(surface.kind), surface.window_id);
-    }
-    if (dialogHandlersFor(surface.kind)) |handlers| {
-        if (handlers.closed) |closed| closed(kindName(surface.kind));
     }
     destroySwapchain(surface);
     if (surface.frame.image != 0) {
@@ -1557,12 +1531,6 @@ pub fn onSurfaceDestroyed(index: usize) void {
     }
     surface.ready = false;
     std.log.info("surface {s} 的 surface 已销毁", .{surface.idSlice()});
-}
-
-pub fn surfaceResized(surface_id: []const u8, width: u32, height: u32) bool {
-    const index = surfaceIndexById(surface_id) orelse return false;
-    resizeSurface(&surfaces[index], width, height);
-    return true;
 }
 
 fn resizeSurface(surface: *Surface, width: u32, height: u32) void {
@@ -2173,7 +2141,7 @@ pub fn refreshKind(kind_text: []const u8) void {
     const kind = parseKind(kind_text);
     for (&surfaces) |*surface| {
         if (!surface.used or surface.kind != kind) continue;
-        if (hasPaint(kind)) surface.frame_dirty = true;
+        if (hasPaint(kind)) surface.content_dirty = true;
         presentSurface(surface);
     }
 }
@@ -2182,7 +2150,7 @@ pub fn refreshKind(kind_text: []const u8) void {
 pub fn refreshWindow(window_id: u32) void {
     for (&surfaces) |*surface| {
         if (!surface.used or surface.window_id != window_id) continue;
-        if (hasPaint(surface.kind)) surface.frame_dirty = true;
+        if (hasPaint(surface.kind)) surface.content_dirty = true;
         presentSurface(surface);
     }
 }
@@ -2208,6 +2176,7 @@ pub fn presentSurfaceBuffer(surface_id: []const u8, pixels: [*]const u32, width:
     surface.frame_height = height;
     surface.frame_dirty = true;
     surface.frame_filled = true;
+    surface.content_dirty = false;
     presentSurface(surface);
     return true;
 }
@@ -2390,7 +2359,7 @@ fn presentSurface(surface: *Surface) void {
     // overlay 与 main 呈现核心的 25 个语义层；其余种类由拥有它的模块画整帧。
     const padded = surface.kind == .overlay or surface.kind == .main;
     const paint_mode = !padded and hasPaint(surface.kind);
-    if (!padded and !paint_mode) {
+    if (!padded and !paint_mode and surface.frame_pixels == null) {
         // 没有绘制来源的窗口只清一次黑。
         if (surface.present_count != 0) return;
     }
@@ -2408,18 +2377,23 @@ fn presentSurface(surface: *Surface) void {
             surface.frame_pixels = gpa.alloc(u32, needed) catch null;
         }
         if (surface.frame_pixels) |pixels| {
+            const frame_width: i32 = @intCast(surface.width);
+            const frame_height: i32 = @intCast(surface.height);
+            const size_changed = surface.frame_width != frame_width or surface.frame_height != frame_height;
             if (surface.frame_filled) {
                 // 整帧已经由 present_frame 交来（贴图窗、设置窗），直接用它，不再重画一遍。
                 surface.frame_filled = false;
-                surface.frame_width = @intCast(surface.width);
-                surface.frame_height = @intCast(surface.height);
+                surface.frame_width = frame_width;
+                surface.frame_height = frame_height;
                 surface.frame_dirty = true;
-            } else {
+                surface.content_dirty = false;
+            } else if (surface.content_dirty or size_changed) {
                 const filled = paintSurface(surface, pixels.ptr);
                 if (!filled) @memset(pixels, 0xFF000000);
-                surface.frame_width = @intCast(surface.width);
-                surface.frame_height = @intCast(surface.height);
+                surface.frame_width = frame_width;
+                surface.frame_height = frame_height;
                 surface.frame_dirty = true;
+                surface.content_dirty = false;
             }
         }
     }
@@ -2692,39 +2666,22 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
     const surface = &surfaces[surface_index];
     if (!surface.used) return;
     state.last_input_window_id = surface.window_id;
-    pokeTicks(state.monotonicMs());
+    _ = pokeTicks(state.monotonicMs());
     keepTickerAlive();
-    if (surface.kind == .record) {
-        const handlers = state.record_handlers orelse {
-            std.log.warn("pointer: 录屏窗口没有处理函数，事件丢弃", .{});
-            return;
-        };
-        if (handlers.pointer(phase, win_x, win_y)) refreshKind("record");
-        return;
-    }
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.pointer) |handler| {
             // 贴图拖动按桌面坐标算位移：窗口自身在动，窗口内坐标会跟着变，不能用来算滑动量。
             const px: i32 = if (surface.kind == .pin) global_x else win_x;
             const py: i32 = if (surface.kind == .pin) global_y else win_y;
             if (handler(kindName(surface.kind), surface.window_id, phase, px, py, button, wheel, modifiers)) {
-                surface.frame_dirty = true;
-                presentSurface(surface);
-                return;
-            }
-        }
-    }
-    if (dialogHandlersFor(surface.kind)) |handlers| {
-        if (handlers.pointer) |handler| {
-            if (handler(kindName(surface.kind), phase, win_x, win_y)) {
-                surface.frame_dirty = true;
+                surface.content_dirty = true;
                 presentSurface(surface);
                 return;
             }
         }
     }
     if (surface.kind != .overlay and surface.kind != .main) {
-        if (windowHandlersFor(surface.kind) == null and dialogHandlersFor(surface.kind) == null) {
+        if (windowHandlersFor(surface.kind) == null) {
             std.log.warn("pointer: kind={s} 没有处理函数，事件丢弃", .{kindName(surface.kind)});
         }
         return;
@@ -2751,29 +2708,12 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
     const surface = &surfaces[surface_index];
     if (!surface.used) return false;
     state.last_input_window_id = surface.window_id;
-    pokeTicks(state.monotonicMs());
+    _ = pokeTicks(state.monotonicMs());
     keepTickerAlive();
-    if (surface.kind == .record) {
-        const handlers = state.record_handlers orelse {
-            std.log.warn("key: 录屏窗口没有处理函数，事件丢弃", .{});
-            return false;
-        };
-        if (handlers.key(event.key, event.is_down, event.modifiers)) refreshKind("record");
-        return true;
-    }
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.key) |handler| {
             if (handler(kindName(surface.kind), surface.window_id, event)) {
-                surface.frame_dirty = true;
-                presentSurface(surface);
-                return true;
-            }
-        }
-    }
-    if (dialogHandlersFor(surface.kind)) |handlers| {
-        if (handlers.key) |handler| {
-            if (handler(kindName(surface.kind), event.key, event.is_down)) {
-                surface.frame_dirty = true;
+                surface.content_dirty = true;
                 presentSurface(surface);
                 return true;
             }
@@ -2794,6 +2734,7 @@ pub fn onFocus(surface_index: usize, focused: bool) void {
     if (!surface.used) return;
     surface.focused = focused;
     std.log.info("surface {s}: 焦点 {s}", .{ surface.idSlice(), if (focused) "进入" else "离开" });
+    if (surface.kind == .settings) settings_ui.onWindowFocus(surface.window_id, focused);
     // 失焦等于指针捕获丢失：按住拖到别的窗口时核心不能把松手当成点击。
     if (!focused and (surface.kind == .overlay or surface.kind == .main) and state.runtime.started) {
         platform.pointerCaptureLost();
@@ -2810,28 +2751,15 @@ pub fn onPointerCancel(surface_index: usize, win_x: i32, win_y: i32, modifiers: 
         if (state.runtime.started) platform.pointerCaptureLost();
         return;
     }
-    if (surface.kind == .record) {
-        if (state.record_handlers) |handlers| {
-            if (handlers.pointer(.up, win_x, win_y)) refreshKind("record");
-        }
-        return;
-    }
     if (windowHandlersFor(surface.kind)) |entry| {
         if (entry.pointer) |handler| {
             if (handler(kindName(surface.kind), surface.window_id, .up, win_x, win_y, .none, 0, modifiers)) {
-                surface.frame_dirty = true;
+                surface.content_dirty = true;
                 presentSurface(surface);
+                return;
             }
         }
         return;
-    }
-    if (dialogHandlersFor(surface.kind)) |handlers| {
-        if (handlers.pointer) |handler| {
-            if (handler(kindName(surface.kind), .up, win_x, win_y)) {
-                surface.frame_dirty = true;
-                presentSurface(surface);
-            }
-        }
     }
 }
 

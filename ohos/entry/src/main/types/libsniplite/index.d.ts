@@ -25,7 +25,7 @@ export const stop: () => boolean;
 
 /**
  * 页面交出一个 surfaceId 与所属窗口；surfaceId 由 ArkTS 起（同一窗口内唯一，形如 w<windowId>），
- * kind 为 main / overlay / pin / settings / record / confirm / color（与 createWindow 的 role 相同）。
+ * kind 为 main / overlay / pin / settings / record / long / confirm / color（与 createWindow 的 role 相同）。
  * surface 本身由 native 建的节点经 SurfaceHolder 拿到，这里只登记元数据。
  */
 export const attachSurface: (surfaceId: string, windowId: number, displayId: number, kind: string) => boolean;
@@ -39,10 +39,7 @@ export const setNode: (surfaceId: string, nodeContent: NodeContent) => boolean;
 /** 页面销毁时释放 surface 与节点。 */
 export const detachSurface: (surfaceId: string) => boolean;
 
-/** 窗口尺寸变化（native 若已从 SurfaceHolder 拿到尺寸可不依赖此入口）。 */
-export const surfaceResized: (surfaceId: string, width: number, height: number) => boolean;
-
-/** 窗口显示之后调用：native 以它作为可呈现的判据。 */
+/** 页面交出 surface 与节点之后、显示窗口之前调用：native 以它作为可呈现的判据。 */
 export const windowReady: (windowId: number) => boolean;
 
 /** 全局快捷键按下；slot 取 0..10，含义见 core/action.zig 的 HotkeySlot。 */
@@ -60,9 +57,6 @@ export const textInput: (text: string, composing: boolean) => boolean;
  * 8 关闭这张贴图、9 关闭全部贴图、10 打开首选项、20..23 顺时针旋转、逆时针旋转、水平翻转、垂直翻转。
  */
 export const pinCommand: (windowId: number, command: number) => boolean;
-
-/** 贴图菜单项的快捷键提示（1 复制、2 另存为，其余返回空串）；不返回 boolean。 */
-export const pinLabel: (command: number) => string;
 
 /**
  * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。

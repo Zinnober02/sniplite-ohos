@@ -18,7 +18,7 @@ Zig NAPI 模块 libsniplite.so
 sniplite Zig 核心（原样复用：session、ui、editor、graphics、record、config、i18n）
 ```
 
-- 界面：核心自绘，保留 25 个语义层。native 用 ArkUI NDK 自建 XComponent 节点（ArkTS 提供 NodeContent + ContentSlot，经 `setNode(surfaceId, nodeContent)` 句柄交给 native；SurfaceHolder 的 created/changed/destroyed 回调给出 OHNativeWindow 与尺寸；SurfaceHolder 路线已在设备上验证，不依赖 `OH_NativeWindow_CreateNativeWindowFromSurfaceId`），其上用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传，`layer_bind_texture` 保持零拷贝纹理绑定。
+- 界面：核心自绘，保留 25 个语义层。native 用 ArkUI NDK 自建 XComponent 节点（ArkTS 提供 NodeContent + ContentSlot，经 `setNode(surfaceId, nodeContent)` 句柄交给 native；SurfaceHolder 的 created/changed/destroyed 回调给出 OHNativeWindow 与尺寸；SurfaceHolder 路线已在设备上验证，不依赖 `OH_NativeWindow_CreateNativeWindowFromSurfaceId`），其上用 Vulkan（libvulkan.so，VK_OHOS_surface）呈现图层；`layer_upload_dirty` 用 staging 上传；`layer_bind_texture` 调用写 WARN 并忽略参数。
 - 所有窗口（overlay、pin、settings、record）的画面统一由 compositor 的 Vulkan 交换链送显（不依赖从 surfaceId 建 OHNativeWindow 的路径）；整帧像素经 state.presentFrame 函数指针交给 compositor 上传与 present，由 T2 在 platform.start 挂上，未挂上时显式失败并写 hilog。
 - 原生库：Zig 直接写 NDK 的 extern 声明并链接系统 .so，NAPI 导出（napi_module_register 走 .init_array）同样由 Zig 实现。
 - 参考实现（只参考做法，不复制代码）：`~/Develop/zed-ohos/zed/crates/zed_ohos/src/napi*`、`~/Develop/zed-ohos/zed/crates/gpui_ohos/src/ohos/*`、`~/Develop/zed-ohos/inkstone`（HAP 工程、签名配置）。平台事实见 `~/Develop/ohos-porting-notes/`。
@@ -30,7 +30,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 - 新增 `ohos/`：HAP 工程（AppScope、entry、oh-package、签名配置）
 - 修改 `build.zig`：新增 `.ohos` 目标（Zig 0.17.1 把鸿蒙编码为 os=linux + abi=ohos，判定写成 `os_tag == .linux and abi == .ohos`）；`scripts/labels.zig` 支持新标签表 `src/platform/ohos/labels.tsv`
 - 修改 `src/capture/pages.zig`：`.ohos` 并入 mmap 分支
-- 核心其余文件不改；确需改核心语义时先在任务里写明理由并等评审
+- 核心只增加 `default_hotkey` 钩子供平台给出默认快捷键，其余核心语义不改
 
 ## 4. 应用标识
 
@@ -90,7 +90,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ### 全局快捷键（组合键）
 
-`inputConsumer.on('hotkeyChange')`，`preKeys` 为 1 到 4 个修饰键，无权限要求，2in1 从 API 14 支持。启动时用 `getAllSystemHotkeys()` 检查冲突，冲突槽位经 `snip_core_hotkey_errors` 交给设置页标红并允许改键。核心库存默认值里的裸键（F1、F3、Shift+F3、F4、Shift+F4）与 OCR 槽位由平台层在启动时换成下表组合键（用户改过的槽位不动），OCR 槽位设为不绑定；`quick_save` 保留核心默认 Shift+F1。托盘右键菜单有「禁用快捷键」开关：注销全部订阅后菜单标题换成「启用快捷键」，点击恢复后按当前组合键表重新注册。「显示/隐藏所有贴图」按 `pinsHidden()` 只显示当前可执行的一项。
+`inputConsumer.on('hotkeyChange')`，`preKeys` 为 1 到 4 个修饰键，无权限要求，2in1 从 API 14 支持。启动时用 `getAllSystemHotkeys()` 检查冲突，冲突槽位经 `snip_core_hotkey_errors` 交给设置页标红并允许改键。平台层通过核心的 `default_hotkey` 钩子在初始化默认配置时给出下表组合键，INI 里的用户设置覆盖默认值；OCR 槽位设为不绑定，`quick_save` 保留核心默认 Shift+F1。托盘右键菜单有「禁用快捷键」开关：注销全部订阅后菜单标题换成「启用快捷键」，点击恢复后按当前组合键表重新注册。「显示/隐藏所有贴图」按 `pinsHidden()` 只显示当前可执行的一项。
 
 | 动作 | 默认组合键 |
 | --- | --- |
@@ -101,17 +101,16 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 取色器 | Ctrl+Shift+C |
 | 隐藏/显示全部贴图 | Ctrl+Shift+H |
 
-窗内按键（Enter、Esc、Ctrl+S、Ctrl+T 等）不注册全局，由 XComponent 键盘回调送入核心。核心的 `snip_core_hotkey`、`snip_core_override_hotkeys` 继续使用。
+窗内按键（Enter、Esc、Ctrl+S、Ctrl+T 等）不注册全局，由 native 节点事件送入核心。核心的 `snip_core_hotkey`、`snip_core_override_hotkeys` 继续使用。
 
 ### 输入
 
-- 鼠标 press/release/move/cancel、键盘、焦点：`OH_NativeXComponent_RegisterCallback` / `RegisterMouseEventCallback` / `RegisterKeyEventCallback` / `RegisterFocusEventCallback`，经 `dlopen("libace_ndk.z.so")` + `dlsym` 注册。
-- 滚轮：XComponent 原生回调没有轴事件；用 ArkUI NDK 节点事件 `NODE_ON_AXIS`（节点句柄用 `OH_ArkUI_GetNodeHandleFromNapiValue` 从 ArkTS 取得）转成 `snip_pointer_event_t` 的 wheel。
-- 文本标注：ArkTS 侧一个可编辑节点承载输入法，提交文本经 NAPI 送 `snip_core_on_text_input`；窗口位置按 `ime_set_caret` 给的矩形同步。
+- 鼠标 press/release/move/cancel、键盘、焦点与滚轮：native 在 ArkUI NDK 自建节点上注册节点事件（`NODE_ON_TOUCH`、`NODE_ON_MOUSE`、`NODE_ON_KEY`、`NODE_ON_FOCUS`、`NODE_ON_AXIS`），转换成 `snip_pointer_event_t` 与 `snip_key_event_t` 送核心。
+- 文本标注：ArkTS 侧一个可编辑节点承载输入法，提交文本经 NAPI 送 `snip_core_on_text_input`；窗口位置按 `ime_set_caret` 的 `imeCaret`（带宿主窗口编号）同步。
 
 ### 同步钩子的两阶段实现
 
-`confirm_exit` 与 `choose_color` 在核心里的契约是同步返回。ArkTS 弹窗只能是异步的，所以平台侧实现为两阶段：首次调用立即返回 false，同时经 ArkTS 发起确认弹窗（或颜色选择）；用户确认后平台置位并重放触发来源（Esc / 右键 / 关闭 / 对应动作的 `snip_core_on_action`），核心第二次调用时返回 true。核心代码不动。
+`confirm_exit` 与 `choose_color` 在核心里的语义是同步返回。ArkTS 弹窗只能是异步的，所以平台侧实现为两阶段：首次调用立即返回 false，同时经 ArkTS 发起确认弹窗（或颜色选择）；用户确认后平台置位并重放触发来源（Esc / 右键 / 关闭 / 对应动作的 `snip_core_on_action`），核心第二次调用时返回 true。核心的确认流程保持原样。
 
 ## 6. 平台钩子到鸿蒙 API 的映射
 
@@ -128,7 +127,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `clipboard_write_image` / `clipboard_write_text` | `OH_Pasteboard`（`libpasteboard.so`）；写不需要权限，读要 `READ_PASTEBOARD` |
 | `image_save_file` | PNG/JPEG 用 `OH_ImagePackerNative`（`libimage_packer.so`），BMP 由 Zig 写 |
 | `image_save_dialog` | ArkTS 文件保存 picker（`picker.DocumentViewPicker`，挂在发起保存的窗口上），返回 URI 后 native 写 |
-| `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_move_editor` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `FloatAbility` 贴图窗（置顶可切换）；native 渲染；移动用窗口 API |
+| `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `FloatAbility` 贴图窗（置顶可切换）；native 渲染；移动用窗口 API；覆盖窗全屏不能移动，因此不提供 `pin_move_editor`，贴图编辑时的拖动由核心按空钩子禁用 |
 | `long_capture_start` | `OH_AVScreenCapture` 连续帧 + `OH_Input_InjectMouseEvent` 轴事件滚轮（`CONTROL_DEVICE`；没有该权限时用 `OH_Input_RequestInjection` 弹窗授权），拼接用核心 `stitcher.zig` |
 | `record_start` | `OH_AVScreenCapture`（`SetCaptureArea`）+ `libnative_media_venc.so` + `libnative_media_avmuxer.so` 写 MP4；GIF 用核心 `gif.zig`；录屏条由核心 `record_bar.zig` 自绘 |
 | `choose_color` | 两阶段，见第 5 节；颜色选择用 ArkTS 系统取色或自绘面板 |
@@ -143,10 +142,10 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ## 7. NAPI 边界
 
-- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`surfaceResized(surfaceId, width, height)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`pinCommand(windowId, command)`、`translate(text, language?)`、`pinLabel(command)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
+- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`pinCommand(windowId, command)`、`translate(text, language?)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json, id)`，需要结果的 op 带正整数 id，ArkTS 完成后调 `hostResult`，id 为 0 表示不要结果（通知或不关心成败的窗口操作）。op 清单以 `docs/ohos-napi-contract.md` 第 4 节为准。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
-- 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`vulkan`。
+- 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`native_media_core`、`native_media_codecbase`、`udmf`、`vulkan`。
 
 ## 8. 构建、安装与验收（全部走 agent-bridge）
 
@@ -183,7 +182,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 
 | 任务 | 范围 | 写作用域 |
 | --- | --- | --- |
-| T1 脚手架 | build.zig `.ohos` 分支、`src/platform/ohos/module.zig`/`platform.zig`/`state.zig`、NAPI 契约、HAP 骨架与签名、桥构建脚本、`docs/ohos-napi-contract.md` | `build.zig`、`src/platform/ohos/{module,platform,state}.zig`、`ohos/**`、`docs/**` |
+| T1 脚手架 | build.zig `.ohos` 分支、`src/platform/ohos/module.zig`/`platform.zig`/`state.zig`、NAPI 边界、HAP 骨架与签名、桥构建脚本、`docs/ohos-napi-contract.md` | `build.zig`、`src/platform/ohos/{module,platform,state}.zig`、`ohos/**`、`docs/**` |
 | T2 抓屏与合成 | `capture.zig`、`compositor.zig`（Vulkan）、`input.zig` | `src/platform/ohos/{capture,compositor,input}.zig` |
 | T3 文本、剪贴板、图像、对话框 | `text.zig`、`clipboard.zig`、`image.zig`、`dialogs.zig` + 对应 ArkTS host op | `src/platform/ohos/{text,clipboard,image,dialogs}.zig`、`ohos/entry/src/main/ets/common/host*.ets`（文本/剪贴板/图像/对话框部分） |
 | T4 外壳与窗口 | ArkTS 窗口创建、权限、快捷键、状态栏、IME、host op 实现 | `ohos/entry/src/main/ets/**` |

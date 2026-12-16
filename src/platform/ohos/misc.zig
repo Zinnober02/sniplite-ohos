@@ -1,13 +1,13 @@
 //
 // misc.zig
 //
-// 方案第 6 节的四个杂项钩子：退出请求、保存面板期间的覆盖窗收放、指针微调与
-// 工具提示定时器。它们各自独立，不依赖核心的状态机。
+// 杂项钩子：退出请求、保存面板状态记录、指针微调与工具提示定时器。
 //
 
 const std = @import("std");
 const state = @import("state.zig");
 const sys = @import("sys.zig");
+const input_inject = @import("input_inject.zig");
 const ui_thread = @import("ui_thread.zig");
 
 extern "c" fn snip_core_show_tooltip() callconv(.c) void;
@@ -22,10 +22,9 @@ pub fn requestQuit(_: ?*anyopaque) callconv(.c) void {
     }
 }
 
-// ---- 保存面板期间的覆盖窗收放 ----------------------------------------------
+// ---- 保存面板状态 ----------------------------------------------------------
 
-// 保存选择器显示在覆盖窗（独立子窗）上，覆盖窗保持显示并作为选择器的宿主窗口。
-// 常驻主窗口始终最小化，挂不上选择器；覆盖窗被收起时也找不到可见宿主窗口。
+// 保存面板打开/关闭时记录当前覆盖窗数量。
 pub fn savePanel(_: ?*anyopaque, opening: bool) callconv(.c) void {
     var count: usize = 0;
     for (state.display_infos[0..state.max_session_displays]) |info| {
@@ -41,20 +40,6 @@ pub fn savePanel(_: ?*anyopaque, opening: bool) callconv(.c) void {
 
 // ---- 指针微调 --------------------------------------------------------------
 
-const InputMouseEvent = opaque {};
-
-extern "c" fn OH_Input_CreateMouseEvent() ?*InputMouseEvent;
-extern "c" fn OH_Input_DestroyMouseEvent(event: *?*InputMouseEvent) void;
-extern "c" fn OH_Input_SetMouseEventAction(event: ?*InputMouseEvent, action: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayId(event: ?*InputMouseEvent, display_id: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayX(event: ?*InputMouseEvent, display_x: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayY(event: ?*InputMouseEvent, display_y: i32) void;
-extern "c" fn OH_Input_InjectMouseEvent(event: ?*InputMouseEvent) i32;
-
-// Input_MouseEventAction 的取值。
-const mouse_action_move: i32 = 1;
-// Input_Result：没有 CONTROL_DEVICE 权限，或注入被拒。
-const input_permission_denied: c_int = 201;
 
 var nudge_denied_warned: bool = false;
 
@@ -83,18 +68,9 @@ pub fn nudgeCursor(_: ?*anyopaque, display_index: i32, dx: i32, dy: i32) callcon
         x = std.math.clamp(x, 0, @max(0, info.width - 1));
         y = std.math.clamp(y, 0, @max(0, info.height - 1));
     }
-    var event: ?*InputMouseEvent = OH_Input_CreateMouseEvent() orelse {
-        std.log.err("指针微调：OH_Input_CreateMouseEvent 返回空", .{});
-        return;
-    };
-    defer OH_Input_DestroyMouseEvent(&event);
-    OH_Input_SetMouseEventAction(event, mouse_action_move);
-    OH_Input_SetMouseEventDisplayId(event, display_id);
-    OH_Input_SetMouseEventDisplayX(event, x);
-    OH_Input_SetMouseEventDisplayY(event, y);
-    const ret = OH_Input_InjectMouseEvent(event);
+    const ret = input_inject.movePointer(display_id, x, y);
     if (ret == 0) return;
-    if (ret == input_permission_denied and !nudge_denied_warned) {
+    if (ret == input_inject.input_permission_denied and !nudge_denied_warned) {
         nudge_denied_warned = true;
         std.log.err("指针微调：没有 CONTROL_DEVICE 权限，系统拒绝了指针注入（返回 201）", .{});
         return;

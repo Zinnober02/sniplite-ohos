@@ -133,13 +133,17 @@ async function loadIcons(context: common.UIAbilityContext): Promise<statusBarMan
   const blackData: Uint8Array = context.resourceManager.getRawFileContentSync('sniplite_statusbar_black.svg');
   const whiteSource: image.ImageSource = image.createImageSource(whiteData.buffer);
   const blackSource: image.ImageSource = image.createImageSource(blackData.buffer);
-  const white: image.PixelMap = await whiteSource.createPixelMap();
-  const black: image.PixelMap = await blackSource.createPixelMap();
-  const icons: statusBarManager.StatusBarIcon = { white: white, black: black };
-  return icons;
+  try {
+    const white: image.PixelMap = await whiteSource.createPixelMap();
+    const black: image.PixelMap = await blackSource.createPixelMap();
+    return { white: white, black: black };
+  } finally {
+    await whiteSource.release();
+    await blackSource.release();
+  }
 }
 
-// 右键菜单：每项只在应用内触发事件（notifyOnly），由 on('rightMenuClick') 接回 sniplite.action。
+// 右键菜单：每项只在应用内触发事件（notifyOnly）。
 function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   const items: statusBarManager.StatusBarMenuItem[] = [];
   for (let index = 0; index < TRAY_ACTIONS.length; index++) {
@@ -271,7 +275,7 @@ export async function applyStatusBar(visible: boolean, tooltip: string, contextO
     return;
   }
   const icons: statusBarManager.StatusBarIcon = await loadIcons(context);
-  // 左键不开自定义弹窗：abilityName 传空串，系统只发 statusBarIconClick 事件，由主进程打开主窗口。
+  // 左键只发 statusBarIconClick 事件，由主进程请求打开设置页。
   const operation: statusBarManager.QuickOperation = {
     abilityName: '',
     moduleName: '',

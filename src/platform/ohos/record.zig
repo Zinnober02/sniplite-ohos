@@ -1,16 +1,14 @@
 //
 // record.zig
 //
-// 录屏平台钩子的引擎部分：OH_AVScreenCapture 采集，MP4 走 libnative_media_venc.so 的 H.264
-// 编码与 libnative_media_avmuxer.so 的 MP4 封装；GIF 走核心 record/gif.zig。
-// 控制条与窗口在 record_ui.zig，本文件只负责采集、编码、封装、保存与状态。
-// 采集与编码回调在别的线程，事件经 ui_thread 投到 UI 线程后再调核心与宿主。
+// 录屏采集、编码、封装与保存。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const ui_thread = @import("ui_thread.zig");
+const clib = @import("clib.zig");
 
 // ---- 核心导出的 C ABI ------------------------------------------------------
 
@@ -24,56 +22,25 @@ extern "c" fn snip_core_file_suffix(index: u32, out: *[5]u8) bool;
 
 // ---- libc ------------------------------------------------------------------
 
-extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn lseek(fd: c_int, offset: i64, whence: c_int) i64;
-extern "c" fn rename(old_path: [*:0]const u8, new_path: [*:0]const u8) c_int;
-extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn mkdir(path: [*:0]const u8, mode: c_uint) c_int;
+const Tm = clib.Tm;
+const open = clib.open;
+const close = clib.close;
+const lseek = clib.lseek;
+const rename = clib.rename;
+const unlink = clib.unlink;
+const mkdir = clib.mkdir;
+const time = clib.time;
+const localtime_r = clib.localtime_r;
+
 extern "c" fn getpid() c_int;
-extern "c" fn time(tloc: ?*c_long) c_long;
-extern "c" fn localtime_r(timep: *const c_long, result: *Tm) ?*Tm;
 extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*anyopaque;
 extern "c" fn fclose(stream: *anyopaque) c_int;
-extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
 
 const o_rdwr: c_int = 2;
 const o_creat: c_int = 0o100;
 const o_excl: c_int = 0o200;
 const seek_end: c_int = 2;
 
-// musl on aarch64 的 struct tm。
-const Tm = extern struct {
-    sec: i32,
-    min: i32,
-    hour: i32,
-    mday: i32,
-    mon: i32,
-    year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    gmtoff: c_long,
-    zone: ?[*:0]const u8,
-};
-
-const Timespec = extern struct {
-    sec: i64,
-    nsec: i64,
-};
-const clock_monotonic: c_int = 1;
-extern "c" fn clock_gettime(clock_id: c_int, ts: *Timespec) c_int;
-
-fn nowMs() f64 {
-    var ts: Timespec = undefined;
-    if (clock_gettime(clock_monotonic, &ts) != 0) @panic("clock_gettime(CLOCK_MONOTONIC) 失败");
-    return @as(f64, @floatFromInt(ts.sec)) * 1000.0 + @as(f64, @floatFromInt(ts.nsec)) / 1_000_000.0;
-}
-
-fn sleepMs(ms: u64) void {
-    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = nanosleep(&req, null);
-}
 
 // ---- OH_AVScreenCapture ----------------------------------------------------
 
@@ -579,7 +546,7 @@ fn buildStem() bool {
 }
 
 fn buildTempPath() bool {
-    const ms: i64 = @intFromFloat(nowMs());
+    const ms: i64 = @intFromFloat(state.monotonicMs());
     const text = std.fmt.bufPrintSentinel(engine.temp_path[0 .. state.max_path - 1], "{s}/.sniplite-rec-{d}-{d}.part.{s}", .{ engine.dir_buf[0..engine.dir_len], getpid(), ms, engine.ext }, 0) catch {
         std.log.err("录屏临时文件路径过长", .{});
         return false;
@@ -600,7 +567,7 @@ fn publishTempFile() bool {
             std.log.err("录屏输出文件路径过长", .{});
             return false;
         };
-        const fd = open(path.ptr, o_rdwr | o_creat | o_excl, 0o660);
+        const fd = open(path.ptr, o_rdwr | o_creat | o_excl, @as(c_uint, 0o660));
         if (fd < 0) continue;
         _ = close(fd);
         if (rename(toCString(engine.temp_path[0..engine.temp_len]), path.ptr) != 0) {
@@ -736,7 +703,7 @@ fn createCapture(user_data: ?*anyopaque, surface: ?*OHNativeWindow) ?*OH_AVScree
 }
 
 fn startMp4() bool {
-    engine.out_fd = open(toCString(engine.temp_path[0..engine.temp_len]), o_rdwr | o_creat | o_excl, 0o660);
+    engine.out_fd = open(toCString(engine.temp_path[0..engine.temp_len]), o_rdwr | o_creat | o_excl, @as(c_uint, 0o660));
     if (engine.out_fd < 0) {
         std.log.err("创建录屏临时文件失败 {s}", .{engine.temp_path[0..engine.temp_len]});
         return false;
@@ -861,13 +828,13 @@ fn resetEngine() void {
     engine.running = false;
     engine.finishing = false;
     engine.finalize_thread = null;
+    active_gen.store(0, .release);
     if (engine.probe_thread) |thread| {
         thread.join();
         engine.probe_thread = null;
     }
     engine.listener = .{};
     engine.gen = gen +% 1;
-    active_gen.store(0, .release);
     if (engine.gif_prev) |prev| {
         std.heap.c_allocator.free(prev);
         engine.gif_prev = null;
@@ -927,7 +894,7 @@ fn finalizeMp4Thread() void {
     }
     var waited: u32 = 0;
     while (waited < eos_timeout_ms and !engine.eos.load(.acquire) and !engine.failed.load(.acquire)) {
-        sleepMs(5);
+        state.sleepMs(5);
         waited += 5;
     }
     if (!engine.eos.load(.acquire) and !engine.failed.load(.acquire)) {
@@ -978,7 +945,7 @@ fn finalizeGif(discard: bool) void {
     var ok = false;
     if (!discard and !engine.failed.load(.acquire) and !engine.gif_first) ok = true;
     if (ok) {
-        const end_ms = gifElapsedMs(nowMs());
+        const end_ms = gifElapsedMs(state.monotonicMs());
         if (!snip_core_rec_flush_at(engine.gif_stream, end_ms, true)) {
             std.log.err("GIF 最后一帧写盘失败", .{});
             ok = false;
@@ -1155,7 +1122,7 @@ fn requestFinish(discard: bool) void {
 fn probeTimer(gen: u32) void {
     var waited: u64 = 0;
     while (waited < probe_duration_ms) {
-        sleepMs(50);
+        state.sleepMs(50);
         waited += 50;
         if (active_gen.load(.acquire) != gen) return;
     }
@@ -1186,7 +1153,7 @@ fn statSize(path: []const u8) u64 {
     if (path.len >= buf.len) return 0;
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
-    const fd = open(toCString(buf[0 .. path.len + 1]), 0, 0);
+    const fd = open(toCString(buf[0 .. path.len + 1]), 0, @as(c_uint, 0));
     if (fd < 0) return 0;
     defer _ = close(fd);
     const end = lseek(fd, 0, seek_end);
@@ -1264,7 +1231,7 @@ pub fn setPaused(paused: bool) bool {
         return false;
     }
     if (engine.mode == .gif) {
-        const now = nowMs();
+        const now = state.monotonicMs();
         if (paused) {
             engine.gif_pause_started_ms = now;
         } else if (engine.gif_pause_started_ms > 0) {

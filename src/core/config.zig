@@ -195,8 +195,21 @@ pub const Config = struct {
         self.hotkey_lens[idx] = n;
     }
 
+    // 平台默认快捷键覆盖核心默认值，INI 里的用户设置再覆盖它。
+    pub fn applyPlatformHotkeys(self: *Config, platform: *const types.Platform) void {
+        const defaults = platform.default_hotkey orelse return;
+        for (0..HOTKEY_COUNT) |i| {
+            var buffer: [32]u8 = @splat(0);
+            defaults(platform.context, @intCast(i), &buffer);
+            if (buffer[0] == 0) continue;
+            const label = std.mem.sliceTo(&buffer, 0);
+            if (label.len >= buffer.len or Hotkey.parse(label) == null) continue;
+            self.set_hotkey(i, label);
+        }
+    }
+
     // Restore settings for one page index back to original sniplite defaults.
-    pub fn restore_page_defaults(self: *Config, page_index: u32) void {
+    pub fn restore_page_defaults(self: *Config, page_index: u32, platform: *const types.Platform) void {
         const def = Config{};
         switch (page_index) {
             0 => {
@@ -258,6 +271,7 @@ pub const Config = struct {
                 self.block_apps[0] = 0;
                 self.hotkeys = def.hotkeys;
                 self.hotkey_lens = def.hotkey_lens;
+                self.applyPlatformHotkeys(platform);
                 self.editor_keys = def.editor_keys;
             },
             8 => self.auto_update = def.auto_update,

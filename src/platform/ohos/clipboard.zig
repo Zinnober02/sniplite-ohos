@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const state = @import("state.zig");
+const pixelmap_io = @import("pixelmap.zig");
 
 const Pasteboard = opaque {};
 const UdmfData = opaque {};
@@ -16,7 +17,6 @@ const UdsPlainText = opaque {};
 const UdsPixelMap = opaque {};
 pub const PixelmapNative = opaque {};
 const PixelmapOptions = opaque {};
-const PixelmapImageInfo = opaque {};
 
 extern "c" fn OH_Pasteboard_Create() ?*Pasteboard;
 extern "c" fn OH_Pasteboard_Destroy(pasteboard: ?*Pasteboard) void;
@@ -52,22 +52,11 @@ extern "c" fn OH_PixelmapInitializationOptions_SetAlphaType(options: ?*PixelmapO
 extern "c" fn OH_PixelmapInitializationOptions_Release(options: ?*PixelmapOptions) c_int;
 extern "c" fn OH_PixelmapNative_CreatePixelmap(data: [*]u8, data_len: usize, options: ?*PixelmapOptions, pixelmap: *?*PixelmapNative) c_int;
 extern "c" fn OH_PixelmapNative_Destroy(pixelmap: *?*PixelmapNative) c_int;
-extern "c" fn OH_PixelmapNative_GetImageInfo(pixelmap: ?*PixelmapNative, info: ?*PixelmapImageInfo) c_int;
-extern "c" fn OH_PixelmapNative_ReadPixels(pixelmap: ?*PixelmapNative, destination: [*]u8, buffer_size: *usize) c_int;
-extern "c" fn OH_PixelmapImageInfo_Create(info: *?*PixelmapImageInfo) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetWidth(info: ?*PixelmapImageInfo, width: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetHeight(info: ?*PixelmapImageInfo, height: *u32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetPixelFormat(info: ?*PixelmapImageInfo, format: *i32) c_int;
-extern "c" fn OH_PixelmapImageInfo_GetAlphaType(info: ?*PixelmapImageInfo, alpha: *i32) c_int;
-extern "c" fn OH_PixelmapImageInfo_Release(info: ?*PixelmapImageInfo) c_int;
 
 const udmf_ok: c_int = 0;
 const pasteboard_ok: c_int = 0;
-const pixel_format_rgba_8888: i32 = 3;
 const pixel_format_bgra_8888: i32 = 4;
 const pixel_alpha_premul: i32 = 2;
-const pixel_alpha_unpremul: i32 = 3;
-const pixel_alpha_opaque: i32 = 1;
 
 // 把 text 复制成以 0 结尾的临时字节；含内嵌 NUL 的文本不能写进剪贴板。
 fn nullTerminated(text: []const u8) ?[:0]u8 {
@@ -311,80 +300,10 @@ pub fn readImage() ?state.ClipboardImage {
     return null;
 }
 
-// 把 OH_PixelmapNative 读成紧排预乘 BGRA；支持 RGBA_8888 与 BGRA_8888 两种存储格式。
+// 剪贴板里的 PixelMap 交给统一读取函数换成预乘 BGRA。
 fn readPixelmap(pixelmap: *PixelmapNative) ?state.ClipboardImage {
-    var info: ?*PixelmapImageInfo = null;
-    if (OH_PixelmapImageInfo_Create(&info) != 0 or info == null) {
-        std.log.err("创建 PixelMap 信息对象失败", .{});
-        return null;
-    }
-    defer _ = OH_PixelmapImageInfo_Release(info);
-    if (OH_PixelmapNative_GetImageInfo(pixelmap, info) != 0) {
-        std.log.err("OH_PixelmapNative_GetImageInfo 失败", .{});
-        return null;
-    }
-    var width: u32 = 0;
-    var height: u32 = 0;
-    var format: i32 = 0;
-    var alpha_type: i32 = 0;
-    if (OH_PixelmapImageInfo_GetWidth(info, &width) != 0 or
-        OH_PixelmapImageInfo_GetHeight(info, &height) != 0 or
-        OH_PixelmapImageInfo_GetPixelFormat(info, &format) != 0 or
-        OH_PixelmapImageInfo_GetAlphaType(info, &alpha_type) != 0)
-    {
-        std.log.err("读取 PixelMap 信息字段失败", .{});
-        return null;
-    }
-    if (width == 0 or height == 0 or width > 32768 or height > 32768) {
-        std.log.err("剪贴板图像尺寸非法: {d}x{d}", .{ width, height });
-        return null;
-    }
-    if (format != pixel_format_bgra_8888 and format != pixel_format_rgba_8888) {
-        std.log.err("剪贴板图像像素格式不支持: {d}", .{format});
-        return null;
-    }
-    const w: usize = width;
-    const h: usize = height;
-    // ReadPixels 输出的是紧排像素（不带行对齐填充），大小等于 width * height * 4。
-    const row_bytes: usize = w * 4;
-    const raw = std.heap.c_allocator.alloc(u8, row_bytes * h) catch {
-        std.log.err("剪贴板图像读取缓冲分配失败: {d} 字节", .{row_bytes * h});
-        return null;
-    };
-    defer std.heap.c_allocator.free(raw);
-    var buffer_size: usize = raw.len;
-    if (OH_PixelmapNative_ReadPixels(pixelmap, raw.ptr, &buffer_size) != 0) {
-        std.log.err("OH_PixelmapNative_ReadPixels 失败: {d}x{d}", .{ width, height });
-        return null;
-    }
-    const pixels = std.heap.c_allocator.alloc(u32, w * h) catch {
-        std.log.err("剪贴板像素缓冲分配失败: {d} 像素", .{w * h});
-        return null;
-    };
-    for (0..h) |y| {
-        const row = raw[y * row_bytes ..];
-        for (0..w) |x| {
-            const a = row[x * 4 + 3];
-            const c0 = row[x * 4];
-            const c1 = row[x * 4 + 1];
-            const c2 = row[x * 4 + 2];
-            // RGBA_8888 的字节序是 R、G、B、A，先换成 BGRA 的分量顺序。
-            const red: u32 = if (format == pixel_format_rgba_8888) c0 else c2;
-            const green: u32 = c1;
-            const blue: u32 = if (format == pixel_format_rgba_8888) c2 else c0;
-            const alpha: u32 = if (alpha_type == pixel_alpha_opaque) 255 else a;
-            if (alpha_type == pixel_alpha_unpremul and alpha != 255) {
-                const rgb_red = (red * alpha + 127) / 255;
-                const rgb_green = (green * alpha + 127) / 255;
-                const rgb_blue = (blue * alpha + 127) / 255;
-                pixels[y * w + x] = (alpha << 24) | (rgb_red << 16) | (rgb_green << 8) | rgb_blue;
-            } else {
-                pixels[y * w + x] = (alpha << 24) | (red << 16) | (green << 8) | blue;
-            }
-        }
-    }
-    std.log.info("剪贴板读出图像 {d}x{d}（格式 {d}，alpha 类型 {d}）", .{ width, height, format, alpha_type });
-    return .{ .pixels = pixels, .width = @intCast(width), .height = @intCast(height) };
+    const image = pixelmap_io.read(pixelmap, std.heap.c_allocator, 32768) orelse return null;
+    return .{ .pixels = image.pixels, .width = image.width, .height = image.height };
 }
 
 // ---- 核心钩子 -------------------------------------------------------------

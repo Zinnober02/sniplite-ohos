@@ -1,10 +1,7 @@
 //
 // pins.zig
 //
-// 贴图窗：经 host op createWindow(role=pin) 让 ArkTS 建 FloatAbility 主窗口（置顶由 WINDOW_TOPMOST 控制），
-// 图像按窗口尺寸做变换与缩放（核心 capture/pin.zig 的变换与缩放），像素经
-// compositor 的 paint 回调整帧交给交换链；窗口的移动、缩放、显隐与销毁
-// 同样走 host op。
+// 贴图窗：窗口、图像变换、缩放与菜单命令的平台实现。
 //
 
 const std = @import("std");
@@ -36,7 +33,6 @@ extern "c" fn snip_core_pin_edit(frame: types.Rect) bool;
 extern "c" fn snip_core_pin_key(key: u32, modifiers: u32) u32;
 extern "c" fn snip_core_pin_default(top: bool) void;
 extern "c" fn snip_core_pin_ocr(pixels: [*]const u32, width: i32, height: i32) bool;
-extern "c" fn snip_core_pin_label(command: u32, label: *[32]u8) void;
 extern "c" fn snip_core_quick_save_display(display_id: i32, area: ?*const types.Rect) bool;
 extern "c" fn snip_core_is_capturing() bool;
 extern "c" fn snip_core_on_action(action: c_int) void;
@@ -56,20 +52,20 @@ const Op = enum(u8) {
     set_window_topmost = 5,
 };
 
-fn tag(op: Op, slot: usize) ?*anyopaque {
-    const raw = (@as(usize, @intFromEnum(op)) << 8) | (slot + 1);
+fn tag(op: Op, slot: usize, generation: u32) ?*anyopaque {
+    const raw = (@as(usize, generation) << 16) | (@as(usize, @intFromEnum(op)) << 8) | (slot + 1);
     return @ptrFromInt(raw);
 }
 
-const Tag = struct { op: Op, slot: usize };
+const Tag = struct { op: Op, slot: usize, generation: u32 };
 
 fn untag(ctx: ?*anyopaque) ?Tag {
     const raw = @intFromPtr(ctx orelse return null);
     const slot = raw & 0xFF;
     if (slot == 0 or slot > max_pins) return null;
-    const op_raw = raw >> 8;
+    const op_raw = (raw >> 8) & 0xFF;
     if (op_raw == 0 or op_raw > @intFromEnum(Op.set_window_topmost)) return null;
-    return .{ .op = @enumFromInt(@as(u8, @intCast(op_raw))), .slot = slot - 1 };
+    return .{ .op = @enumFromInt(@as(u8, @intCast(op_raw))), .slot = slot - 1, .generation = @intCast(raw >> 16) };
 }
 
 // ---- 贴图表 ---------------------------------------------------------------
@@ -105,12 +101,17 @@ const Pin = struct {
     // 还有一个 setWindowRect 在等答复，以及最近一次发出的目标矩形。
     rect_pending: bool = false,
     rect_sent: types.Rect = .{},
+    // 每次占用槽位递增，用来忽略上次贴图晚到的 host op 答复。
+    generation: u32 = 0,
 };
 
 var pins: [max_pins]?Pin = @splat(null);
+var next_generation: u32 = 0;
 
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
+// 正在覆盖窗里编辑的贴图槽位；确认时替换图像，取消时恢复显示。
+var editing_pin: ?usize = null;
 
 // 托盘菜单显示「显示所有贴图」还是「隐藏所有贴图」。
 pub fn isHidden() bool {
@@ -123,6 +124,7 @@ fn freePin(pin: *Pin) void {
 }
 
 fn dropPin(slot: usize) void {
+    if (editing_pin == slot) editing_pin = null;
     if (pins[slot]) |*pin| freePin(pin);
     pins[slot] = null;
 }
@@ -154,7 +156,8 @@ fn displayFor(index: i32) ?Display {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
         return null;
     }
-    const main = sys.defaultDisplay() orelse return null;
+    const main = state.defaultDisplay();
+    if (main.width <= 0 or main.height <= 0) return null;
     return .{ .id = main.id, .bounds = .{ .left = 0, .top = 0, .right = main.width, .bottom = main.height } };
 }
 
@@ -268,7 +271,7 @@ fn clampCoord(value: f32, limit: usize) usize {
 // ---- host op --------------------------------------------------------------
 
 fn sendCreate(slot: usize, pin: *const Pin) bool {
-    if (!state.sendCreateWindow("pin", pin.display_id, pin.frame, false, pin.topmost, hostReply, tag(.create_window, slot))) {
+    if (!state.sendCreateWindow("pin", pin.display_id, pin.frame, false, pin.topmost, !hidden, hostReply, tag(.create_window, slot, pin.generation))) {
         std.log.err("发出贴图 createWindow 失败", .{});
         return false;
     }
@@ -280,7 +283,7 @@ fn sendRect(slot: usize) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return true;
     if (pin.rect_pending) return true;
-    if (!state.sendWindowRect(pin.window_id, pin.frame, hostReply, tag(.set_window_rect, slot))) {
+    if (!state.sendWindowRect(pin.window_id, pin.frame, hostReply, tag(.set_window_rect, slot, pin.generation))) {
         std.log.err("发出贴图 setWindowRect 失败", .{});
         return false;
     }
@@ -292,7 +295,7 @@ fn sendRect(slot: usize) bool {
 fn sendVisible(slot: usize, visible: bool) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return false;
-    if (!state.sendWindowVisible(pin.window_id, visible, hostReply, tag(.set_window_visible, slot))) {
+    if (!state.sendWindowVisible(pin.window_id, visible, hostReply, tag(.set_window_visible, slot, pin.generation))) {
         std.log.err("发出贴图 setWindowVisible 失败", .{});
         return false;
     }
@@ -302,15 +305,15 @@ fn sendVisible(slot: usize, visible: bool) bool {
 fn sendTopmost(slot: usize, topmost: bool) bool {
     const pin = if (pins[slot]) |*p| p else return false;
     if (pin.window_id == 0) return false;
-    if (!state.sendWindowTopmost(pin.window_id, topmost, hostReply, tag(.set_window_topmost, slot))) {
+    if (!state.sendWindowTopmost(pin.window_id, topmost, hostReply, tag(.set_window_topmost, slot, pin.generation))) {
         std.log.err("发出贴图 setWindowTopmost 失败", .{});
         return false;
     }
     return true;
 }
 
-fn sendDestroy(slot: usize, window_id: u32) bool {
-    if (!state.sendDestroyWindow(window_id, hostReply, tag(.destroy_window, slot))) {
+fn sendDestroy(slot: usize, window_id: u32, generation: u32) bool {
+    if (!state.sendDestroyWindow(window_id, hostReply, tag(.destroy_window, slot, generation))) {
         std.log.err("发出贴图 destroyWindow 失败", .{});
         return false;
     }
@@ -328,10 +331,17 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         std.log.err("贴图请求的上下文无效", .{});
         return;
     };
-    const pin = if (pins[t.slot]) |*p| p else {
-        std.log.debug("贴图 {d} 已经关闭，{s} 的答复被忽略", .{ t.slot, @tagName(t.op) });
+    const maybe_pin = if (t.slot < max_pins) pins[t.slot] else null;
+    if (maybe_pin == null or maybe_pin.?.generation != t.generation) {
+        if (t.op == .create_window and ok) {
+            if (state.replyWindowId(json)) |window_id| {
+                std.log.warn("贴图 {d} 的旧建窗答复晚到，销毁窗口 {d}", .{ t.slot, window_id });
+                _ = state.sendDestroyWindow(window_id, null, null);
+            }
+        }
         return;
-    };
+    }
+    const pin = if (pins[t.slot]) |*p| p else return;
     switch (t.op) {
         .create_window => {
             if (!ok) {
@@ -346,7 +356,6 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
             };
             pin.window_id = window_id;
             pin.visible = !hidden;
-            if (hidden) _ = sendVisible(t.slot, false);
             std.log.info("贴图窗已创建 windowId={d}，窗口矩形 [{d},{d},{d},{d}]，缩放 {d}%", .{
                 pin.window_id, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom, @as(i32, @intFromFloat(@round(pin.zoom * 100.0))),
             });
@@ -370,6 +379,20 @@ fn hostReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 
 // ---- 钩子 -----------------------------------------------------------------
 
+fn copyImage(pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32) ?[]u32 {
+    const count: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
+    const image = allocator.alloc(u32, count) catch {
+        std.log.err("分配贴图图像 {d} 像素失败", .{count});
+        return null;
+    };
+    const w: usize = @intCast(width);
+    for (0..@intCast(height)) |y| {
+        const src = pixels_bgra + y * @as(usize, @intCast(stride_pixels));
+        @memcpy(image[y * w ..][0..w], src[0..w]);
+    }
+    return image;
+}
+
 // 新建一个贴图窗：拷贝图像，按给定位置与窗口矩形建窗，surface 交来后出第一帧。
 pub fn pinCreate(
     _: ?*anyopaque,
@@ -384,6 +407,29 @@ pub fn pinCreate(
         std.log.err("贴图图像尺寸不合法：{d}x{d}，stride {d}", .{ width, height, stride_pixels });
         return false;
     }
+    if (editing_pin) |edit_slot| {
+        const pin = if (pins[edit_slot]) |*p| p else return false;
+        const display = displayFor(display_index) orelse return false;
+        if (display.id != pin.display_id) {
+            std.log.err("贴图 {d} 编辑结果来自屏幕 {d}，原图在屏幕 {d}", .{ edit_slot, display.id, pin.display_id });
+            return false;
+        }
+        if (width != pin.width or height != pin.height) {
+            std.log.err("贴图 {d} 编辑结果 {d}x{d} 与原图 {d}x{d} 不一致", .{ edit_slot, width, height, pin.width, pin.height });
+            return false;
+        }
+        const image = copyImage(pixels_bgra, width, height, stride_pixels) orelse return false;
+        allocator.free(pin.image);
+        pin.image = image;
+        editing_pin = null;
+        pin.visible = !hidden;
+        if (pin.visible) {
+            _ = sendVisible(edit_slot, true);
+            refreshSlot(edit_slot);
+        }
+        std.log.info("贴图 {d} 编辑结果已写回原贴图", .{edit_slot});
+        return true;
+    }
     const slot = for (&pins, 0..) |*entry, i| {
         if (entry.* == null) break i;
     } else {
@@ -391,16 +437,9 @@ pub fn pinCreate(
         return false;
     };
     const display = displayFor(display_index) orelse return false;
-    const count: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
-    const image = allocator.alloc(u32, count) catch {
-        std.log.err("分配贴图图像 {d} 像素失败", .{count});
-        return false;
-    };
-    const w: usize = @intCast(width);
-    for (0..@intCast(height)) |y| {
-        const src = pixels_bgra + y * @as(usize, @intCast(stride_pixels));
-        @memcpy(image[y * w ..][0..w], src[0..w]);
-    }
+    const image = copyImage(pixels_bgra, width, height, stride_pixels) orelse return false;
+    next_generation +%= 1;
+    if (next_generation == 0) next_generation = 1;
     var pin = Pin{
         .display_id = display.id,
         .display_bounds = display.bounds,
@@ -410,6 +449,7 @@ pub fn pinCreate(
         .width = width,
         .height = height,
         .topmost = sys.settings().pin_top,
+        .generation = next_generation,
     };
     // 比选区还高（长截图贴上来的情况）或超出屏幕时先缩小到能放下。
     var zoom: f32 = 1.0;
@@ -465,98 +505,62 @@ pub fn pinCloseAll(_: ?*anyopaque) callconv(.c) void {
     var closed: usize = 0;
     for (&pins, 0..) |*entry, slot| {
         const pin = entry.* orelse continue;
-        if (pin.window_id != 0) _ = sendDestroy(slot, pin.window_id);
+        if (pin.window_id != 0) _ = sendDestroy(slot, pin.window_id, pin.generation);
         dropPin(slot);
         closed += 1;
     }
     hidden = false;
+    editing_pin = null;
     std.log.info("已关闭 {d} 个贴图窗", .{closed});
-}
-
-// 贴图编辑器（覆盖窗里编辑贴图）跟着拖动走：移动该屏的覆盖窗。
-pub fn pinMoveEditor(_: ?*anyopaque, dx: i32, dy: i32) callconv(.c) bool {
-    const display_index = activeDisplayIndex() orelse {
-        std.log.err("贴图编辑：没有正在抓取的显示，无法移动覆盖窗", .{});
-        return false;
-    };
-    const slot = state.displayInfo(@intCast(display_index)) orelse {
-        std.log.err("贴图编辑：显示 {d} 没有登记", .{display_index});
-        return false;
-    };
-    if (slot.overlay_window_id == 0) {
-        std.log.err("贴图编辑：显示 {d} 没有覆盖窗编号", .{display_index});
-        return false;
-    }
-    const target = types.Rect{
-        .left = dx,
-        .top = dy,
-        .right = slot.width + dx,
-        .bottom = slot.height + dy,
-    };
-    if (!state.sendWindowRect(slot.overlay_window_id, target, overlayReply, null)) {
-        std.log.err("发出覆盖窗 setWindowRect 失败", .{});
-        return false;
-    }
-    return true;
-}
-
-fn overlayReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
-    if (!ok) std.log.err("移动覆盖窗失败：{s}", .{json});
-}
-
-// 正在抓取的显示序号：核心把显示序号放在贴图编辑的覆盖窗里，这里取活动的那一个。
-fn activeDisplayIndex() ?usize {
-    var found: ?usize = null;
-    for (state.display_infos[0..state.max_session_displays], 0..) |slot, i| {
-        if (slot.width <= 0 or slot.height <= 0) continue;
-        if (slot.overlay_window_id == 0) continue;
-        if (found != null) return null;
-        found = i;
-    }
-    return found;
 }
 
 // 贴剪贴板：图像优先，没有图像时按设置把文字排成卡片。
 pub fn pinClipboard(_: ?*anyopaque, notify_failure: bool) callconv(.c) void {
     const read_image = state.clipboard_read_image orelse {
         std.log.err("贴剪贴板：平台层没有挂上剪贴板读取（state.clipboard_read_image 为空）", .{});
-        if (notify_failure) notifyFailure("剪贴板读取不可用");
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Clipboard access is unavailable")));
         return;
     };
     if (read_image()) |clip| {
         defer allocator.free(clip.pixels);
         if (clip.width <= 0 or clip.height <= 0) {
             std.log.err("贴剪贴板：剪贴板图像的尺寸不合法 {d}x{d}", .{ clip.width, clip.height });
-            if (notify_failure) notifyFailure("剪贴板图像无效");
+            if (notify_failure) notifyFailure(tr(snip_core_translate("Clipboard image is invalid")));
             return;
         }
-        const target = pointerTarget();
+        const target = pointerTarget() orelse {
+            if (notify_failure) notifyFailure(tr(snip_core_translate("Could not create the pin")));
+            return;
+        };
         const left = target.x - @divTrunc(clip.width, 2);
         const top = target.y - @divTrunc(clip.height, 2);
         const frame = types.Rect{ .left = left, .top = top, .right = left + clip.width, .bottom = top + clip.height };
         if (!pinCreate(null, target.display_index, frame, clip.pixels.ptr, clip.width, clip.height, clip.width)) {
             std.log.err("贴剪贴板：创建贴图窗失败", .{});
-            if (notify_failure) notifyFailure("贴图创建失败");
+            if (notify_failure) notifyFailure(tr(snip_core_translate("Could not create the pin")));
         }
         return;
     }
     const read_text = state.clipboard_read_text orelse {
         std.log.err("贴剪贴板：平台层没有挂上剪贴板文本读取（state.clipboard_read_text 为空）", .{});
-        if (notify_failure) notifyFailure("剪贴板读取不可用");
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Clipboard access is unavailable")));
         return;
     };
     const content = read_text() orelse {
         std.log.warn("贴剪贴板：剪贴板里没有可贴的图像或文字", .{});
-        if (notify_failure) notifyFailure("剪贴板里没有可贴的内容");
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Nothing to pin from the clipboard")));
         return;
     };
     defer allocator.free(content);
     if (!sys.settings().pin_text) {
         std.log.warn("贴剪贴板：剪贴板里只有文字（{d} 字节），设置里关掉了文字卡片贴图", .{content.len});
-        if (notify_failure) notifyFailure("剪贴板文字贴图已在设置里关闭");
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Clipboard text pinning is disabled in Preferences")));
         return;
     }
-    const target = pointerTarget();
+    const target = pointerTarget() orelse {
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Could not create the pin")));
+        return;
+    };
     const card = textCard(content, target) orelse {
         std.log.warn("贴剪贴板：文字排不成卡片（{d} 字节）", .{content.len});
         if (notify_failure) notifyFailure(tr(snip_core_translate("Text too long to pin")));
@@ -568,7 +572,7 @@ pub fn pinClipboard(_: ?*anyopaque, notify_failure: bool) callconv(.c) void {
     const frame = types.Rect{ .left = left, .top = top, .right = left + card.width, .bottom = top + card.height };
     if (!pinCreate(null, target.display_index, frame, card.pixels.ptr, card.width, card.height, card.width)) {
         std.log.err("贴剪贴板：创建文字卡片贴图窗失败", .{});
-        if (notify_failure) notifyFailure("贴图创建失败");
+        if (notify_failure) notifyFailure(tr(snip_core_translate("Could not create the pin")));
     }
 }
 
@@ -585,35 +589,27 @@ const PinTarget = struct {
     display_width: i32,
 };
 
-fn pointerTarget() PinTarget {
+fn pointerTarget() ?PinTarget {
+    const pointer = sys.pointerLocation() orelse {
+        std.log.err("剪贴板贴图：取不到指针位置", .{});
+        return null;
+    };
+    const pointer_id: u64 = if (pointer.display_id >= 0) @intCast(pointer.display_id) else 0;
     var display_index: i32 = 0;
-    var x: i32 = 0;
-    var y: i32 = 0;
-    if (sys.pointerLocation()) |pointer| {
-        x = @intFromFloat(@round(pointer.x));
-        y = @intFromFloat(@round(pointer.y));
-        // 指针所在屏幕的系统编号换成显示序号：抓屏登记表里找得到就用它。
-        const pointer_id: u64 = if (pointer.display_id >= 0) @intCast(pointer.display_id) else 0;
-        var found = false;
-        for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
-            if (info.width <= 0 or info.height <= 0) continue;
-            if (info.id != pointer_id) continue;
-            display_index = @intCast(i);
-            found = true;
-            break;
-        }
-        if (!found) std.log.warn("剪贴板贴图：指针在屏幕 {d}，抓屏登记表里没有对应显示，按显示 0 放置", .{pointer.display_id});
+    for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
+        if (info.width <= 0 or info.height <= 0) continue;
+        if (info.id != pointer_id) continue;
+        display_index = @intCast(i);
+        break;
     } else {
-        const main = sys.defaultDisplay() orelse return .{ .display_index = 0, .x = 0, .y = 0, .scale = 1.0, .display_width = 0 };
-        x = @divTrunc(main.width, 2);
-        y = @divTrunc(main.height, 2);
-        std.log.warn("剪贴板贴图：取不到指针位置，放在默认屏幕中心", .{});
+        std.log.err("剪贴板贴图：指针在屏幕 {d}，抓屏登记表里没有对应显示", .{pointer.display_id});
+        return null;
     }
     const bounds = if (displayFor(display_index)) |display| display.bounds else types.Rect{};
     return .{
         .display_index = display_index,
-        .x = x,
-        .y = y,
+        .x = @intFromFloat(@round(pointer.x)),
+        .y = @intFromFloat(@round(pointer.y)),
         .scale = displayDensity(display_index),
         .display_width = bounds.width(),
     };
@@ -624,8 +620,7 @@ fn displayDensity(index: i32) f32 {
     if (state.displayInfo(index)) |info| {
         if (info.scale > 0.0) return info.scale;
     }
-    if (sys.defaultDisplay()) |main| return main.density;
-    return 1.0;
+    return state.defaultDisplay().scale;
 }
 
 // ---- 文字卡片 --------------------------------------------------------------
@@ -746,11 +741,6 @@ pub fn windowHandlers() state.WindowHandlers {
     return .{ .kind = "pin", .pointer = onPointerDispatch, .key = onKeyDispatch, .paint = onPaintDispatch, .closed = onClosed };
 }
 
-// 这个窗口编号是否是某个贴图窗。
-pub fn ownsWindow(target: u32) bool {
-    return findSlotByWindow(target) != null;
-}
-
 // 贴图的指针回调收到的是全局桌面坐标（compositor 按 kind 分发），下面先换算成屏幕局部坐标。
 fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
     const event = types.PointerEvent{
@@ -762,7 +752,7 @@ fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i3
         .modifiers = modifiers,
     };
     onPointer(window, &event);
-    return true;
+    return false;
 }
 
 fn onKeyDispatch(_: []const u8, window: u32, event: *const types.KeyEvent) bool {
@@ -793,10 +783,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
     const at = types.Point{ .x = event.x - pin.display_left, .y = event.y - pin.display_top };
     switch (event.kind) {
         .down => {
-            if (event.button == .right) {
-                std.log.debug("贴图 {d} 的右键菜单还没有接（需要 ArkTS 菜单或自绘菜单）", .{slot});
-                return;
-            }
+            if (event.button == .right) return;
             if (event.button != .left) return;
             const corner = gripAt(pin, at.x - pin.frame.left, at.y - pin.frame.top);
             pin.drag_start = at;
@@ -877,7 +864,7 @@ fn moveTo(slot: usize, target: types.Rect) void {
     const clamped = keepReachable(pin, target);
     if (clamped.equals(pin.frame)) return;
     pin.frame = clamped;
-    // 只挪位置，帧内容随尺寸不变，不必重画。
+    // 只改窗口位置，帧内容不变，不发重画请求。
     _ = sendRect(slot);
 }
 
@@ -899,9 +886,7 @@ fn zoomTo(slot: usize, requested: f32, anchor: types.Point) void {
     }
     pin.zoom = zoom;
     pin.frame = keepReachable(pin, pin.frame);
-    // 窗口矩形与帧内容一起更新。
     _ = sendRect(slot);
-    refreshSlot(slot);
 }
 
 // 键盘：Esc 关闭，空格进入编辑，其他按键交给核心的贴图快捷键表。
@@ -956,7 +941,7 @@ fn runCommand(slot: usize, code: u32) bool {
     }
 }
 
-// 空间键进入编辑：把贴图放进覆盖窗的编辑器，窗口先收起来。
+// 空格键进入编辑：把贴图放进覆盖窗的编辑器，窗口先收起来。
 fn editPin(slot: usize) void {
     const pin = if (pins[slot]) |*p| p else return;
     if (snip_core_is_capturing()) {
@@ -980,14 +965,27 @@ fn editPin(slot: usize) void {
         std.log.err("贴图 {d} 进入编辑失败", .{slot});
         return;
     }
+    editing_pin = slot;
     pin.visible = false;
     _ = sendVisible(slot, false);
+}
+
+// 覆盖窗结束时的编辑收尾：取消编辑就恢复原贴图显示，确认时已由 pinCreate 写回。
+pub fn pinEditEnd() void {
+    const slot = editing_pin orelse return;
+    editing_pin = null;
+    const pin = if (pins[slot]) |*p| p else return;
+    pin.visible = !hidden;
+    if (pin.visible) {
+        _ = sendVisible(slot, true);
+        refreshSlot(slot);
+    }
 }
 
 // 关闭一个贴图：先让 ArkTS 销毁窗口，再释放本地的像素。
 fn closePin(slot: usize) void {
     const pin = pins[slot] orelse return;
-    if (pin.window_id != 0) _ = sendDestroy(slot, pin.window_id);
+    if (pin.window_id != 0) _ = sendDestroy(slot, pin.window_id, pin.generation);
     dropPin(slot);
 }
 
@@ -1048,11 +1046,6 @@ pub fn toggleTopmost(window_id: u32) bool {
     pin.topmost = !pin.topmost;
     _ = sendTopmost(slot, pin.topmost);
     return true;
-}
-
-// 关闭指定窗口的贴图。
-pub fn closeWindow(window_id: u32) void {
-    if (findSlotByWindow(window_id)) |slot| closePin(slot);
 }
 
 // ---- 进程状态 --------------------------------------------------------------
@@ -1118,11 +1111,6 @@ fn recognizePin(window_id: u32) bool {
     std.log.err("贴图 {d} 识别文字：OCR 钩子没有接上（ocr_recognize_async 为空）", .{slot});
     notifyFailure(tr(snip_core_translate("OCR unavailable")));
     return false;
-}
-
-// 贴图菜单里的标签文字走核心的翻译，菜单由 ArkTS 侧绘制。
-pub fn label(code: u32, buffer: *[32]u8) void {
-    snip_core_pin_label(code, buffer);
 }
 
 // 贴图默认置顶的开关写回配置（菜单里的「默认置顶」），之后新建的贴图沿用这个设置。

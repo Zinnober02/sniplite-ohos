@@ -23,8 +23,6 @@ import {
   boolField,
   intField,
   objectListField,
-  optionalBoolField,
-  optionalIntField,
   optionalStringField,
   parseJsonObject,
   rectField,
@@ -35,7 +33,6 @@ import {
   SnipWindow,
   createFloatWindow,
   createWindowFromRequest,
-  defaultDisplayId,
   destroyWindow,
   refreshSettingsTitle,
   setWindowRect,
@@ -132,9 +129,10 @@ function handleNotification(op: string, json: string): void {
     const visible: boolean = boolField(request, 'visible', op);
     // 收回光标时核心给的是空矩形，不需要校验宽高。
     const rect: number[] = visible ? rectField(request, 'rect', op) : [0, 0, 0, 0];
-    // windowId 是可选的：设置窗等指定窗口的输入法节点，省略时按屏幕挑承载页面。
-    const requestedWindow: number | undefined = optionalIntField(request, 'windowId', op);
-    const windowId: number = requestedWindow === undefined ? 0 : requestedWindow;
+    const windowId: number = intField(request, 'windowId', op);
+    if (windowId <= 0) {
+      throw new Error(`${op}.windowId: 必须是正整数`);
+    }
     const caret: ImeRect = { left: rect[0], top: rect[1], right: rect[2], bottom: rect[3] };
     const accepted: boolean = setImeCaret(displayId, visible ? caret : null, windowId);
     if (!accepted) {
@@ -179,8 +177,7 @@ function handleNotification(op: string, json: string): void {
 
 // confirm / chooseColor：只建窗并把 surface 交给 native，界面与结果都由 native 决定。
 async function createDialogWindow(role: string, request: JsonObject, what: string): Promise<SnipWindow> {
-  const requestedDisplay: number | undefined = optionalIntField(request, 'displayId', what);
-  const displayId: number = requestedDisplay === undefined ? defaultDisplayId() : requestedDisplay;
+  const displayId: number = intField(request, 'displayId', what);
   const rect: number[] = rectField(request, 'rect', what);
   return createFloatWindow(role, displayId, rect, false, false, what);
 }

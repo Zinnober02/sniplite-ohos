@@ -1,8 +1,7 @@
 //
 // sys.zig
 //
-// 鸿蒙系统能力中多个文件共用的部分：核心设置快照（snip_settings_t 的布局）、默认屏幕、
-// 可见窗口布局表与指针位置。外部的 C 声明集中在这里，各文件不再各写一份。
+// 鸿蒙系统能力中多个文件共用的部分：核心设置快照、可见窗口布局表与指针位置。
 //
 
 const std = @import("std");
@@ -41,47 +40,6 @@ extern "c" fn snip_core_settings() NativeSettings;
 // 核心当前的设置快照。
 pub fn settings() NativeSettings {
     return snip_core_settings();
-}
-
-// ---- 默认屏幕 --------------------------------------------------------------
-
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayId(display_id: *u64) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayWidth(width: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayHeight(height: *i32) c_int;
-extern "c" fn OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(density: *f32) c_int;
-
-pub const DefaultDisplay = struct {
-    // OH 物理屏编号；主屏的编号就是 0。
-    id: u64,
-    // 物理像素尺寸。
-    width: i32,
-    height: i32,
-    // 逻辑像素到物理像素的倍数。
-    density: f32,
-};
-
-// 默认屏幕（主屏）的编号、物理像素尺寸与像素密度；取不到时返回 null 并写 hilog。
-pub fn defaultDisplay() ?DefaultDisplay {
-    var id: u64 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayId(&id) != 0) {
-        std.log.err("取默认屏幕编号失败", .{});
-        return null;
-    }
-    var width: i32 = 0;
-    var height: i32 = 0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayWidth(&width) != 0 or
-        OH_NativeDisplayManager_GetDefaultDisplayHeight(&height) != 0 or
-        width <= 0 or height <= 0)
-    {
-        std.log.err("取默认屏幕尺寸失败", .{});
-        return null;
-    }
-    var density: f32 = 1.0;
-    if (OH_NativeDisplayManager_GetDefaultDisplayVirtualPixelRatio(&density) != 0 or density <= 0.0) {
-        std.log.warn("取默认屏幕密度失败，按 1.0 算", .{});
-        density = 1.0;
-    }
-    return .{ .id = id, .width = width, .height = height, .density = density };
 }
 
 // ---- 可见窗口布局 ----------------------------------------------------------

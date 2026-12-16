@@ -49,34 +49,17 @@ const O_EXCL: c_int = 0x80;
 const O_TRUNC: c_int = 0x200;
 const EEXIST: c_int = 17;
 
-extern "c" fn open(path: [*:0]const u8, flags: c_int, ...) c_int;
-extern "c" fn write(fd: c_int, buffer: [*]const u8, count: usize) isize;
-extern "c" fn read(fd: c_int, buffer: [*]u8, count: usize) isize;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn unlink(path: [*:0]const u8) c_int;
-extern "c" fn __errno_location() *c_int;
-extern "c" fn time(t: ?*c_long) c_long;
+const clib = @import("clib.zig");
 
-// musl（aarch64）的 struct tm。
-const Tm = extern struct {
-    sec: c_int,
-    min: c_int,
-    hour: c_int,
-    mday: c_int,
-    mon: c_int,
-    year: c_int,
-    wday: c_int,
-    yday: c_int,
-    isdst: c_int,
-    gmtoff: c_long,
-    zone: ?[*:0]const u8,
-};
-
-extern "c" fn localtime_r(timer: *const c_long, result: *Tm) ?*Tm;
-
-fn errno() c_int {
-    return __errno_location().*;
-}
+const Tm = clib.Tm;
+const open = clib.open;
+const write = clib.write;
+const read = clib.read;
+const close = clib.close;
+const unlink = clib.unlink;
+const time = clib.time;
+const localtime_r = clib.localtime_r;
+const errno = clib.errno;
 
 // 一次写满；短写时继续，错误返回 false。
 fn writeAll(fd: c_int, bytes: []const u8) bool {
@@ -450,6 +433,7 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
         return;
     }
     std.log.info("已另存为 {d} 字节: {s}", .{ copied, uri });
+    notify("info", std.mem.span(snip_core_translate("Saved")));
     save_result_ready = true;
     save_result_ok = true;
     save_pending = false;
@@ -460,7 +444,6 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (save_from_pin) {
         save_from_pin = false;
         save_result_ready = false;
-        notify("info", std.mem.span(snip_core_translate("Saved")));
         return;
     }
     const trigger = save_trigger;
@@ -625,7 +608,7 @@ fn pickFolderResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     if (pick_purpose == .config_dir) {
         if (!config.useConfigDirectory(path)) {
             std.log.err("切换配置目录失败: {s}", .{path});
-            notify("error", "配置目录切换失败");
+            notify("error", std.mem.span(snip_core_translate("Could not change the configuration folder. The original file was kept.")));
             return;
         }
         if (on_config_dir_picked) |notify_changed| notify_changed();

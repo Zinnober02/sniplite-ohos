@@ -433,6 +433,7 @@ pub const Platform = extern struct {
     ) callconv(.c) bool = null,
 
     settings_show: ?*const fn (ctx: ?*anyopaque) callconv(.c) void = null,
+    default_hotkey: ?*const fn (ctx: ?*anyopaque, slot: u32, out: *[32]u8) callconv(.c) void = null,
     config_path: ?*const fn (ctx: ?*anyopaque, out_path: [*]u8, out_cap: usize) callconv(.c) usize = null,
     config_read: ?*const fn (path: [*:0]const u8, size: *usize) callconv(.c) ?[*]u8 = null,
     config_replace: ?*const fn (path: [*:0]const u8, utf8: [*]const u8, size: usize) callconv(.c) bool = null,

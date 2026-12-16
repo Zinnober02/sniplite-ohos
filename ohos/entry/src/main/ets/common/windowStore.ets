@@ -11,9 +11,8 @@ import { abilityContext, mainWindowOrNull } from './appState';
 import { label } from './i18n';
 import {
   JsonObject,
+  boolField,
   intField,
-  optionalBoolField,
-  optionalIntField,
   optionalRectField,
   stringField,
 } from './protocol';
@@ -146,9 +145,7 @@ export function registerMainWindow(win: window.Window): SnipWindow {
   return entry;
 }
 
-// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就挂在设置窗上；主窗口启动后一直是最小化的，
-// 不能挂在它上面（选择器不会出现在前台），这时不给窗口，选择器单独打开。
-// 设置窗打开期间刷新它的标题：核心配置写回后语言可能变了，标题要跟着当前语言走。
+// 设置窗打开期间刷新它的标题：核心配置写回后语言可能变了。
 export async function refreshSettingsTitle(what: string): Promise<void> {
   let settings: SnipWindow | null = null;
   for (const entry of windows.values()) {
@@ -181,42 +178,36 @@ export function clearMainWindow(): void {
   }
 }
 
-export function updateMainSurfaceId(windowId: number, surfaceId: string): void {
-  const entry: SnipWindow | undefined = windows.get(windowId);
-  if (entry === undefined) {
-    return;
-  }
-  entry.surfaceId = surfaceId;
-}
-
 // 窗口消失（页面销毁或窗口被系统关掉）时把登记摘掉；主窗口也一样。
 export function forgetWindow(windowId: number): void {
   if (windows.delete(windowId)) {
     hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 从窗口表里移除', windowId);
   }
+  let overlayClosed: boolean = false;
   if (windowId === overlayWindowId) {
     overlayWindow = null;
     overlayWindowId = 0;
+    overlayClosed = true;
+  }
+  if (persistentOverlay !== null && persistentOverlay.windowId === windowId) {
+    persistentOverlay = null;
+    overlayClosed = true;
   }
   if (windowId === overlayHidingId) {
     overlayHidingId = 0;
     releaseOverlayWaiters();
   }
-  if (persistentOverlay !== null && persistentOverlay.windowId === windowId) {
-    persistentOverlay = null;
+  if (overlayClosed) {
+    if (overlayShowTimer >= 0) {
+      clearTimeout(overlayShowTimer);
+      overlayShowTimer = -1;
+    }
+    overlayVisible = false;
+    overlayHidingId = 0;
+    releaseOverlayWaiters();
   }
   surfaceWaiters.delete(windowId);
   earlySurfaces.delete(windowId);
-}
-
-// 默认屏幕：主窗口所在的那块；主窗口还没登记时用 0。
-export function defaultDisplayId(): number {
-  const main: window.Window | null = mainWindowOrNull();
-  if (main === null) {
-    return 0;
-  }
-  const props: window.WindowProperties = main.getWindowProperties();
-  return props.displayId === undefined ? 0 : props.displayId;
 }
 
 // 一块屏幕的物理像素边界。屏幕编号不存在时 display.getDisplayByIdSync 抛 1400003。
@@ -709,22 +700,21 @@ async function createSettingsWindow(displayId: number, rect: number[], what: str
 // createWindow op 的入口：role 任意字符串，overlay 铺满屏幕，其余角色必须带 rect。
 export async function createWindowFromRequest(request: JsonObject, what: string): Promise<SnipWindow> {
   const role: string = stringField(request, 'role', what);
-  const requestedDisplay: number | undefined = optionalIntField(request, 'displayId', what);
-  const displayId: number = requestedDisplay === undefined ? defaultDisplayId() : requestedDisplay;
+  const displayId: number = intField(request, 'displayId', what);
   if (displayId < 0) {
     throw new Error(`${what}.displayId: 必须是非负整数`);
   }
   const rect: number[] | undefined = optionalRectField(request, 'rect', what);
-  const requestedImmersive: boolean | undefined = optionalBoolField(request, 'immersive', what);
-  const immersive: boolean = requestedImmersive === undefined ? role === 'overlay' : requestedImmersive;
-  const topmost: boolean = optionalBoolField(request, 'topmost', what) ?? false;
+  const immersive: boolean = boolField(request, 'immersive', what);
+  const topmost: boolean = boolField(request, 'topmost', what);
+  const visible: boolean = boolField(request, 'visible', what);
   if (role === 'settings') {
     if (rect === undefined) {
       throw new Error(`${what}: role=settings 必须给出 rect`);
     }
     return createSettingsWindow(displayId, rect, what);
   }
-  return createFloatWindow(role, displayId, rect === undefined ? null : rect, immersive, topmost, what);
+  return createFloatWindow(role, displayId, rect === undefined ? null : rect, immersive, topmost, what, !visible);
 }
 
 export async function destroyWindow(windowId: number, what: string): Promise<void> {

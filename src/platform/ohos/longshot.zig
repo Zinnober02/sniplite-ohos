@@ -1,16 +1,14 @@
 //
 // longshot.zig
 //
-// 长截图采集引擎：用 OH_AVScreenCapture 连续抓帧交给核心 stitcher（snip_core_stitch_*），
-// 并向目标窗口注入滚轮（OH_Input_InjectMouseEvent 轴事件）。没有 CONTROL_DEVICE 时先走
-// OH_Input_RequestInjection 的弹窗授权；授权被拒只停自动滚动并写 hilog，手动滚动仍可继续。
-// 工具栏、预览条、导出与退出确认在 longshot_ui.zig；设备验证入口 longProbe 不建窗口。
+// 长截图采集与滚轮注入。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const ui_thread = @import("ui_thread.zig");
+const input_inject = @import("input_inject.zig");
 // 界面（工具栏、预览条、导出与退出确认）在 longshot_ui.zig；本文件只管采集与滚轮注入。
 const longshot_ui = @import("longshot_ui.zig");
 
@@ -113,21 +111,6 @@ extern "c" fn OH_AVBuffer_GetNativeBuffer(buffer: ?*OH_AVBuffer) ?*OH_NativeBuff
 extern "c" fn OH_NativeBuffer_GetConfig(buffer: ?*OH_NativeBuffer, config: *OH_NativeBuffer_Config) void;
 extern "c" fn OH_NativeBuffer_Unreference(buffer: ?*OH_NativeBuffer) i32;
 
-// 输入注入。
-const InputMouseEvent = opaque {};
-const InputInjectAuthorizeCb = *const fn (status: i32) callconv(.c) void;
-
-extern "c" fn OH_Input_CreateMouseEvent() ?*InputMouseEvent;
-extern "c" fn OH_Input_DestroyMouseEvent(event: *?*InputMouseEvent) void;
-extern "c" fn OH_Input_SetMouseEventAction(event: ?*InputMouseEvent, action: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayId(event: ?*InputMouseEvent, display_id: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayX(event: ?*InputMouseEvent, display_x: i32) void;
-extern "c" fn OH_Input_SetMouseEventDisplayY(event: ?*InputMouseEvent, display_y: i32) void;
-extern "c" fn OH_Input_SetMouseEventAxisType(event: ?*InputMouseEvent, axis_type: i32) void;
-extern "c" fn OH_Input_SetMouseEventAxisValue(event: ?*InputMouseEvent, axis_value: f32) void;
-extern "c" fn OH_Input_InjectMouseEvent(event: ?*InputMouseEvent) i32;
-extern "c" fn OH_Input_RequestInjection(callback: InputInjectAuthorizeCb) i32;
-extern "c" fn OH_Input_QueryAuthorizedStatus(status: *i32) i32;
 
 // ---- 常量（与 SDK 头一致）-------------------------------------------------
 
@@ -138,22 +121,14 @@ const video_codec_h264: i32 = 2;
 const buffer_type_video: i32 = 0;
 const pixel_fmt_rgba_8888: i32 = 12;
 const pixel_fmt_bgra_8888: i32 = 20;
-const mouse_action_axis_begin: i32 = 4;
-const mouse_action_axis_update: i32 = 5;
-const mouse_action_axis_end: i32 = 6;
-const mouse_axis_scroll_vertical: i32 = 0;
-// Input_InjectionStatus
-const injection_unauthorized: i32 = 0;
-const injection_authorizing: i32 = 1;
-const injection_authorized: i32 = 2;
-// Input_Result
-const input_permission_denied: i32 = 201;
-const input_injection_authorizing: i32 = 3900005;
-const input_injection_frequent: i32 = 3900006;
-const input_injection_authorized: i32 = 3900007;
-const input_injection_authorized_others: i32 = 3900008;
-// 一个滚轮刻度 15 度；向后滚动（页面向下）取正值。
-const wheel_notch_degrees: f32 = 15.0;
+const injection_unauthorized = input_inject.injection_unauthorized;
+const injection_authorizing = input_inject.injection_authorizing;
+const injection_authorized = input_inject.injection_authorized;
+const input_injection_authorizing = input_inject.input_injection_authorizing;
+const input_injection_frequent = input_inject.input_injection_frequent;
+const input_injection_authorized = input_inject.input_injection_authorized;
+const input_injection_authorized_others = input_inject.input_injection_authorized_others;
+const input_permission_denied = input_inject.input_permission_denied;
 
 // 自动滚动周期与其它平台一致；连续两次没有新增行就停止自动滚动。
 const scroll_interval_ms: f64 = 650.0;
@@ -180,14 +155,6 @@ pub const Listener = struct {
     // 注入授权被拒或不可用，自动滚动停止。
     onInjectionDenied: ?*const fn (ctx: ?*anyopaque) void = null,
 };
-const Timespec = extern struct { sec: i64, nsec: i64 };
-extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
-
-// 单调时钟统一走 state.monotonicMs，这里只留休眠。
-fn sleepMs(ms: u64) void {
-    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = nanosleep(&req, null);
-}
 
 // ---- 会话状态 --------------------------------------------------------------
 
@@ -392,34 +359,9 @@ fn feedFrame(frame: *Frame) void {
 
 // 注入一次滚轮：一条 begin/update/end 轴序列，每个刻度 15 度，向下滚动为正。
 fn injectWheel(notches: u32) i32 {
-    var event: ?*InputMouseEvent = OH_Input_CreateMouseEvent() orelse {
-        std.log.err("OH_Input_CreateMouseEvent 返回空", .{});
-        return -1;
-    };
-    defer OH_Input_DestroyMouseEvent(&event);
     const center_x = session.region.left + @divTrunc(session.region.width(), 2);
     const center_y = session.region.top + @divTrunc(session.region.height(), 2);
-    OH_Input_SetMouseEventDisplayId(event, @intCast(session.display_id));
-    OH_Input_SetMouseEventDisplayX(event, center_x);
-    OH_Input_SetMouseEventDisplayY(event, center_y);
-    OH_Input_SetMouseEventAxisType(event, mouse_axis_scroll_vertical);
-    OH_Input_SetMouseEventAction(event, mouse_action_axis_begin);
-    OH_Input_SetMouseEventAxisValue(event, wheel_notch_degrees);
-    var ret = OH_Input_InjectMouseEvent(event);
-    if (ret != 0) return ret;
-    var i: u32 = 1;
-    while (i < notches) : (i += 1) {
-        OH_Input_SetMouseEventAction(event, mouse_action_axis_update);
-        OH_Input_SetMouseEventAxisValue(event, wheel_notch_degrees);
-        ret = OH_Input_InjectMouseEvent(event);
-        if (ret != 0) {
-            OH_Input_SetMouseEventAction(event, mouse_action_axis_end);
-            _ = OH_Input_InjectMouseEvent(event);
-            return ret;
-        }
-    }
-    OH_Input_SetMouseEventAction(event, mouse_action_axis_end);
-    return OH_Input_InjectMouseEvent(event);
+    return input_inject.scrollWheel(@intCast(session.display_id), center_x, center_y, notches);
 }
 
 fn injectionAuthorizedCallback(status: i32) callconv(.c) void {
@@ -447,7 +389,7 @@ fn injectionUnavailable(reason: []const u8) void {
 // 没有授权也没有 CONTROL_DEVICE 时申请弹窗授权。
 fn requestInjection() void {
     session.inject_requested = true;
-    const ret = OH_Input_RequestInjection(injectionAuthorizedCallback);
+    const ret = input_inject.requestInjection(injectionAuthorizedCallback);
     switch (ret) {
         0 => std.log.info("已弹出注入授权弹窗，等待用户确认", .{}),
         input_injection_authorized => {
@@ -479,7 +421,7 @@ fn requestInjection() void {
 fn tickAuthorization() void {
     if (session.inject_requested) return;
     var status: i32 = injection_unauthorized;
-    const qret = OH_Input_QueryAuthorizedStatus(&status);
+    const qret = input_inject.queryAuthorizedStatus(&status);
     if (qret == 0) {
         switch (status) {
             injection_authorized => {

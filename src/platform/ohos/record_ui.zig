@@ -1,15 +1,19 @@
 //
 // record_ui.zig
 //
-// 录屏控制条的宿主侧实现：窗口生命周期、布局、绘制、输入与状态机驱动。
-// 布局、文案与按钮命中全部交给核心（snip_core_record_*），控制条像素由 compositor 的
-// 整窗口送显接口提交（经 state.record_handlers / state.record_refresh 解耦）。
-// 窗口由 shell（T4）的 createWindow(role=record) 创建；采集、编码与保存在 record.zig。
+// 录屏控制条：窗口、布局、绘制、输入与状态驱动。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+const clib = @import("clib.zig");
+
+extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
+
+fn tr(english: [*:0]const u8) []const u8 {
+    return std.mem.span(snip_core_translate(english));
+}
 const ui_thread = @import("ui_thread.zig");
 const record = @import("record.zig");
 
@@ -73,23 +77,14 @@ extern "c" fn snip_core_record_audio(bar: *RecordBar, active: i32, interrupted: 
 
 // ---- libc ------------------------------------------------------------------
 
-extern "c" fn open(path: [*:0]const u8, flags: c_int, mode: c_uint) c_int;
-extern "c" fn close(fd: c_int) c_int;
-extern "c" fn read(fd: c_int, buf: [*]u8, len: usize) isize;
-extern "c" fn write(fd: c_int, buf: [*]const u8, len: usize) isize;
-extern "c" fn nanosleep(req: *const Timespec, rem: ?*Timespec) c_int;
-
+const open = clib.open;
+const close = clib.close;
+const read = clib.read;
+const write = clib.write;
 const o_rdonly: c_int = 0;
-const Timespec = extern struct { sec: i64, nsec: i64 };
 
-// 单调时钟统一走 state.monotonicMs。
 fn nowMsU64() u64 {
     return @intFromFloat(state.monotonicMs());
-}
-
-fn sleepMs(ms: u64) void {
-    const req = Timespec{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) };
-    _ = nanosleep(&req, null);
 }
 
 // ---- 常量（与 include/snip_core.h 一致）------------------------------------
@@ -158,7 +153,7 @@ fn postTick(gen: u32) void {
 
 fn tickerThread(gen: u32) void {
     while (ui_generation.load(.acquire) == gen) {
-        sleepMs(100);
+        state.sleepMs(100);
         if (ui_generation.load(.acquire) != gen) break;
         postTick(gen);
     }
@@ -174,8 +169,12 @@ fn handleTick(data: ?*anyopaque) callconv(.c) void {
 
 // ---- 宿主 op ---------------------------------------------------------------
 
+fn windowRequestTag() ?*anyopaque {
+    return @ptrFromInt((@as(usize, ui.gen) << 8) | 1);
+}
+
 fn hostCreateWindow() bool {
-    if (!state.sendCreateWindow("record", ui.display_id, ui.window_rect, false, true, onWindowCreated, null)) {
+    if (!state.sendCreateWindow("record", ui.display_id, ui.window_rect, false, true, true, onWindowCreated, windowRequestTag())) {
         std.log.err("调用宿主 op createWindow 失败", .{});
         return false;
     }
@@ -183,17 +182,26 @@ fn hostCreateWindow() bool {
 }
 
 fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
-    _ = ctx;
-    if (!ui.active) return;
+    const raw = @intFromPtr(ctx orelse return);
+    const generation: u32 = @intCast(raw >> 8);
+    if (!ui.active or generation != ui.gen) {
+        if (ok) {
+            if (state.replyWindowId(json)) |window_id| {
+                std.log.warn("录屏旧建窗答复晚到，销毁窗口 {d}", .{window_id});
+                _ = state.sendDestroyWindow(window_id, null, null);
+            }
+        }
+        return;
+    }
     if (!ok) {
         std.log.err("createWindow 失败：{s}", .{json});
-        notifyError("无法创建录屏控制条窗口");
+        notifyError(tr(snip_core_translate("Could not create the recording bar window")));
         cleanupUi();
         return;
     }
     const window_id = state.replyWindowId(json) orelse {
         std.log.err("createWindow 返回的 windowId 无法解析：{s}", .{json});
-        notifyError("录屏控制条窗口编号无效");
+        notifyError(tr(snip_core_translate("Recording bar window ID is invalid")));
         cleanupUi();
         return;
     };
@@ -265,7 +273,7 @@ fn refresh() void {
     }
 }
 
-// ---- state.record_handlers 的实现（由 compositor / input 调用）--------------
+// ---- 窗口处理器的实现 --------------------------------------------------------
 
 fn paintHandler(width: i32, height: i32, pixels: [*]u32) callconv(.c) bool {
     if (!ui.active) return false;
@@ -341,7 +349,7 @@ fn performAction(control: i32) void {
         fx_ignore => return,
         fx_layout => {
             if (!computeBarSize()) {
-                notifyError("录屏控制条布局失败");
+                notifyError(tr(snip_core_translate("Could not lay out the recording bar")));
                 cleanupUi();
                 return;
             }
@@ -383,7 +391,7 @@ fn startRecording() void {
     const bitrate = snip_core_record_bitrate(&ui.bar);
     if (!record.startCapture(as_gif, ui.bar.fps, bitrate)) {
         std.log.err("录屏启动失败", .{});
-        notifyError("录屏启动失败");
+        notifyError(tr(snip_core_translate("Could not start recording")));
         cleanupUi();
         return;
     }
@@ -447,7 +455,7 @@ fn onSavePathResult(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         return;
     };
     const src_path = copy.path[0..copy.len :0];
-    const src_fd = open(src_path.ptr, o_rdonly, 0);
+    const src_fd = open(src_path.ptr, o_rdonly, @as(c_uint, 0));
     if (src_fd < 0) {
         std.log.err("打开待另存文件失败 {s}", .{copy.path[0..copy.len]});
         _ = close(fd);
@@ -543,7 +551,7 @@ fn recordFinished(_: ?*anyopaque, ok: bool, path: [*:0]const u8) callconv(.c) vo
         std.log.info("录屏已保存：{s}", .{path});
         if (requestSaveCopy(std.mem.span(path))) return;
     } else if (!ui.discard_requested) {
-        hostNotify("录制失败", "error");
+        hostNotify(tr(snip_core_translate("Recording failed")), "error");
         std.log.err("录屏保存失败", .{});
     }
     cleanupUi();
@@ -552,14 +560,13 @@ fn recordFinished(_: ?*anyopaque, ok: bool, path: [*:0]const u8) callconv(.c) vo
 fn recordFailed(_: ?*anyopaque, message: [*:0]const u8) callconv(.c) void {
     if (!ui.active) return;
     std.log.err("录屏失败：{s}", .{std.mem.span(message)});
-    notifyError("录屏失败");
+    notifyError(tr(snip_core_translate("Recording failed")));
     cleanupUi();
 }
 
 fn cleanupUi() void {
     if (!ui.active) return;
     ui.active = false;
-    state.record_handlers = null;
     const gen = ui_generation.load(.acquire);
     ui_generation.store(gen +% 1, .release);
     if (ui.ticker) |thread| {
@@ -642,7 +649,6 @@ fn beginSession(display_index: i32, region: types.Rect, as_gif: bool) bool {
         return false;
     };
     ui.ticker = thread;
-    state.record_handlers = .{ .paint = paintHandler, .pointer = pointerHandler, .key = keyHandler };
     if (!hostCreateWindow()) {
         cleanupUi();
         return false;
@@ -657,9 +663,34 @@ fn beginSession(display_index: i32, region: types.Rect, as_gif: bool) bool {
 
 // 关闭进程时释放控制条窗口与会话（platform.stop 调用）。
 pub fn shutdown() void {
-    if (ui.active) {
-        cleanupUi();
-        return;
-    }
-    state.record_handlers = null;
+    if (ui.active) cleanupUi();
+}
+
+fn pointerDispatch(_: []const u8, _: u32, phase: types.PointerKind, x: i32, y: i32, _: types.Button, _: f32, _: u32) bool {
+    return pointerHandler(phase, x, y);
+}
+
+fn keyDispatch(_: []const u8, _: u32, event: *const types.KeyEvent) bool {
+    return keyHandler(event.key, event.is_down, event.modifiers);
+}
+
+fn paintDispatch(_: []const u8, _: u32, width: i32, height: i32, pixels: [*]u32) bool {
+    return paintHandler(width, height, pixels);
+}
+
+fn closedDispatch(_: []const u8, window: u32) void {
+    if (!ui.active or window != ui.window_id) return;
+    ui.window_id = 0;
+    notifyError(tr(snip_core_translate("Recording bar window was closed; recording was cancelled")));
+    cleanupUi();
+}
+
+pub fn windowHandlers() state.WindowHandlers {
+    return .{
+        .kind = "record",
+        .pointer = pointerDispatch,
+        .key = keyDispatch,
+        .paint = paintDispatch,
+        .closed = closedDispatch,
+    };
 }

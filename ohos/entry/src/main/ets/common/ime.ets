@@ -33,45 +33,14 @@ export function unregisterImeTarget(windowId: number): void {
   targets = kept;
 }
 
-// 一个屏幕上的承载节点：优先 overlay（标注的输入发生在那），否则取窗口编号最大的那个。
-function chooseTarget(displayId: number): ImeTarget | null {
-  let chosen: ImeTarget | null = null;
-  for (let index = 0; index < targets.length; index++) {
-    const candidate: ImeTarget = targets[index];
-    if (candidate.displayId !== displayId) {
-      continue;
-    }
-    if (chosen === null) {
-      chosen = candidate;
-      continue;
-    }
-    const candidateIsOverlay: boolean = candidate.kind === 'overlay';
-    const chosenIsOverlay: boolean = chosen.kind === 'overlay';
-    if (candidateIsOverlay && !chosenIsOverlay) {
-      chosen = candidate;
-      continue;
-    }
-    if (candidateIsOverlay === chosenIsOverlay && candidate.windowId > chosen.windowId) {
-      chosen = candidate;
-    }
-  }
-  return chosen;
-}
-
-// 把光标交给某个屏幕上的承载节点；同一个屏幕上其余节点收回焦点。没有承载节点返回 false。
-// windowId 大于 0 时只认那个窗口的承载节点（设置窗等指定窗口的输入法）；0 表示按屏幕挑。
+// 把光标交给指定窗口的承载节点；同一个屏幕上其余节点收回焦点。
 export function setImeCaret(displayId: number, rect: ImeRect | null, windowId: number): boolean {
   let chosen: ImeTarget | null = null;
-  if (windowId > 0) {
-    for (let index = 0; index < targets.length; index++) {
-      if (targets[index].windowId === windowId) {
-        chosen = targets[index];
-        break;
-      }
+  for (let index = 0; index < targets.length; index++) {
+    if (targets[index].windowId === windowId) {
+      chosen = targets[index];
+      break;
     }
-  }
-  if (chosen === null) {
-    chosen = chooseTarget(displayId);
   }
   if (chosen === null) {
     return false;

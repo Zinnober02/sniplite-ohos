@@ -53,7 +53,7 @@ export function uiContext(): UIContext {
   return ui;
 }
 
-// 设置窗是独立 Ability 的窗口，有它自己的 UIContext；光标样式要设到指针所在的窗口上。
+// 设置窗有独立的 UIContext，光标样式优先设在设置窗上。
 let settingsUi: UIContext | null = null;
 
 export function setSettingsUiContext(value: UIContext | null): void {
@@ -69,13 +69,13 @@ export function cursorUiContext(): UIContext | null {
 export type ActionSink = (command: number) => void;
 
 let actionSink: ActionSink | null = null;
-let pendingAction: number = 0;
+let pendingAction: number | null = null;
 
 export function setActionSink(sink: ActionSink): void {
   actionSink = sink;
-  if (pendingAction !== 0) {
+  if (pendingAction !== null) {
     const pending: number = pendingAction;
-    pendingAction = 0;
+    pendingAction = null;
     hilog.info(LOG_DOMAIN, LOG_TAG, '派发延后的托盘动作 %{public}d', pending);
     sink(pending);
   }

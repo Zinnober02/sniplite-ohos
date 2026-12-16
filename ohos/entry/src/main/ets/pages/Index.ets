@@ -27,7 +27,6 @@ import {
   prepareOverlayWindow,
   refreshSettingsTitle,
   registerMainWindow,
-  updateMainSurfaceId,
 } from '../common/windowStore';
 
 // 系统语言与深浅色切换后同步给核心，并刷新托盘菜单与设置窗标题。
@@ -63,6 +62,7 @@ struct Index {
   private surfaceId: string = '';
   private attached: boolean = false;
   private coreStarted: boolean = false;
+  private startupDone: boolean = false;
   private appContext: common.ApplicationContext | null = null;
   private environmentId: number = -1;
 
@@ -144,10 +144,18 @@ struct Index {
       hilog.info(LOG_DOMAIN, LOG_TAG, '启动时抓屏权限结果：%{public}s', captureGranted ? '已授予' : '未授予');
     }
     this.hideMainWindow();
+    this.startupDone = true;
     if (captureGranted && sniplite.startupCapture()) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '设置页：启动后立刻截图已派发');
     }
     this.showStartupToast(captureGranted);
+  }
+
+  // 页面再次显示（从任务栏或托盘恢复主窗口）时重新最小化。
+  onPageShow(): void {
+    if (this.coreStarted && this.startupDone) {
+      this.hideMainWindow();
+    }
   }
 
   // 主窗口只是 native 渲染的宿主：启动后收起来，常驻的是托盘图标与全局快捷键。
@@ -192,7 +200,6 @@ struct Index {
       return;
     }
     this.attached = true;
-    updateMainSurfaceId(this.windowId, this.surfaceId);
     const bound: boolean = sniplite.setNode(this.surfaceId, this.nodeContent);
     hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 setNode(surface=%{public}s) → %{public}s',
       this.surfaceId, bound ? 'true' : 'false');

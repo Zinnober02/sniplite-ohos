@@ -1,16 +1,18 @@
 //
 // longshot_ui.zig
 //
-// 长截图界面：经 host op createWindow(role=long) 让 ArkTS 建工具栏与预览条两个 FloatAbility 主窗口，
-// 工具栏的布局、文案与按钮命中、预览条的缩放都由核心给出（snip_core_stitch_bar、
-// snip_core_stitch_preview），像素由 compositor 在 kind=long 的 paint 回调里取走；
-// 导出与另存为走 snip_core_stitch_finish，退出确认沿用 dialogs.zig 的两阶段流程，
-// 另存为对话框的结果经 image.zig 的保存回调回来。采集、滚轮注入与自动滚动在 longshot.zig。
+// 长截图界面：工具栏与预览条窗口、导出、另存为与退出确认。
 //
 
 const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
+
+extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
+
+fn tr(english: [*:0]const u8) []const u8 {
+    return std.mem.span(snip_core_translate(english));
+}
 const ui_thread = @import("ui_thread.zig");
 const dialogs = @import("dialogs.zig");
 const image = @import("image.zig");
@@ -129,16 +131,20 @@ comptime {
 
 const CreateTarget = enum(u8) { toolbar = 1, preview = 2 };
 
-fn tagOf(target: CreateTarget) ?*anyopaque {
-    return @ptrFromInt(@intFromEnum(target));
+fn tagOf(target: CreateTarget, generation: u32) ?*anyopaque {
+    return @ptrFromInt((@as(usize, generation) << 8) | @intFromEnum(target));
 }
 
-fn targetOf(ctx: ?*anyopaque) ?CreateTarget {
-    return switch (@intFromPtr(ctx orelse return null)) {
+const CreateTag = struct { target: CreateTarget, generation: u32 };
+
+fn decodeTag(ctx: ?*anyopaque) ?CreateTag {
+    const raw = @intFromPtr(ctx orelse return null);
+    const target: CreateTarget = switch (raw & 0xFF) {
         @intFromEnum(CreateTarget.toolbar) => .toolbar,
         @intFromEnum(CreateTarget.preview) => .preview,
-        else => null,
+        else => return null,
     };
+    return .{ .target = target, .generation = @intCast(raw >> 8) };
 }
 
 fn notify(level: []const u8, message: []const u8) void {
@@ -151,7 +157,7 @@ fn destroyWindow(window_id: u32) void {
 }
 
 fn createWindow(target: CreateTarget, rect: types.Rect) bool {
-    if (!state.sendCreateWindow(window_role, ui.display_id, rect, false, true, onWindowCreated, tagOf(target))) {
+    if (!state.sendCreateWindow(window_role, ui.display_id, rect, false, true, true, onWindowCreated, tagOf(target, ui.gen))) {
         std.log.err("调用宿主 op createWindow 失败（target={d}）", .{@intFromEnum(target)});
         return false;
     }
@@ -159,18 +165,24 @@ fn createWindow(target: CreateTarget, rect: types.Rect) bool {
 }
 
 fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
-    const target = targetOf(ctx) orelse {
+    const tag = decodeTag(ctx) orelse {
         std.log.err("长截图建窗的请求上下文无效", .{});
         return;
     };
-    if (!ui.active) {
-        std.log.warn("长截图会话已经结束，建窗结果被忽略", .{});
+    if (!ui.active or tag.generation != ui.gen) {
+        if (ok) {
+            if (state.replyWindowId(json)) |window_id| {
+                std.log.warn("长截图旧建窗答复晚到，销毁窗口 {d}", .{window_id});
+                destroyWindow(window_id);
+            }
+        }
         return;
     }
+    const target = tag.target;
     if (!ok) {
         std.log.err("创建长截图窗口失败（{s}）：{s}", .{ @tagName(target), json });
         if (target == .toolbar) {
-            abortSession("无法创建长截图工具栏窗口");
+            abortSession(tr(snip_core_translate("Could not create the scrolling capture bar window")));
         } else {
             // 预览条可缺省：没有它仍然能滚动、复制与保存。
             std.log.warn("长截图预览条没有建出来，只保留工具栏", .{});
@@ -178,7 +190,7 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         return;
     }
     const window_id = state.replyWindowId(json) orelse {
-        if (target == .toolbar) abortSession("长截图工具栏窗口编号无效");
+        if (target == .toolbar) abortSession(tr(snip_core_translate("Scrolling capture bar window ID is invalid")));
         return;
     };
     switch (target) {
@@ -552,7 +564,7 @@ fn onSaveDone(ok: bool, _: ?*anyopaque) void {
 
 // ---- 退出与收尾 ------------------------------------------------------------
 
-// 退出：先问核心能不能离开，核心要确认时由 dialogs.zig 弹确认窗口，结果在 onConfirmDone 结算。
+// 退出：需要确认时由 dialogs.zig 弹窗，结果在 onConfirmDone 结算。
 fn leaveSession(source: types.ExitSource) void {
     if (!ui.active or ui.busy) return;
     ui.busy = true;
@@ -624,22 +636,22 @@ fn onStitchStarted(_: ?*anyopaque, width: i32, height: i32) void {
     if (!ui.active) return;
     std.log.info("长截图开始拼接 {d}x{d}，准备工具栏", .{ width, height });
     if (!syncBar()) {
-        abortSession("长截图工具栏布局失败");
+        abortSession(tr(snip_core_translate("Could not lay out the scrolling capture bar")));
         return;
     }
     if (ui.bar.width <= 0 or ui.bar.height <= 0) {
         std.log.err("核心给出的工具栏尺寸非法 {d}x{d}", .{ ui.bar.width, ui.bar.height });
-        abortSession("长截图工具栏布局失败");
+        abortSession(tr(snip_core_translate("Could not lay out the scrolling capture bar")));
         return;
     }
     placeWindows();
     ui.seen = ui.bar;
     if (!startTicker()) {
-        abortSession("长截图界面无法重画");
+        abortSession(tr(snip_core_translate("Could not redraw the scrolling capture interface")));
         return;
     }
     if (!createWindow(.toolbar, ui.toolbar_rect)) {
-        abortSession("无法创建长截图工具栏窗口");
+        abortSession(tr(snip_core_translate("Could not create the scrolling capture bar window")));
         return;
     }
     if (!ui.preview_rect.is_empty()) {
