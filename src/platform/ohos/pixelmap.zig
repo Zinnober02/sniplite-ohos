@@ -24,22 +24,18 @@ extern "c" fn OH_PixelmapNative_ReadPixels(pixelmap: ?*anyopaque, dest: [*]u8, s
 pub const Image = struct { pixels: []u32, width: i32, height: i32 };
 
 fn normalize(value: u32, swap_channels: bool, force_opaque: bool, unpremul: bool) u32 {
-    var red = value & 0xFF;
-    const green = (value >> 8) & 0xFF;
-    var blue = (value >> 16) & 0xFF;
+    // 输入按内存字节序解释：RGBA_8888 的最低字节是红，BGRA_8888 的最低字节是蓝。
+    var red = if (swap_channels) value & 0xFF else (value >> 16) & 0xFF;
+    var green = (value >> 8) & 0xFF;
+    var blue = if (swap_channels) (value >> 16) & 0xFF else value & 0xFF;
     var alpha = (value >> 24) & 0xFF;
-    if (swap_channels) {
-        const temp = red;
-        red = blue;
-        blue = temp;
-    }
     if (force_opaque) alpha = 255;
     if (unpremul and alpha != 255 and alpha != 0) {
         red = (red * alpha + 127) / 255;
+        green = (green * alpha + 127) / 255;
         blue = (blue * alpha + 127) / 255;
     }
-    const green_out = if (unpremul and alpha != 255 and alpha != 0) (green * alpha + 127) / 255 else green;
-    return (alpha << 24) | (red << 16) | (green_out << 8) | blue;
+    return (alpha << 24) | (red << 16) | (green << 8) | blue;
 }
 
 // 读出一张 BGRA 图像；调用方负责释放 pixels。
