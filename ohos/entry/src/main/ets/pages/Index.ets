@@ -15,7 +15,7 @@ import {
   uiContext,
 } from '../common/appState';
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
-import { ensureScreenCapturePermission } from '../common/permission';
+import { ensureScreenCapturePermission, screenCaptureGranted } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { unregisterAllHotkeys } from '../common/hotkeys';
 import { activatePersistedGrants } from '../common/pickers';
@@ -107,9 +107,14 @@ struct Index {
     });
   }
 
-  // 启动顺序：先申请 CUSTOM_SCREEN_CAPTURE（没有就弹权限窗口），再最小化主窗口，最后给一条启动提示。
+  // 启动顺序：抓屏权限还没授予时，入口 Ability 让常驻主窗口可见地启动，这里在可见窗口上申请权限；
+  // 已经有权限就直接收起主窗口。最后给一条启动提示。
   private async finishStartup(context: common.UIAbilityContext): Promise<void> {
-    const captureGranted: boolean = await ensureScreenCapturePermission(context);
+    let captureGranted: boolean = screenCaptureGranted();
+    if (!captureGranted) {
+      captureGranted = await ensureScreenCapturePermission(context);
+      hilog.info(LOG_DOMAIN, LOG_TAG, '启动时抓屏权限结果：%{public}s', captureGranted ? '已授予' : '未授予');
+    }
     this.hideMainWindow();
     if (captureGranted && sniplite.startupCapture()) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '设置页：启动后立刻截图已派发');

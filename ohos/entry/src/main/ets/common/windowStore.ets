@@ -1,5 +1,5 @@
-// 窗口的创建、登记与操作：常驻主窗口、设置窗（SettingsAbility 主窗口）、常驻上层窗口（FloatAbility 主窗口：
-// 贴图、录屏条、长截图工具栏/预览条）与覆盖窗、对话框窗（独立子窗）。
+// 窗口的创建、登记与操作：常驻主窗口、设置窗（SettingsAbility 主窗口）、FloatAbility 主窗口（覆盖窗、贴图、
+// 录屏条、长截图工具栏/预览条）与确认、取色对话框（覆盖窗的子窗）。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
 import { common, StartOptions, Want } from '@kit.AbilityKit';
@@ -52,10 +52,15 @@ const floatWaiters: Map<number, FloatWaiter> = new Map<number, FloatWaiter>();
 const floatContexts: Map<number, common.UIAbilityContext> = new Map<number, common.UIAbilityContext>();
 let nextFloatRequest: number = 0;
 
-// 需要始终显示在其他应用窗口上方的角色走 FloatAbility 主窗口；其余用独立子窗。
+// 覆盖窗、贴图、录屏条、长截图都走 FloatAbility 主窗口：覆盖窗最大化并隐藏标题栏与 Dock，
+// 配合 WINDOW_TOPMOST 盖在其他应用和任务栏上方。确认与取色对话框是覆盖窗的子窗。
 function usesTopmostMainWindow(role: string): boolean {
-  return role === 'pin' || role === 'record' || role === 'long';
+  return role === 'overlay' || role === 'pin' || role === 'record' || role === 'long';
 }
+
+// 覆盖窗的窗口对象：确认/取色对话框挂在它下面，避免新建顶层窗口时系统挪动覆盖窗。
+let overlayWindow: window.Window | null = null;
+let overlayWindowId: number = 0;
 
 export function windowOf(windowId: number): SnipWindow | null {
   const entry: SnipWindow | undefined = windows.get(windowId);
@@ -132,6 +137,10 @@ export function updateMainSurfaceId(windowId: number, surfaceId: string): void {
 export function forgetWindow(windowId: number): void {
   if (windows.delete(windowId)) {
     hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 从窗口表里移除', windowId);
+  }
+  if (windowId === overlayWindowId) {
+    overlayWindow = null;
+    overlayWindowId = 0;
   }
   surfaceWaiters.delete(windowId);
   earlySurfaces.delete(windowId);
@@ -214,6 +223,10 @@ interface WindowBuild {
   decorate?: (win: window.Window, windowId: number) => Promise<void>;
   // 摆几何之前的准备（例如调小窗口最小尺寸限制）。
   prepare?: (win: window.Window) => Promise<void>;
+  // 显示窗口的方式：FloatAbility 主窗口从最小化启动，用 restore() 还原；子窗用 showWindow()。
+  show?: (win: window.Window) => Promise<void>;
+  // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
+  afterShown?: (win: window.Window, windowId: number) => Promise<void>;
   // 显示之后的角色专属提示。
   onShown?: (windowId: number) => void;
 }
@@ -250,15 +263,29 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     if (decorate !== undefined) {
       await decorate(created, windowId);
     }
-    await created.showWindow();
+    // 先让 native 收下 surface 并把首帧画好，再显示窗口：显示时第一帧已经就绪，不闪空白帧。
+    const surfaceId: string = await awaitPageSurface(windowId);
+    const ready: boolean = sniplite.windowReady(windowId);
+    const show: ((win: window.Window) => Promise<void>) | undefined = build.show;
+    if (show !== undefined) {
+      await show(created);
+    } else {
+      await created.showWindow();
+    }
+    const afterShown: ((win: window.Window, windowId: number) => Promise<void>) | undefined = build.afterShown;
+    if (afterShown !== undefined) {
+      await afterShown(created, windowId);
+    }
     const onShown: ((windowId: number) => void) | undefined = build.onShown;
     if (onShown !== undefined) {
       onShown(windowId);
     }
-    const surfaceId: string = await awaitPageSurface(windowId);
     const entry: SnipWindow = { windowId: windowId, displayId: actualDisplay, role: role, win: created, surfaceId: surfaceId };
     windows.set(windowId, entry);
-    const ready: boolean = sniplite.windowReady(windowId);
+    if (role === 'overlay') {
+      overlayWindow = created;
+      overlayWindowId = windowId;
+    }
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d（role=%{public}s display=%{public}d）已显示，surface=%{public}s，windowReady=%{public}s',
       kind, windowId, role, actualDisplay, surfaceId, ready ? 'true' : 'false');
     return entry;
@@ -286,11 +313,6 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     }
     throw error instanceof Error ? error as Error : new Error(describeError(error));
   }
-}
-
-// 本地 SDK 的 SubWindowOptions 还没有这个字段（26.0.0 起才支持），补在接口上。
-interface AuxSubWindowOptions extends window.SubWindowOptions {
-  zLevelAboveParentLoosened?: boolean;
 }
 
 // FloatAbility 的主窗口就绪时由 onWindowStageCreate 交上来。
@@ -343,7 +365,7 @@ interface FloatStartOptions {
 function floatStartOptions(displayId: number): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
-    windowCreateParams: { excludeFromDock: true, minimizeOnStart: false, needAnimation: false },
+    windowCreateParams: { excludeFromDock: true, minimizeOnStart: true, needAnimation: false },
   };
   return options as StartOptions;
 }
@@ -370,9 +392,9 @@ export function terminateAuxiliaryAbilities(): void {
 }
 
 // 辅助窗口：
-// - 贴图窗、录屏条、长截图工具栏/预览条用 FloatAbility 主窗口（multiton），可调用 setWindowTopmost 保持在其他应用上方；
-// - 覆盖窗与确认/取色对话框用独立子窗（createSubWindowWithOptions，zLevelAboveParentLoosened），不需要 SYSTEM_FLOAT_WINDOW，
-//   自由窗口状态下不跟随主窗口显示/隐藏，可超出主窗口摆放。
+// - 覆盖窗、贴图窗、录屏条、长截图工具栏/预览条用 FloatAbility 主窗口（multiton）；覆盖窗显示后最大化并隐藏
+//   标题栏与 Dock，其他角色可以 setWindowTopmost 保持在其他应用上方；
+// - 确认与取色对话框挂在覆盖窗下面做子窗，覆盖窗不存在时挂在主窗口下面。
 // overlay 铺满 displayId 的屏幕；其余角色必须给 rect。
 export async function createFloatWindow(role: string, displayId: number, rect: number[] | null,
   immersive: boolean, topmost: boolean, what: string): Promise<SnipWindow> {
@@ -413,9 +435,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       prepare: async (win: window.Window): Promise<void> => {
         // 主窗口默认最小 320x100 vp；贴图小窗、长截图工具栏、录屏条用强制限制降到 40 vp 起。
         const limits: window.WindowLimits = { minWidth: 1, minHeight: 1 };
-        const applied: window.WindowLimits = await win.setWindowLimits(limits, true);
-        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口最小尺寸限制改为 minWidth=%{public}d minHeight=%{public}d',
-          applied.minWidth === undefined ? 0 : applied.minWidth, applied.minHeight === undefined ? 0 : applied.minHeight);
+        await win.setWindowLimits(limits, true);
       },
       decorate: async (win: window.Window, _windowId: number): Promise<void> => {
         // 主窗口默认带标题栏与三键；贴图、录屏条、长截图工具栏自己画，全部隐藏。
@@ -427,29 +447,48 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         }
         await win.setWindowTopmost(topmost);
       },
+      // FloatAbility 主窗口以最小化状态启动，2in1 上用 restore() 还原。
+      show: async (win: window.Window): Promise<void> => {
+        await win.restore();
+      },
+      afterShown: async (win: window.Window, windowId: number): Promise<void> => {
+        if (role === 'overlay') {
+          // 显示之后以沉浸方式最大化：铺满整屏，并且悬停热区时不显示标题栏与 Dock。
+          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
+          hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗 %{public}d 已最大化铺满屏幕（状态 %{public}d）', windowId, win.getWindowStatus());
+        }
+      },
       onShown: (windowId: number): void => {
         hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是 FloatAbility 主窗口，topmost=%{public}s',
           windowId, role, topmost ? 'true' : 'false');
       },
     });
   }
-  const parent: window.Window | null = mainWindowOrNull();
+  // 确认/取色对话框挂在覆盖窗下面；覆盖窗不存在时挂在主窗口下面。
+  let parent: window.Window | null;
+  if ((role === 'confirm' || role === 'color') && overlayWindow !== null) {
+    parent = overlayWindow;
+  } else {
+    parent = mainWindowOrNull();
+  }
   if (parent === null) {
     throw new Error(`${what}: 主窗口还没有登记，无法创建辅助窗口`);
   }
-  const options: AuxSubWindowOptions = {
+  const host: window.Window = parent;
+  const options: window.SubWindowOptions = {
     title: '',
     decorEnabled: false,
     isModal: false,
     maximizeSupported: false,
-    zLevelAboveParentLoosened: true,
+    // 建窗时就给出最终矩形，避免窗口先以默认尺寸出现再被摆放。
+    windowRect: { left: frame[0], top: frame[1], width: frame[2] - frame[0], height: frame[3] - frame[1] },
   };
   return buildWindow({
     kind: '窗口',
     role: role,
     displayId: displayId,
     rect: frame,
-    open: (): Promise<window.Window> => parent.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options),
+    open: (): Promise<window.Window> => host.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options),
     decorate: async (win: window.Window, _windowId: number): Promise<void> => {
       if (immersive) {
         await win.setWindowLayoutFullScreen(true);
@@ -457,8 +496,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       }
     },
     onShown: (windowId: number): void => {
-      hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是独立子窗，topmost=%{public}s',
-        windowId, role, topmost ? 'true' : 'false');
+      hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是子窗', windowId, role);
     },
   });
 }
@@ -589,7 +627,12 @@ export async function setWindowRect(windowId: number, rect: number[], what: stri
 export async function setWindowVisible(windowId: number, visible: boolean, what: string): Promise<void> {
   const entry: SnipWindow = requireWindow(windowId, what);
   if (visible) {
-    await entry.win.showWindow();
+    if (floatContexts.has(windowId)) {
+      // FloatAbility 主窗口从最小化还原要用 restore()，showWindow 在 2in1 上还原不完整。
+      await entry.win.restore();
+    } else {
+      await entry.win.showWindow();
+    }
   } else if (entry.role === 'settings') {
     // 设置窗是独立 Ability 的主窗口，收起等于关闭：结束 Ability 连主窗口一起销毁，Dock 图标随之消失。
     if (settingsAbilityContext === null) {

@@ -3,6 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { requestAction } from '../common/appState';
+import { screenCaptureGranted } from '../common/permission';
 import { applyStatusBar } from '../common/statusbar';
 
 // 托盘面板跑在独立的扩展进程里，它靠启动 EntryAbility 的 want 参数把动作编号带回主进程。
@@ -62,7 +63,7 @@ export default class EntryAbility extends UIAbility {
     hilog.info(LOG_DOMAIN, LOG_TAG, 'EntryAbility onDestroy');
   }
 
-  // 入口窗口只是个启动壳，不装页面：窗口阶段不写进宿主状态，宿主用的常驻窗口阶段属于 TrayAbility。
+  // 入口窗口只是启动壳，不装页面：窗口阶段不写进宿主状态，宿主用的常驻窗口阶段属于 TrayAbility。
   onWindowStageCreate(_windowStage: window.WindowStage): void {
     this.trayReady.then(() => {
       this.handOverToTrayAbility();
@@ -76,7 +77,10 @@ export default class EntryAbility extends UIAbility {
       moduleName: TRAY_MODULE,
       abilityName: TRAY_ABILITY,
     };
-    const options: StartOptions = TRAY_START_OPTIONS;
+    // 还没有抓屏权限时让常驻主窗口可见地启动：Index 在它的可见窗口上弹权限对话框，授权后收起窗口。
+    const options: StartOptions = screenCaptureGranted()
+      ? TRAY_START_OPTIONS
+      : { windowCreateParams: { excludeFromDock: true, minimizeOnStart: false } } as StartOptions;
     this.context.startAbility(want, options).then(() => {
       hilog.info(LOG_DOMAIN, LOG_TAG, '常驻 Ability 已启动，入口 Ability 退出');
       return this.context.terminateSelf();

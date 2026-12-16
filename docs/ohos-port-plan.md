@@ -54,15 +54,17 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表），构建脚本检查 profile 的 `acls.allowed-acls` 是否包含上表三条受限权限。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用独立子窗与 `FloatAbility` 主窗口承载。
+受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表），构建脚本检查 profile 的 `acls.allowed-acls` 是否包含上表三条受限权限。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
-- 覆盖窗与确认、取色对话框：主窗口的独立子窗（`Window.createSubWindowWithOptions`，`decorEnabled: false`，`zLevelAboveParentLoosened: true`）；自由窗口状态下不跟随主窗口显示、隐藏，可超出主窗口摆放。覆盖窗铺满 `displayId` 的屏幕并设沉浸布局，由热键、托盘等触发动作显示并取得焦点；对话框显示在覆盖窗上层。`SubWindowOptions` 没有 `displayId`，多屏覆盖窗挂在主窗口所在屏幕。
+- 覆盖窗：`FloatAbility`（`launchType: multiton`）的主窗口，以 `minimizeOnStart: true` 启动，装好页面、收下 surface 并让 native 画好首帧后再用 `restore()` 还原；还原后用 `maximize(MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER)` 铺满整屏并隐藏标题栏与 Dock（悬停热区也不显示），配合 `setWindowTopmost(true)`（`WINDOW_TOPMOST`）盖在其他应用与任务栏上方。`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键。实测窗口矩形 `0,0 3120x2080`、状态 FULL_SCREEN，键盘与指针事件都能收到；不会因为新建对话框而移动位置。
+- 确认与取色对话框：覆盖窗的子窗（`Window.createSubWindowWithOptions`，`decorEnabled: false`，`isModal: false`，`windowRect` 给定最终矩形）；覆盖窗不存在时挂在常驻主窗口下。对话框只做覆盖窗的子窗，新建时不会触发系统挪动覆盖窗。
 - 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；关闭或收起时结束 Ability）。
-- 贴图窗、录屏条、长截图工具栏与预览条：`FloatAbility`（`launchType: multiton`）的主窗口，每个窗口一个实例；用 `setWindowTopmost`（`WINDOW_TOPMOST`）保持在其他应用窗口上方，`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，`setWindowLimits({ minWidth: 1, minHeight: 1 }, true)` 把最小尺寸降到约 40 vp（实测 76 像素），以容纳贴图小窗、录屏条与长截图工具栏（工具栏 73 像素高被抬到 76 像素）。贴图页「保持置顶」通过 `setWindowTopmost` 切换。
-- 退出时先结束各辅助 Ability 的窗口宿主，再结束常驻 Ability。
+- 贴图窗、录屏条、长截图工具栏与预览条：`FloatAbility` 的主窗口，每个窗口一个实例；从最小化启动，显示前配置完再用 `restore()` 还原；用 `setWindowTopmost`（`WINDOW_TOPMOST`）保持在其他应用窗口上方，`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，`setWindowLimits({ minWidth: 1, minHeight: 1 }, true)` 把最小尺寸降到约 40 vp（实测 76 像素），以容纳贴图小窗、录屏条与长截图工具栏（工具栏 73 像素高被抬到 76 像素）。贴图页「保持置顶」通过 `setWindowTopmost` 切换。
+- 所有窗口先让 native 收下 surface 并画好首帧，再显示窗口，显示时第一帧已经就绪。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
+- 退出时先结束各辅助 Ability 的窗口宿主，再结束常驻 Ability。
 
 ### 开机启动
 

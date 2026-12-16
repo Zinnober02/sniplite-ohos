@@ -56,6 +56,13 @@ export function trayActionTitle(action: TrayAction): string {
   return parts.join(' / ');
 }
 
+// 从托盘菜单触发的抓屏类动作等菜单收起再派发：菜单是系统窗口，立刻抓屏会把菜单冻进画面。
+const TRAY_MENU_SETTLE_MS: number = 200;
+
+function waitsForMenuClose(command: number): boolean {
+  return command === 0 || command === 4 || command === 5 || command === 11 || command === 12;
+}
+
 const TRAY_TITLE: string = '拾影';
 
 let trayAdded: boolean = false;
@@ -104,6 +111,14 @@ function onRightMenuClick(eventData: emitter.EventData): void {
     } else {
       hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s：核心未启动，无法打开设置页签 %{public}d', code, action.page);
     }
+    return;
+  }
+  if (waitsForMenuClose(action.command)) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 延迟 %{public}dms 派发动作 %{public}d（等菜单收起）',
+      code, TRAY_MENU_SETTLE_MS, action.command);
+    setTimeout((): void => {
+      requestAction(action.command);
+    }, TRAY_MENU_SETTLE_MS);
     return;
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);
