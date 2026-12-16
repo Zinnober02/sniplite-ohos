@@ -2,7 +2,7 @@
 // 录屏条、长截图工具栏/预览条）与确认、取色对话框（覆盖窗的子窗）。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
-import { AbilityConstant, common, StartOptions, Want } from '@kit.AbilityKit';
+import { AbilityConstant, common, contextConstant, StartOptions, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -19,11 +19,16 @@ import {
 
 // 页面交出 surface 的等待上限：窗口建好而页面迟迟不出 surface 是异常，不能让 host op 一直悬着。
 const SURFACE_TIMEOUT_MS: number = 8000;
+const OVERLAY_HIDE_TIMEOUT_MS: number = 3000;
+
+export type WindowKind = 'main' | 'float' | 'sub' | 'settings';
 
 export interface SnipWindow {
   windowId: number;
   displayId: number;
   role: string;
+  kind: WindowKind;
+  context: common.UIAbilityContext | null;
   win: window.Window;
   surfaceId: string;
   // 窗口在桌面上的目标矩形；隐藏贴图移到屏幕外后，显示时按它恢复。
@@ -40,18 +45,70 @@ let nameSequence: number = 0;
 let mainWindowId: number = 0;
 
 // 设置窗由独立的 SettingsAbility 承载，它的主窗口打开期间出现在 Dock（任务栏）里。
-let settingsWaiter: ((win: window.Window | null) => void) | null = null;
-let settingsWaitTimer: number = 0;
+interface WaitSlot<T> {
+  promise: Promise<T>;
+  settle: (value: T) => void;
+  fail: (reason: Error) => void;
+}
+
+// 所有异步等待共用一套带超时的槽位；超时回调负责摘掉登记并回收迟到的 Ability。
+function waitSlot<T>(what: string, timeoutMs: number, onTimeout: () => void): WaitSlot<T> {
+  let settleFn: (value: T) => void = (): void => {};
+  let failFn: (reason: Error) => void = (): void => {};
+  let done: boolean = false;
+  const promise: Promise<T> = new Promise<T>((resolve: (value: T) => void, reject: (reason: Error) => void): void => {
+    settleFn = resolve;
+    failFn = reject;
+  });
+  const timer: number = setTimeout((): void => {
+    if (done) {
+      return;
+    }
+    done = true;
+    onTimeout();
+    failFn(new Error(`${what}超时`));
+  }, timeoutMs);
+  return {
+    promise: promise,
+    settle: (value: T): void => {
+      if (done) {
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      settleFn(value);
+    },
+    fail: (reason: Error): void => {
+      if (done) {
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      failFn(reason);
+    },
+  };
+}
+
+interface SettingsWaiter {
+  settle: (win: window.Window) => void;
+  fail: (reason: Error) => void;
+}
+let settingsWaiter: SettingsWaiter | null = null;
+let settingsAbandoned: boolean = false;
 let settingsAbilityContext: common.UIAbilityContext | null = null;
 
 // 常驻上层窗口由 multiton 的 FloatAbility 承载；每次建窗一个实例，请求编号对应一个主窗口。
+interface FloatReady {
+  win: window.Window;
+  context: common.UIAbilityContext;
+}
+
 interface FloatWaiter {
-  resolve: (win: window.Window) => void;
-  reject: (reason: Error) => void;
-  timer: number;
+  settle: (ready: FloatReady) => void;
+  fail: (reason: Error) => void;
 }
 const floatWaiters: Map<number, FloatWaiter> = new Map<number, FloatWaiter>();
-const floatContexts: Map<number, common.UIAbilityContext> = new Map<number, common.UIAbilityContext>();
+const abandonedFloatRequests: Set<number> = new Set<number>();
 let nextFloatRequest: number = 0;
 
 // 覆盖窗、贴图、录屏条、长截图都走 FloatAbility 主窗口：覆盖窗最大化并隐藏标题栏与 Dock，
@@ -73,7 +130,24 @@ function waitOverlayHidden(): Promise<void> {
     return Promise.resolve();
   }
   return new Promise<void>((resolve: () => void): void => {
-    overlayHiddenWaiters.push(resolve);
+    let done: boolean = false;
+    const finish: () => void = (): void => {
+      if (done) {
+        return;
+      }
+      done = true;
+      clearTimeout(timer);
+      const index: number = overlayHiddenWaiters.indexOf(finish);
+      if (index >= 0) {
+        overlayHiddenWaiters.splice(index, 1);
+      }
+      resolve();
+    };
+    const timer: number = setTimeout((): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '等待覆盖窗隐藏超时，继续创建窗口');
+      finish();
+    }, OVERLAY_HIDE_TIMEOUT_MS);
+    overlayHiddenWaiters.push(finish);
   });
 }
 
@@ -107,6 +181,8 @@ export function registerMainWindow(win: window.Window): SnipWindow {
     windowId: props.id,
     displayId: displayId,
     role: 'main',
+    kind: 'main',
+    context: null,
     win: win,
     surfaceId: '',
     rect: [frame.left, frame.top, frame.left + frame.width, frame.top + frame.height],
@@ -220,20 +296,23 @@ function awaitPageSurface(windowId: number): Promise<string> {
     earlySurfaces.delete(windowId);
     return Promise.resolve(early);
   }
-  return new Promise<string>((resolve: (surfaceId: string) => void, reject: (reason: Error) => void) => {
-    const timer: number = setTimeout(() => {
-      surfaceWaiters.delete(windowId);
-      reject(new Error(`窗口 ${windowId} 的页面在 ${SURFACE_TIMEOUT_MS} 毫秒内没有交出 surface`));
-    }, SURFACE_TIMEOUT_MS);
-    surfaceWaiters.set(windowId, (surfaceId: string | null): void => {
-      clearTimeout(timer);
-      if (surfaceId === null) {
-        reject(new Error(`窗口 ${windowId} 的页面没有交出 surface`));
-        return;
-      }
-      resolve(surfaceId);
-    });
+  const slot: WaitSlot<string> = waitSlot<string>(`窗口 ${windowId} 的页面`, SURFACE_TIMEOUT_MS, (): void => {
+    surfaceWaiters.delete(windowId);
   });
+  surfaceWaiters.set(windowId, (surfaceId: string | null): void => {
+    if (surfaceId === null) {
+      slot.fail(new Error(`窗口 ${windowId} 的页面没有交出 surface`));
+      return;
+    }
+    slot.settle(surfaceId);
+  });
+  return slot.promise;
+}
+
+interface OpenedWindow {
+  win: window.Window;
+  kind: WindowKind;
+  context: common.UIAbilityContext | null;
 }
 
 // 建窗的公共流程：建出窗口、登记窗口表、摆好几何、装入页面、按角色设置外观、显示、
@@ -244,18 +323,22 @@ interface WindowBuild {
   role: string;
   displayId: number;
   rect: number[];
-  // 建出窗口本体；窗口名与窗口类型由各自的建窗接口决定。
-  open: () => Promise<window.Window>;
+  // 建出窗口本体并交出窗口类别与宿主 Ability 上下文；窗口名与窗口类型由各自的建窗接口决定。
+  open: () => Promise<OpenedWindow>;
   // 显示之前的角色专属外观设置。
   decorate?: (win: window.Window, windowId: number) => Promise<void>;
   // 摆几何之前的准备（例如调小窗口最小尺寸限制）。
   prepare?: (win: window.Window) => Promise<void>;
   // 是否按 rect 摆放窗口；全屏模式启动的覆盖窗不需要 moveWindowTo 与 resize。
   placeGeometry?: boolean;
+  // StartOptions 已给全几何与最小尺寸；窗口矩形不一致时再退回 prepare、moveWindowTo 与 resize。
+  geometryInStartOptions?: boolean;
   // 建好后保持隐藏（隐藏贴图用）：窗口移到屏幕外并取消聚焦，显示时再移回目标矩形。
   keepHidden?: boolean;
   // 显示窗口的方式；FloatAbility 主窗口与子窗都用 showWindow()。
   show?: (win: window.Window) => Promise<void>;
+  // 启动时隐藏的 Ability 在显示前先拉回前台。
+  revealAbility?: boolean;
   // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
   afterShown?: (win: window.Window, windowId: number) => Promise<void>;
   // 显示之后的角色专属提示。
@@ -268,10 +351,13 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
   const displayId: number = build.displayId;
   const rect: number[] = build.rect;
   let win: window.Window | null = null;
+  let context: common.UIAbilityContext | null = null;
   let windowId: number = 0;
   try {
-    const created: window.Window = await build.open();
+    const opened: OpenedWindow = await build.open();
+    const created: window.Window = opened.win;
     win = created;
+    context = opened.context;
     const props: window.WindowProperties = created.getWindowProperties();
     windowId = props.id;
     const actualDisplay: number = props.displayId === undefined ? displayId : props.displayId;
@@ -280,6 +366,8 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       windowId: windowId,
       displayId: actualDisplay,
       role: role,
+      kind: opened.kind,
+      context: opened.context,
       win: created,
       surfaceId: '',
       rect: rect,
@@ -288,17 +376,31 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d 已创建（role=%{public}s display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
       kind, windowId, role, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
     const prepare: ((win: window.Window) => Promise<void>) | undefined = build.prepare;
-    if (prepare !== undefined) {
-      await prepare(created);
-    }
-    // 隐藏窗口放到屏幕外并取消聚焦；其余窗口按 rect 摆放，全屏覆盖窗跳过这一步。
+    // 隐藏窗口放到屏幕外并取消聚焦；其余窗口优先使用 StartOptions 给出的几何，不一致时再补 IPC。
     const placeGeometry: boolean = build.placeGeometry === undefined ? true : build.placeGeometry;
+    const geometryInStart: boolean = build.geometryInStartOptions === true && !keepHidden;
+    let geometryApplied: boolean = false;
+    if (geometryInStart) {
+      const current: window.Rect = created.getWindowProperties().windowRect;
+      geometryApplied = Math.abs(current.left - rect[0]) <= 2 && Math.abs(current.top - rect[1]) <= 2 &&
+        Math.abs(current.width - (rect[2] - rect[0])) <= 2 && Math.abs(current.height - (rect[3] - rect[1])) <= 2;
+      if (geometryApplied) {
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 使用 StartOptions 给出的几何 [%{public}d,%{public}d,%{public}d,%{public}d]',
+          windowId, rect[0], rect[1], rect[2], rect[3]);
+      } else {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 的 StartOptions 几何没有生效，退回 moveWindowTo 与 resize', windowId);
+      }
+    }
     if (keepHidden) {
       const offstage: number[] = offstageRect(actualDisplay);
       await created.setWindowFocusable(false);
+      await created.setWindowTouchable(false);
       await created.moveWindowTo(offstage[0], offstage[1]);
       await created.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
-    } else if (placeGeometry) {
+    } else if (placeGeometry && !geometryApplied) {
+      if (prepare !== undefined) {
+        await prepare(created);
+      }
       await created.moveWindowTo(rect[0], rect[1]);
       await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
     }
@@ -315,6 +417,10 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     const surfaceId: string = await awaitPageSurface(windowId);
     const ready: boolean = sniplite.windowReady(windowId);
     if (!keepHidden) {
+      if (build.revealAbility === true && opened.context !== null) {
+        await opened.context.showAbility();
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 的宿主 Ability 已拉回前台', windowId);
+      }
       const show: ((win: window.Window) => Promise<void>) | undefined = build.show;
       if (show !== undefined) {
         await show(created);
@@ -334,6 +440,8 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       windowId: windowId,
       displayId: actualDisplay,
       role: role,
+      kind: opened.kind,
+      context: opened.context,
       win: created,
       surfaceId: surfaceId,
       rect: rect,
@@ -357,10 +465,8 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       earlySurfaces.delete(windowId);
     }
     if (win !== null) {
-      const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
-      if (ability !== undefined) {
-        floatContexts.delete(windowId);
-        await ability.terminateSelf();
+      if (context !== null) {
+        await context.terminateSelf();
       } else {
         try {
           await win.destroyWindow();
@@ -377,13 +483,18 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
 export function floatWindowReady(requestId: number, win: window.Window, context: common.UIAbilityContext): void {
   const waiter: FloatWaiter | undefined = floatWaiters.get(requestId);
   if (waiter === undefined) {
+    if (abandonedFloatRequests.delete(requestId)) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'FloatAbility 请求 %{public}d 已超时放弃，回收迟到的主窗口', requestId);
+      context.terminateSelf().catch((error: Object): void => {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '回收迟到的 FloatAbility 失败：%{public}s', describeError(error));
+      });
+      return;
+    }
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'FloatAbility 请求 %{public}d 的主窗口准备好时没有等待中的建窗请求', requestId);
     return;
   }
   floatWaiters.delete(requestId);
-  clearTimeout(waiter.timer);
-  floatContexts.set(win.getWindowProperties().id, context);
-  waiter.resolve(win);
+  waiter.settle({ win: win, context: context });
 }
 
 // FloatAbility 建窗失败时让等待中的请求立刻失败。
@@ -391,26 +502,30 @@ export function floatWindowFailed(requestId: number, reason: string): void {
   hilog.error(LOG_DOMAIN, LOG_TAG, 'FloatAbility 请求 %{public}d 没有交出主窗口：%{public}s', requestId, reason);
   const waiter: FloatWaiter | undefined = floatWaiters.get(requestId);
   if (waiter === undefined) {
+    abandonedFloatRequests.add(requestId);
     return;
   }
   floatWaiters.delete(requestId);
-  clearTimeout(waiter.timer);
-  waiter.reject(new Error(`FloatAbility 请求 ${requestId} 没有交出主窗口：${reason}`));
+  abandonedFloatRequests.add(requestId);
+  waiter.fail(new Error(`FloatAbility 请求 ${requestId} 没有交出主窗口：${reason}`));
 }
 
-function awaitFloatWindow(requestId: number, what: string): Promise<window.Window> {
-  return new Promise<window.Window>((resolve: (win: window.Window) => void, reject: (reason: Error) => void) => {
-    const timer: number = setTimeout(() => {
-      floatWaiters.delete(requestId);
-      reject(new Error(`${what}: 等待常驻上层窗口的宿主 Ability 超时`));
-    }, SURFACE_TIMEOUT_MS);
-    floatWaiters.set(requestId, { resolve: resolve, reject: reject, timer: timer });
+function awaitFloatWindow(requestId: number, what: string): Promise<FloatReady> {
+  const slot: WaitSlot<FloatReady> = waitSlot<FloatReady>(`${what}: 等待常驻上层窗口的宿主 Ability`, SURFACE_TIMEOUT_MS, (): void => {
+    floatWaiters.delete(requestId);
+    abandonedFloatRequests.add(requestId);
   });
+  floatWaiters.set(requestId, {
+    settle: (ready: FloatReady): void => slot.settle(ready),
+    fail: (reason: Error): void => slot.fail(reason),
+  });
+  return slot.promise;
 }
 
 // 常驻上层窗口的启动参数：不占 Dock，由调用方摆好几何后再显示。
 interface FloatWindowCreateParams {
   excludeFromDock: boolean;
+  excludeFromRecent: boolean;
   needAnimation: boolean;
 }
 
@@ -420,21 +535,41 @@ interface FloatStartOptions {
   hideStartWindow?: boolean;
   windowMode?: number;
   startWindowBackgroundColor?: string;
+  windowLeft?: number;
+  windowTop?: number;
+  windowWidth?: number;
+  windowHeight?: number;
+  minWindowWidth?: number;
+  minWindowHeight?: number;
+  processMode?: contextConstant.ProcessMode;
+  startupVisibility?: contextConstant.StartupVisibility;
   windowCreateParams: FloatWindowCreateParams;
 }
 
-function floatStartOptions(displayId: number, role: string): StartOptions {
+function floatStartOptions(displayId: number, role: string, frame: number[]): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
     // 关掉 Ability 启动动画与启动窗，抓图时不再出现开屏动画。
     withAnimation: false,
     hideStartWindow: true,
     startWindowBackgroundColor: '#00000000',
-    windowCreateParams: { excludeFromDock: true, needAnimation: false },
+    windowCreateParams: { excludeFromDock: true, excludeFromRecent: true, needAnimation: false },
   };
   if (role === 'overlay') {
     // 覆盖窗直接以全屏模式启动，第一帧就是整屏。
     options.windowMode = AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN;
+  } else {
+    // 几何与最小尺寸一次交给系统，省掉建窗后的 setWindowLimits、moveWindowTo 与 resize。
+    options.windowLeft = frame[0];
+    options.windowTop = frame[1];
+    options.windowWidth = frame[2] - frame[0];
+    options.windowHeight = frame[3] - frame[1];
+    options.minWindowWidth = 1;
+    options.minWindowHeight = 1;
+  }
+  if (role === 'pin') {
+    options.processMode = contextConstant.ProcessMode.ATTACH_TO_STATUS_BAR_ITEM;
+    options.startupVisibility = contextConstant.StartupVisibility.STARTUP_HIDE;
   }
   return options as StartOptions;
 }
@@ -442,21 +577,18 @@ function floatStartOptions(displayId: number, role: string): StartOptions {
 // 退出应用前结束所有辅助 Ability：贴图/录屏条/长截图窗口与设置窗的宿主。
 export function terminateAuxiliaryAbilities(): void {
   const contexts: common.UIAbilityContext[] = [];
-  floatContexts.forEach((ctx: common.UIAbilityContext): void => {
-    contexts.push(ctx);
-  });
-  floatContexts.clear();
+  for (const entry of windows.values()) {
+    if ((entry.kind === 'float' || entry.kind === 'settings') && entry.context !== null) {
+      contexts.push(entry.context);
+    }
+  }
   for (let index = 0; index < contexts.length; index++) {
     contexts[index].terminateSelf().catch((error: Object): void => {
       hilog.warn(LOG_DOMAIN, LOG_TAG, '结束常驻上层 Ability 失败：%{public}s', describeError(error));
     });
   }
   if (settingsAbilityContext !== null) {
-    const settings: common.UIAbilityContext = settingsAbilityContext;
     settingsAbilityContext = null;
-    settings.terminateSelf().catch((error: Object): void => {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, '结束设置窗宿主 Ability 失败：%{public}s', describeError(error));
-    });
   }
 }
 
@@ -491,9 +623,11 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       displayId: displayId,
       rect: frame,
       placeGeometry: role !== 'overlay',
+      geometryInStartOptions: role !== 'overlay',
+      revealAbility: role === 'pin',
       keepHidden: hidden,
-      open: async (): Promise<window.Window> => {
-        const ready: Promise<window.Window> = awaitFloatWindow(requestId, what);
+      open: async (): Promise<OpenedWindow> => {
+        const ready: Promise<FloatReady> = awaitFloatWindow(requestId, what);
         try {
           const want: Want = {
             bundleName: 'com.zinnober.shiying',
@@ -501,11 +635,12 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await abilityContext().startAbility(want, floatStartOptions(displayId, role));
+          await abilityContext().startAbility(want, floatStartOptions(displayId, role, frame));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }
-        return ready;
+        const opened: FloatReady = await ready;
+        return { win: opened.win, kind: 'float', context: opened.context };
       },
       prepare: async (win: window.Window): Promise<void> => {
         // 主窗口默认最小 320x100 vp；贴图小窗、长截图工具栏、录屏条用强制限制降到 40 vp 起。
@@ -568,7 +703,10 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
     role: role,
     displayId: displayId,
     rect: frame,
-    open: (): Promise<window.Window> => host.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options),
+    open: async (): Promise<OpenedWindow> => {
+      const win: window.Window = await host.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options);
+      return { win: win, kind: 'sub', context: null };
+    },
     decorate: async (win: window.Window, _windowId: number): Promise<void> => {
       if (immersive) {
         await win.setWindowLayoutFullScreen(true);
@@ -588,42 +726,51 @@ export function registerSettingsAbility(context: common.UIAbilityContext): void 
 
 // SettingsAbility 的主窗口就绪时由 onWindowStageCreate 交上来。
 export function settingsWindowReady(win: window.Window): void {
-  const waiter: ((win: window.Window | null) => void) | null = settingsWaiter;
+  const waiter: SettingsWaiter | null = settingsWaiter;
   if (waiter === null) {
+    if (settingsAbandoned) {
+      settingsAbandoned = false;
+      const context: common.UIAbilityContext | null = settingsAbilityContext;
+      settingsAbilityContext = null;
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '设置窗的宿主 Ability 已超时放弃，回收迟到的主窗口');
+      if (context !== null) {
+        context.terminateSelf().catch((error: Object): void => {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, '回收迟到的设置窗失败：%{public}s', describeError(error));
+        });
+      }
+      return;
+    }
     hilog.warn(LOG_DOMAIN, LOG_TAG, '设置窗的主窗口准备好时没有等待中的建窗请求');
     return;
   }
   settingsWaiter = null;
-  clearTimeout(settingsWaitTimer);
-  waiter(win);
+  settingsAbandoned = false;
+  waiter.settle(win);
 }
 
 // SettingsAbility 建窗失败时让等待中的建窗请求立刻失败。
 export function settingsWindowFailed(reason: string): void {
   hilog.error(LOG_DOMAIN, LOG_TAG, '设置窗的宿主 Ability 没有交出主窗口：%{public}s', reason);
-  const waiter: ((win: window.Window | null) => void) | null = settingsWaiter;
+  const waiter: SettingsWaiter | null = settingsWaiter;
   if (waiter === null) {
     return;
   }
   settingsWaiter = null;
-  clearTimeout(settingsWaitTimer);
-  waiter(null);
+  settingsAbandoned = true;
+  waiter.fail(new Error(`设置窗的宿主 Ability 没有交出主窗口：${reason}`));
 }
 
 function awaitSettingsWindow(what: string): Promise<window.Window> {
-  return new Promise<window.Window>((resolve: (win: window.Window) => void, reject: (reason: Error) => void) => {
-    settingsWaiter = (win: window.Window | null): void => {
-      if (win === null) {
-        reject(new Error(`${what}: 设置窗的宿主 Ability 没有交出主窗口`));
-        return;
-      }
-      resolve(win);
-    };
-    settingsWaitTimer = setTimeout(() => {
-      settingsWaiter = null;
-      reject(new Error(`${what}: 等待设置窗的宿主 Ability 超时`));
-    }, SURFACE_TIMEOUT_MS);
+  settingsAbandoned = false;
+  const slot: WaitSlot<window.Window> = waitSlot<window.Window>(`${what}: 等待设置窗的宿主 Ability`, SURFACE_TIMEOUT_MS, (): void => {
+    settingsWaiter = null;
+    settingsAbandoned = true;
   });
+  settingsWaiter = {
+    settle: (win: window.Window): void => slot.settle(win),
+    fail: (reason: Error): void => slot.fail(reason),
+  };
+  return slot.promise;
 }
 
 // 设置窗是独立 Ability 的主窗口：带系统标题栏与关闭按钮，不需要 SYSTEM_FLOAT_WINDOW。
@@ -633,7 +780,7 @@ async function createSettingsWindow(displayId: number, rect: number[], what: str
     role: 'settings',
     displayId: displayId,
     rect: rect,
-    open: async (): Promise<window.Window> => {
+    open: async (): Promise<OpenedWindow> => {
       const ready: Promise<window.Window> = awaitSettingsWindow(what);
       try {
         const want: Want = { bundleName: 'com.zinnober.shiying', abilityName: 'SettingsAbility' };
@@ -647,7 +794,8 @@ async function createSettingsWindow(displayId: number, rect: number[], what: str
       } catch (error) {
         settingsWindowFailed(describeError(error));
       }
-      return ready;
+      const win: window.Window = await ready;
+      return { win: win, kind: 'settings', context: settingsAbilityContext };
     },
     // 标题跟着核心当前语言走；与 Windows、macOS 的设置窗一样只留关闭按钮。
     decorate: async (win: window.Window, _windowId: number): Promise<void> => {
@@ -691,11 +839,9 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   }
   windows.delete(windowId);
   earlySurfaces.delete(windowId);
-  const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
-  if (ability !== undefined) {
-    floatContexts.delete(windowId);
-    await ability.terminateSelf();
-    hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）所在的 FloatAbility 已结束', windowId, entry.role);
+  if (entry.context !== null) {
+    await entry.context.terminateSelf();
+    hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）所在的 Ability 已结束', windowId, entry.role);
     return;
   }
   await entry.win.destroyWindow();
@@ -725,9 +871,13 @@ export async function setWindowRect(windowId: number, rect: number[], what: stri
 export async function setWindowVisible(windowId: number, visible: boolean, what: string): Promise<void> {
   const entry: SnipWindow = requireWindow(windowId, what);
   if (visible) {
-    if (floatContexts.has(windowId)) {
+    if (entry.kind === 'float') {
       // 隐藏贴图移回目标矩形后直接显示。
+      if (entry.context !== null) {
+        await entry.context.showAbility();
+      }
       await entry.win.setWindowFocusable(true);
+      await entry.win.setWindowTouchable(true);
       await entry.win.moveWindowTo(entry.rect[0], entry.rect[1]);
       await entry.win.resize(entry.rect[2] - entry.rect[0], entry.rect[3] - entry.rect[1]);
       await entry.win.showWindow();
@@ -736,17 +886,18 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     }
   } else if (entry.role === 'settings') {
     // 设置窗是独立 Ability 的主窗口，收起等于关闭：结束 Ability 连主窗口一起销毁，Dock 图标随之消失。
-    if (settingsAbilityContext === null) {
+    if (entry.context === null) {
       throw new Error(`${what}: 设置窗的宿主 Ability 上下文还没有登记`);
     }
-    await settingsAbilityContext.terminateSelf();
+    await entry.context.terminateSelf();
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=settings）已关闭', what, windowId);
     return;
   } else {
-    if (floatContexts.has(windowId)) {
-      // 隐藏贴图移到屏幕外并取消聚焦，不经过系统最小化。
+    if (entry.kind === 'float') {
+      // 隐藏贴图移到屏幕外并取消聚焦与触摸命中，不经过系统最小化。
       const offstage: number[] = offstageRect(entry.displayId);
       await entry.win.setWindowFocusable(false);
+      await entry.win.setWindowTouchable(false);
       await entry.win.moveWindowTo(offstage[0], offstage[1]);
       await entry.win.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
     } else {
@@ -764,7 +915,7 @@ export async function setWindowTopmost(windowId: number, topmost: boolean, what:
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：主窗口 %{public}d topmost=%{public}s', what, windowId, topmost ? 'true' : 'false');
     return;
   }
-  if (floatContexts.has(windowId)) {
+  if (entry.kind === 'float') {
     // 贴图窗、录屏条、长截图工具栏与预览条是 FloatAbility 的主窗口，可以置顶。
     await entry.win.setWindowTopmost(topmost);
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=%{public}s）topmost=%{public}s',
