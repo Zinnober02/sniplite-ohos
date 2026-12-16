@@ -38,7 +38,6 @@ export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'open_settings', titleKeys: ['Preferences'], command: 8 },
   { code: 'shortcuts', titleKeys: ['Keyboard Shortcuts'], command: 8, page: 6 },
   { code: 'toggle_hotkeys', titleKeys: ['Disable Hotkeys', 'Enable Hotkeys'], command: -1, toggleHotkeys: true },
-  { code: 'quit', titleKeys: ['Quit'], command: 9 },
 ];
 
 // 菜单标题：按核心当前语言（sniplite.ini 的设置）；开关项按当前状态取一项。
