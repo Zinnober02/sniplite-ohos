@@ -55,12 +55,8 @@ export function trayActionTitle(action: TrayAction): string {
   return parts.join(' / ');
 }
 
-// 从托盘菜单触发的抓屏类动作等菜单收起再派发：菜单是系统窗口，立刻抓屏会把菜单冻进画面。
-const TRAY_MENU_SETTLE_MS: number = 80;
-
-function waitsForMenuClose(command: number): boolean {
-  return command === 0 || command === 4 || command === 5 || command === 11 || command === 12;
-}
+// 托盘菜单动作等系统菜单收起再处理：菜单是独立系统窗口，立刻抓屏会把菜单冻进画面。
+const TRAY_MENU_SETTLE_MS: number = 100;
 
 const TRAY_TITLE: string = '拾影';
 
@@ -77,24 +73,7 @@ function actionOfMenuCode(code: string): TrayAction | null {
   return null;
 }
 
-// 右键菜单点了某一项：menuCode 对回动作编号，派发给核心。
-function onRightMenuClick(eventData: emitter.EventData): void {
-  const data: Record<string, Object> | undefined = eventData.data as Record<string, Object> | undefined;
-  if (data === undefined) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单事件没有 data');
-    return;
-  }
-  const raw: Object | undefined = data['menuCode'];
-  if (typeof raw !== 'string') {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单事件没有 menuCode');
-    return;
-  }
-  const code: string = raw as string;
-  const action: TrayAction | null = actionOfMenuCode(code);
-  if (action === null) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
-    return;
-  }
+function performTrayAction(action: TrayAction, code: string): void {
   if (action.toggleHotkeys === true) {
     const next: boolean = !hotkeysDisabled();
     setHotkeysDisabled(next).then(() => {
@@ -112,19 +91,35 @@ function onRightMenuClick(eventData: emitter.EventData): void {
     }
     return;
   }
-  if (waitsForMenuClose(action.command)) {
-    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 延迟 %{public}dms 派发动作 %{public}d（等菜单收起）',
-      code, TRAY_MENU_SETTLE_MS, action.command);
-    setTimeout((): void => {
-      requestAction(action.command);
-    }, TRAY_MENU_SETTLE_MS);
-    return;
-  }
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 触发动作 %{public}d', code, action.command);
   requestAction(action.command);
   if (action.togglePins === true) {
     refreshTrayMenu();
   }
+}
+
+// 右键菜单点了某一项：menuCode 对回动作编号，等菜单收起后派发给核心。
+function onRightMenuClick(eventData: emitter.EventData): void {
+  const data: Record<string, Object> | undefined = eventData.data as Record<string, Object> | undefined;
+  if (data === undefined) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单事件没有 data');
+    return;
+  }
+  const raw: Object | undefined = data['menuCode'];
+  if (typeof raw !== 'string') {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单事件没有 menuCode');
+    return;
+  }
+  const code: string = raw as string;
+  const action: TrayAction | null = actionOfMenuCode(code);
+  if (action === null) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
+    return;
+  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 延迟 %{public}dms 处理（等菜单收起）', code, TRAY_MENU_SETTLE_MS);
+  setTimeout((): void => {
+    performTrayAction(action, code);
+  }, TRAY_MENU_SETTLE_MS);
 }
 
 // 两张 24vp 图标：深色壁纸用白图标、浅色壁纸用黑图标。

@@ -61,22 +61,12 @@ function usesTopmostMainWindow(role: string): boolean {
 let overlayWindow: window.Window | null = null;
 let overlayWindowId: number = 0;
 
-// 常驻覆盖窗：应用启动时创建一次，抓图只显示与隐藏，不再每次启动 Ability。
-let persistentOverlay: SnipWindow | null = null;
-let persistentOverlayPrepare: Promise<SnipWindow> | null = null;
-// 覆盖窗结束后隔一小段时间再后台准备下一张，避开贴图窗等的 Ability 启动高峰。
-const OVERLAY_REPLACE_DELAY_MS: number = 200;
-let overlayReplaceTimer: number = -1;
-// 覆盖窗显示排在 createWindow 答复之后执行；窗口在显示前被结束时要取消这次显示。
-let overlayShowTimer: number = -1;
-// 覆盖窗是否正在显示，以及正在结束的覆盖窗编号；贴图窗等新 Ability 要等覆盖窗真正消失后再启动，
-// 避免同一进程里新主窗口创建和全屏覆盖窗销毁同时进行时系统把它们串行拖慢。
-let overlayVisible: boolean = false;
+// 覆盖窗正在结束的窗口编号；贴图窗等新 Ability 要等覆盖窗真正消失后再启动。
 let overlayHidingId: number = 0;
 let overlayHiddenWaiters: Array<() => void> = [];
 
 function waitOverlayHidden(): Promise<void> {
-  if (!overlayVisible && overlayHidingId === 0) {
+  if (overlayHidingId === 0) {
     return Promise.resolve();
   }
   return new Promise<void>((resolve: () => void): void => {
@@ -90,36 +80,6 @@ function releaseOverlayWaiters(): void {
   for (let index = 0; index < waiters.length; index++) {
     waiters[index]();
   }
-}
-
-async function createHiddenOverlay(displayId: number, what: string): Promise<SnipWindow> {
-  const entry: SnipWindow = await createFloatWindow('overlay', displayId, null, true, true, what, true);
-  await entry.win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
-  return entry;
-}
-
-async function buildPersistentOverlay(displayId: number, what: string): Promise<SnipWindow> {
-  const entry: SnipWindow = await createHiddenOverlay(displayId, what);
-  persistentOverlay = entry;
-  persistentOverlayPrepare = null;
-  hilog.info(LOG_DOMAIN, LOG_TAG, '常驻覆盖窗 %{public}d 已准备（隐藏，状态 %{public}d）',
-    entry.windowId, entry.win.getWindowStatus());
-  return entry;
-}
-
-// 启动时预先建好覆盖窗；抓图请求也走这里，保证整个进程只建一次。
-export function prepareOverlayWindow(displayId: number, what: string): Promise<SnipWindow> {
-  if (persistentOverlay !== null) {
-    return Promise.resolve(persistentOverlay);
-  }
-  if (persistentOverlayPrepare !== null) {
-    return persistentOverlayPrepare;
-  }
-  persistentOverlayPrepare = buildPersistentOverlay(displayId, what).catch((error: Object): SnipWindow => {
-    persistentOverlayPrepare = null;
-    throw error instanceof Error ? error as Error : new Error(describeError(error));
-  });
-  return persistentOverlayPrepare;
 }
 
 export function windowOf(windowId: number): SnipWindow | null {
@@ -193,20 +153,11 @@ export function forgetWindow(windowId: number): void {
     overlayWindowId = 0;
     overlayClosed = true;
   }
-  if (persistentOverlay !== null && persistentOverlay.windowId === windowId) {
-    persistentOverlay = null;
-    overlayClosed = true;
-  }
   if (windowId === overlayHidingId) {
     overlayHidingId = 0;
     releaseOverlayWaiters();
   }
   if (overlayClosed) {
-    if (overlayShowTimer >= 0) {
-      clearTimeout(overlayShowTimer);
-      overlayShowTimer = -1;
-    }
-    overlayVisible = false;
     overlayHidingId = 0;
     releaseOverlayWaiters();
   }
@@ -426,7 +377,7 @@ function launchAbilityContext(): common.UIAbilityContext {
 // 常驻上层窗口的启动参数：不占 Dock，由调用方摆好几何后再显示。
 interface FloatWindowCreateParams {
   excludeFromDock: boolean;
-  minimizeOnStart: boolean;
+  minimizeOnStart?: boolean;
   needAnimation: boolean;
 }
 
@@ -439,14 +390,14 @@ interface FloatStartOptions {
   windowCreateParams: FloatWindowCreateParams;
 }
 
-function floatStartOptions(displayId: number, role: string): StartOptions {
+function floatStartOptions(displayId: number, role: string, hidden: boolean): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
     // 关掉 Ability 启动动画与启动窗，抓图时不再出现开屏动画。
     withAnimation: false,
     hideStartWindow: true,
     startWindowBackgroundColor: '#00000000',
-    windowCreateParams: { excludeFromDock: true, minimizeOnStart: true, needAnimation: false },
+    windowCreateParams: { excludeFromDock: true, minimizeOnStart: hidden, needAnimation: false },
   };
   if (role === 'overlay') {
     // 覆盖窗直接以全屏模式启动，还原时第一帧就是整屏。
@@ -457,14 +408,6 @@ function floatStartOptions(displayId: number, role: string): StartOptions {
 
 // 退出应用前结束所有辅助 Ability：贴图/录屏条/长截图窗口与设置窗的宿主。
 export function terminateAuxiliaryAbilities(): void {
-  if (overlayReplaceTimer >= 0) {
-    clearTimeout(overlayReplaceTimer);
-    overlayReplaceTimer = -1;
-  }
-  if (overlayShowTimer >= 0) {
-    clearTimeout(overlayShowTimer);
-    overlayShowTimer = -1;
-  }
   const contexts: common.UIAbilityContext[] = [];
   floatContexts.forEach((ctx: common.UIAbilityContext): void => {
     contexts.push(ctx);
@@ -506,28 +449,6 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
   } else {
     frame = rect;
   }
-  // 抓图时复用启动时建好的常驻覆盖窗：只还原窗口，不新建 Ability。
-  if (role === 'overlay' && !hidden) {
-    const existing: SnipWindow = await prepareOverlayWindow(displayId, what);
-    overlayVisible = true;
-    hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗请求复用常驻窗口 %{public}d（%{public}s）', existing.windowId, what);
-    // 等 native 收到窗口编号并画好新一帧后再显示，避免露出上一张画面。
-    if (overlayShowTimer >= 0) {
-      clearTimeout(overlayShowTimer);
-    }
-    overlayShowTimer = setTimeout((): void => {
-      overlayShowTimer = -1;
-      if (persistentOverlay === null || persistentOverlay.windowId !== existing.windowId) {
-        return;
-      }
-      existing.win.restore().then((): void => {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '常驻覆盖窗 %{public}d 已显示', existing.windowId);
-      }).catch((error: Object): void => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '显示常驻覆盖窗 %{public}d 失败：%{public}s', existing.windowId, describeError(error));
-      });
-    }, 0);
-    return existing;
-  }
   nameSequence += 1;
   if (usesTopmostMainWindow(role)) {
     const requestId: number = ++nextFloatRequest;
@@ -547,7 +468,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await launchAbilityContext().startAbility(want, floatStartOptions(displayId, role));
+          await launchAbilityContext().startAbility(want, floatStartOptions(displayId, role, hidden));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }
@@ -560,6 +481,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       },
       decorate: async (win: window.Window, _windowId: number): Promise<void> => {
         // 主窗口默认带标题栏与三键；贴图、录屏条、长截图工具栏自己画，全部隐藏。
+        win.setWindowBackgroundColor('#00000000');
         win.setWindowDecorVisible(false);
         win.setWindowTitleButtonVisible(false, false, false);
         // 结束窗口时的转场动画设为 0，贴图等小窗关闭直接消失。
@@ -574,13 +496,9 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         }
         await win.setWindowTopmost(topmost);
       },
-      // FloatAbility 主窗口以最小化状态启动。覆盖窗在还原前先最大化：
-      // 还原后第一帧就是整屏，不会先露出普通窗口尺寸再放大。
+      // 主窗口直接显示，不经过最小化还原，避免系统还原动画。
       show: async (win: window.Window): Promise<void> => {
-        if (role === 'overlay') {
-          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
-        }
-        await win.restore();
+        await win.showWindow();
       },
       afterShown: async (win: window.Window, windowId: number): Promise<void> => {
         if (role === 'overlay') {
@@ -735,36 +653,8 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   if (entry.role === 'main') {
     throw new Error(`${what}: 窗口 ${windowId} 是主窗口，不能经 destroyWindow 销毁`);
   }
-  // 常驻覆盖窗结束时先结束当前窗口（销毁转场动画为 0，窗口直接消失），
-  // 下一张隐藏覆盖窗稍后在后台准备，避免和贴图窗等新 Ability 同时启动拖慢当前窗口消失。
-  if (entry.role === 'overlay' && persistentOverlay !== null && persistentOverlay.windowId === windowId) {
-    if (overlayShowTimer >= 0) {
-      clearTimeout(overlayShowTimer);
-      overlayShowTimer = -1;
-    }
-    persistentOverlay = null;
-    overlayVisible = false;
+  if (entry.role === 'overlay') {
     overlayHidingId = windowId;
-    windows.delete(windowId);
-    earlySurfaces.delete(windowId);
-    surfaceWaiters.delete(windowId);
-    const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
-    if (ability !== undefined) {
-      floatContexts.delete(windowId);
-      await ability.terminateSelf();
-    } else {
-      await entry.win.destroyWindow();
-    }
-    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：常驻覆盖窗 %{public}d 已结束', what, windowId);
-    overlayReplaceTimer = setTimeout((): void => {
-      overlayReplaceTimer = -1;
-      prepareOverlayWindow(entry.displayId, what).then((next: SnipWindow): void => {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '下一张常驻覆盖窗 %{public}d 已准备', next.windowId);
-      }).catch((error: Object): void => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '后台准备下一张常驻覆盖窗失败：%{public}s', describeError(error));
-      });
-    }, OVERLAY_REPLACE_DELAY_MS);
-    return;
   }
   windows.delete(windowId);
   earlySurfaces.delete(windowId);

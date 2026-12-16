@@ -24,7 +24,6 @@ import {
   SnipWindow,
   clearMainWindow,
   forgetWindow,
-  prepareOverlayWindow,
   refreshSettingsTitle,
   registerMainWindow,
 } from '../common/windowStore';
@@ -99,11 +98,6 @@ struct Index {
     Promise.all([grantsReady, windowReady]).then((): Promise<void> => {
       this.startCore(context, host);
       this.attach();
-      prepareOverlayWindow(this.displayId, '启动时准备覆盖窗').then((entry: SnipWindow): void => {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '常驻覆盖窗 %{public}d 已就绪', entry.windowId);
-      }).catch((error: Object): void => {
-        hilog.error(LOG_DOMAIN, LOG_TAG, '准备常驻覆盖窗失败：%{public}s', describeError(error));
-      });
       return this.finishStartup(context);
     }).catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '启动流程失败：%{public}s', describeError(error));
