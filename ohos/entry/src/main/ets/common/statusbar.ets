@@ -62,6 +62,11 @@ const TRAY_TITLE: string = '拾影';
 
 let trayAdded: boolean = false;
 let lastTooltip: string = '';
+
+// 托盘图标当前是否真的注册在状态栏上；贴图的隐藏启动绑定状态栏图标，注册前不能用。
+export function trayRegistered(): boolean {
+  return trayAdded;
+}
 let menuListener: ((eventData: emitter.EventData) => void) | null = null;
 
 function actionOfMenuCode(code: string): TrayAction | null {

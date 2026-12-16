@@ -9,6 +9,7 @@ import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { abilityContext, mainWindowOrNull } from './appState';
 import { label } from './i18n';
+import { trayRegistered } from './statusbar';
 import {
   JsonObject,
   boolField,
@@ -34,6 +35,7 @@ export interface SnipWindow {
   // 窗口在桌面上的目标矩形；隐藏贴图移到屏幕外后，显示时按它恢复。
   rect: number[];
   visible: boolean;
+  hiddenByStartup: boolean;
 }
 
 // 建好的窗口按 windowId 登记；主窗口的角色是 main。
@@ -187,6 +189,7 @@ export function registerMainWindow(win: window.Window): SnipWindow {
     surfaceId: '',
     rect: [frame.left, frame.top, frame.left + frame.width, frame.top + frame.height],
     visible: true,
+    hiddenByStartup: false,
   };
   windows.set(props.id, entry);
   mainWindowId = props.id;
@@ -335,6 +338,8 @@ interface WindowBuild {
   geometryInStartOptions?: boolean;
   // 建好后保持隐藏（隐藏贴图用）：窗口移到屏幕外并取消聚焦，显示时再移回目标矩形。
   keepHidden?: boolean;
+  // 隐藏贴图由 startupVisibility 隐藏，不需要移到屏幕外。
+  hiddenByStartup?: boolean;
   // 显示窗口的方式；FloatAbility 主窗口与子窗都用 showWindow()。
   show?: (win: window.Window) => Promise<void>;
   // 启动时隐藏的 Ability 在显示前先拉回前台。
@@ -372,6 +377,7 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       surfaceId: '',
       rect: rect,
       visible: !keepHidden,
+      hiddenByStartup: build.hiddenByStartup === true,
     });
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d 已创建（role=%{public}s display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
       kind, windowId, role, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
@@ -392,11 +398,13 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       }
     }
     if (keepHidden) {
-      const offstage: number[] = offstageRect(actualDisplay);
-      await created.setWindowFocusable(false);
-      await created.setWindowTouchable(false);
-      await created.moveWindowTo(offstage[0], offstage[1]);
-      await created.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+      if (build.hiddenByStartup !== true) {
+        const offstage: number[] = offstageRect(actualDisplay);
+        await created.setWindowFocusable(false);
+        await created.setWindowTouchable(false);
+        await created.moveWindowTo(offstage[0], offstage[1]);
+        await created.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+      }
     } else if (placeGeometry && !geometryApplied) {
       if (prepare !== undefined) {
         await prepare(created);
@@ -446,6 +454,7 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       surfaceId: surfaceId,
       rect: rect,
       visible: !keepHidden,
+      hiddenByStartup: build.hiddenByStartup === true,
     };
     windows.set(windowId, entry);
     if (role === 'overlay') {
@@ -546,7 +555,7 @@ interface FloatStartOptions {
   windowCreateParams: FloatWindowCreateParams;
 }
 
-function floatStartOptions(displayId: number, role: string, frame: number[]): StartOptions {
+function floatStartOptions(displayId: number, role: string, frame: number[], startupHidden: boolean): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
     // 关掉 Ability 启动动画与启动窗，抓图时不再出现开屏动画。
@@ -567,7 +576,7 @@ function floatStartOptions(displayId: number, role: string, frame: number[]): St
     options.minWindowWidth = 1;
     options.minWindowHeight = 1;
   }
-  if (role === 'pin') {
+  if (role === 'pin' && startupHidden) {
     options.processMode = contextConstant.ProcessMode.ATTACH_TO_STATUS_BAR_ITEM;
     options.startupVisibility = contextConstant.StartupVisibility.STARTUP_HIDE;
   }
@@ -617,6 +626,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
   nameSequence += 1;
   if (usesTopmostMainWindow(role)) {
     const requestId: number = ++nextFloatRequest;
+    const startupHidden: boolean = role === 'pin' && trayRegistered();
     return buildWindow({
       kind: '窗口',
       role: role,
@@ -624,7 +634,8 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       rect: frame,
       placeGeometry: role !== 'overlay',
       geometryInStartOptions: role !== 'overlay',
-      revealAbility: role === 'pin',
+      revealAbility: startupHidden,
+      hiddenByStartup: startupHidden,
       keepHidden: hidden,
       open: async (): Promise<OpenedWindow> => {
         const ready: Promise<FloatReady> = awaitFloatWindow(requestId, what);
@@ -635,7 +646,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await abilityContext().startAbility(want, floatStartOptions(displayId, role, frame));
+          await abilityContext().startAbility(want, floatStartOptions(displayId, role, frame, startupHidden));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }
@@ -872,15 +883,17 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
   const entry: SnipWindow = requireWindow(windowId, what);
   if (visible) {
     if (entry.kind === 'float') {
-      // 隐藏贴图移回目标矩形后直接显示。
-      if (entry.context !== null) {
-        await entry.context.showAbility();
+      if (entry.hiddenByStartup) {
+        if (entry.context !== null) {
+          await entry.context.showAbility();
+        }
+      } else {
+        await entry.win.setWindowFocusable(true);
+        await entry.win.setWindowTouchable(true);
+        await entry.win.moveWindowTo(entry.rect[0], entry.rect[1]);
+        await entry.win.resize(entry.rect[2] - entry.rect[0], entry.rect[3] - entry.rect[1]);
+        await entry.win.showWindow();
       }
-      await entry.win.setWindowFocusable(true);
-      await entry.win.setWindowTouchable(true);
-      await entry.win.moveWindowTo(entry.rect[0], entry.rect[1]);
-      await entry.win.resize(entry.rect[2] - entry.rect[0], entry.rect[3] - entry.rect[1]);
-      await entry.win.showWindow();
     } else {
       await entry.win.showWindow();
     }
@@ -894,12 +907,15 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     return;
   } else {
     if (entry.kind === 'float') {
-      // 隐藏贴图移到屏幕外并取消聚焦与触摸命中，不经过系统最小化。
-      const offstage: number[] = offstageRect(entry.displayId);
-      await entry.win.setWindowFocusable(false);
-      await entry.win.setWindowTouchable(false);
-      await entry.win.moveWindowTo(offstage[0], offstage[1]);
-      await entry.win.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+      if (entry.hiddenByStartup) {
+        await entry.win.minimize();
+      } else {
+        const offstage: number[] = offstageRect(entry.displayId);
+        await entry.win.setWindowFocusable(false);
+        await entry.win.setWindowTouchable(false);
+        await entry.win.moveWindowTo(offstage[0], offstage[1]);
+        await entry.win.resize(offstage[2] - offstage[0], offstage[3] - offstage[1]);
+      }
     } else {
       await entry.win.minimize();
     }
