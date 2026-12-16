@@ -28,12 +28,16 @@ export const PIN_MENU_ITEMS: PinMenuItem[] = [
   { command: 10, textKey: 'Preferences' },
 ];
 
-// 菜单标题：标签表里 \t 后面是快捷键提示，菜单里用两个空格隔开显示。
-export function pinMenuTitle(item: PinMenuItem): string {
+// 菜单项正文：标签表里 \t 前面是标题，\t 后面是快捷键提示。
+export function pinMenuContent(item: PinMenuItem): string {
   const text: string = label(item.textKey);
   const tab: number = text.indexOf('\t');
-  if (tab < 0) {
-    return text;
-  }
-  return `${text.substring(0, tab)}  ${text.substring(tab + 1)}`;
+  return tab < 0 ? text : text.substring(0, tab);
+}
+
+// 菜单项右侧的快捷键提示。
+export function pinMenuShortcut(item: PinMenuItem): string {
+  const text: string = label(item.textKey);
+  const tab: number = text.indexOf('\t');
+  return tab < 0 ? '' : text.substring(tab + 1);
 }

@@ -942,7 +942,8 @@ fn runCommand(slot: usize, code: u32) bool {
             return true;
         },
         2 => {
-            if (!image_io.savePinDialog(pin.image.ptr, pin.width, pin.height, pin.width)) {
+            // 保存 picker 要挂在贴图窗上；宿主拿到窗口编号才能避开隐藏的常驻覆盖窗。
+            if (!image_io.savePinDialog(pin.window_id, pin.image.ptr, pin.width, pin.height, pin.width)) {
                 std.log.err("贴图 {d} 另存为没有打开保存对话框", .{slot});
                 return false;
             }

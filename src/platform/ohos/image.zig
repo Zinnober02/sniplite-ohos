@@ -495,7 +495,7 @@ pub fn imageSaveFile(_: ?*anyopaque, path_utf8: [*:0]const u8, format: types.Ima
     return saveNamed(buffer[0..path.len :0], format, pixels, width, height, stride_pixels);
 }
 
-fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32, replay: bool) bool {
+fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32, replay: bool, host_window_id: u32) bool {
     if (width <= 0 or height <= 0 or stride_pixels < width) {
         std.log.err("image_save_dialog 参数非法: {d}x{d} stride={d}", .{ width, height, stride_pixels });
         return false;
@@ -529,8 +529,14 @@ fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width
         std.log.err("另存为建议文件名转义失败", .{});
         return false;
     };
-    var json_buf: [1100]u8 = undefined;
-    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s}}}", .{quoted_name}) catch return false;
+    // 宿主拿到发起窗口编号后把保存 picker 挂到那个窗口上；没有编号时由宿主按默认顺序选。
+    var json_buf: [1200]u8 = undefined;
+    var json: []const u8 = undefined;
+    if (host_window_id == 0) {
+        json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s}}}", .{quoted_name}) catch return false;
+    } else {
+        json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, host_window_id }) catch return false;
+    }
     const temp = tempPath() orelse return false;
     const temp_fd = open(temp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_uint, 0o600));
     if (temp_fd < 0) {
@@ -568,17 +574,18 @@ pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels:
         std.log.warn("另存为对话框已经打开，忽略重复请求", .{});
         return false;
     }
-    _ = startSaveDialog(default_name_utf8, pixels, width, height, stride_pixels, true);
+    _ = startSaveDialog(default_name_utf8, pixels, width, height, stride_pixels, true, 0);
     return false;
 }
 
 // 贴图另存为：打开保存对话框，返回是否成功发起；完成后不重放核心输入。
-pub fn savePinDialog(pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32) bool {
+// window_id 是贴图窗编号，保存 picker 挂在贴图窗上。
+pub fn savePinDialog(window_id: u32, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32) bool {
     if (save_pending) {
         std.log.warn("另存为对话框已经打开，忽略贴图另存为请求", .{});
         return false;
     }
-    return startSaveDialog("", pixels, width, height, stride_pixels, false);
+    return startSaveDialog("", pixels, width, height, stride_pixels, false, window_id);
 }
 
 // ---- 目录选择（设置页用，T6 调用） ----------------------------------------

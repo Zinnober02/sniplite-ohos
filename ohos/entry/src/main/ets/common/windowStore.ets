@@ -163,9 +163,17 @@ export async function refreshSettingsTitle(what: string): Promise<void> {
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：设置窗 %{public}d 标题已刷新', what, settings.windowId);
 }
 
-// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就挂在设置窗上；否则挂在覆盖窗（独立子窗）上，
-// 保存选择器就是从覆盖窗发起的。常驻主窗口始终最小化，不能挂在它上面。
-export function dialogHostWindow(): window.Window | null {
+// 文件选择器这类模态窗挂在哪个窗口：请求里给了发起窗口编号时优先挂在那个窗口上（贴图另存就是
+// 从贴图窗发起的）；没有编号或那个窗口不在窗口表里时，设置窗开着就挂在设置窗上，否则挂在覆盖窗上。
+// 常驻主窗口始终最小化，不能挂在它上面。
+export function dialogHostWindow(requestedWindowId: number = 0): window.Window | null {
+  if (requestedWindowId > 0) {
+    const requested: SnipWindow | null = windowOf(requestedWindowId);
+    if (requested !== null) {
+      return requested.win;
+    }
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '选择器的发起窗口 %{public}d 不在窗口表里，回退到默认宿主窗口', requestedWindowId);
+  }
   let settings: window.Window | null = null;
   let overlay: window.Window | null = null;
   windows.forEach((entry: SnipWindow): void => {

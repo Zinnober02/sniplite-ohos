@@ -1,11 +1,11 @@
-import { NodeContent } from '@kit.ArkUI';
+import { NodeContent, uiMaterial } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
 import { setSettingsUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
-import { PIN_MENU_ITEMS, PinMenuItem, pinMenuTitle } from '../common/pinMenu';
+import { PIN_MENU_ITEMS, PinMenuItem, pinMenuContent, pinMenuShortcut } from '../common/pinMenu';
 
 // 所有辅助窗口共用的页面：覆盖窗与 confirm/color 对话框（独立子窗）、贴图窗、录屏条、长截图工具栏/预览条（FloatAbility 主窗口）。
 // 窗口编号、屏幕与角色由建窗方经 loadContent 的 LocalStorage 传进来；画面全部由核心自绘，
@@ -114,27 +114,22 @@ struct FloatWindow {
     }
   }
 
-  // 贴图窗的菜单：标题走核心 i18n；右键菜单与右上角的悬浮按钮共用这一份。
+  // 菜单材质：菜单类浮层使用较厚的沉浸式系统材质（THICK），由系统按设备算力与深浅色适配。
+  private pinMenuMaterial(): uiMaterial.ImmersiveMaterial {
+    return new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
+  }
+
+  // 贴图窗的菜单：使用系统 Menu/MenuItem，菜单项自带悬停与按压反馈，系统材质负责背景模糊与边缘流光。
   @Builder
   pinMenuBuilder() {
-    Column() {
+    Menu() {
       ForEach(PIN_MENU_ITEMS, (item: PinMenuItem) => {
-        Text(pinMenuTitle(item))
-          .fontSize(14)
-          .fontColor('#E6000000')
-          .width('100%')
-          .height(34)
-          .padding({ left: 12, right: 12 })
+        MenuItem({ content: pinMenuContent(item), labelInfo: pinMenuShortcut(item) })
           .onClick(() => {
             this.runPinCommand(item);
           })
       }, (item: PinMenuItem) => `${item.command}`)
     }
-    .width(200)
-    .alignItems(HorizontalAlign.Start)
-    .padding({ top: 4, bottom: 4 })
-    .backgroundColor(Color.White)
-    .borderRadius(8)
   }
 
   // 窗口内容：核心的画面节点加上输入法承载节点。
@@ -157,7 +152,7 @@ struct FloatWindow {
         .fontColor(Color.White)
         .backgroundColor('#99000000')
         .position({ right: 4, top: 4 })
-        .bindMenu(this.pinMenuBuilder)
+        .bindMenu(this.pinMenuBuilder, { systemMaterial: this.pinMenuMaterial() })
     }
   }
 
@@ -169,7 +164,7 @@ struct FloatWindow {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
-      .bindContextMenu(this.pinMenuBuilder, ResponseType.RightClick)
+      .bindContextMenu(this.pinMenuBuilder, ResponseType.RightClick, { systemMaterial: this.pinMenuMaterial() })
     } else {
       Stack() {
         this.windowContent()

@@ -172,7 +172,7 @@ interface Host {
 | setWindowRect | 异步或通知 | `{"windowId":N,"rect":[l,t,r,b]}` | `{}` | 贴图移动与缩放、录屏条拖动（id 为 0 的通知） |
 | setWindowVisible | 异步 | `{"windowId":N,"visible":bool}` | `{}` | 覆盖窗、贴图、设置窗（收起即关闭设置 Ability） |
 | setWindowTopmost | 异步 | `{"windowId":N,"topmost":bool}` | `{}` | T6 贴图置顶 |
-| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png"}` | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog`（`fileSuffixChoices` 只允许 suggestedName 的扩展名） |
+| savePath | 异步 | `{"suggestedName":"sniplite-2026-12-15_23.00.00.png","windowId":N}`（`windowId` 可选） | `{"fd":N,"uri":"file://..."}` | T3 `image_save_dialog`、贴图菜单「另存为」（带贴图窗编号）、录屏另存（`fileSuffixChoices` 只允许 suggestedName 的扩展名） |
 | pickFolder | 异步 | `{"initialPath":"..."}` | `{"path":"/data/storage/..."}` | 设置窗画布动作码 9（保存目录）、10（录屏目录）、11（配置目录） |
 | fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts`（启动时发一次，缓存后同步枚举） |
 | hotkeys | 异步 | `{"bindings":[{"slot":N,"combo":"Ctrl+Shift+A"}]}` | `{"conflicts":[{"slot":N,"combo":"...","owners":["..."]}]}` | T4、T6 |
@@ -194,7 +194,7 @@ interface Host {
 - `setWindowRect`：`moveWindowTo` 加 `resize`；`rect` 的宽高必须为正。
 - `setWindowVisible`：`visible=true` 对子窗调 `showWindow`，对 `FloatAbility` 主窗口调 `restore()`；`false` 对子窗与 `FloatAbility` 主窗口是 `minimize` 隐藏，对设置窗是结束 `SettingsAbility`（主窗口与 Dock 图标一起消失，下次打开重新建窗）。
 - `setWindowTopmost`：主窗口（常驻主窗、`FloatAbility` 的覆盖窗、贴图窗、录屏条、长截图窗口）调 `setWindowTopmost`（需要 `WINDOW_TOPMOST`，声明的 system_grant 权限）；确认、取色子窗没有置顶层级，只写 hilog。
-- `savePath`：ArkTS 用文件保存 picker 建出目标文件（`newFileNames=[suggestedName]`，并用 `fileSuffixChoices` 把可选后缀限定成 suggestedName 的那个扩展名，用户改不了后缀），`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。用户取消回 ok=false 加 `"cancelled":true`。
+- `savePath`：ArkTS 用文件保存 picker 建出目标文件（`newFileNames=[suggestedName]`，并用 `fileSuffixChoices` 把可选后缀限定成 suggestedName 的那个扩展名，用户改不了后缀），`fs.openSync(uri, READ_WRITE|CREATE)` 后把 fd 交给 native，写的所有权与关闭都归 native。可选字段 `windowId` 是发起保存的窗口编号（贴图另存传贴图窗编号），ArkTS 用 `windowStore.dialogHostWindow(windowId)` 把 picker 挂到那个窗口上；没有编号或窗口不在窗口表里时按设置窗、覆盖窗的顺序选宿主，常驻主窗口始终最小化，不能作为宿主。用户取消回 ok=false 加 `"cancelled":true`。
 - `pickFolder`：ArkTS 用目录 picker 选目录，`authMode` 固定 `false`（常规文件管理界面，能自由浏览；为 `true` 时系统拉起的是文管授权界面，只停在指定目录申请授权），`initialPath` 能换成 `file://docs` 下的 URI 时只作为 `defaultFilePathUri` 定位初始目录，否则从默认位置打开并记 WARN。选完做 `fileShare.persistPermission`（目录完整模式 `READ|WRITE|CREATE|DELETE|RENAME`，失败退回 `READ|WRITE` 并记 WARN）与 `fileShare.activatePermission` 授权持久化，把 URI 换成真实路径回给 native。取消回 `"cancelled":true`。
 - `fonts`：`UIContext.getFont().getSystemFontList()` 的字体名单。
 - `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键（OHOS 全局快捷键需要 1 到 4 个 Ctrl/Shift/Alt 修饰键加一个主键）`（解析不出或用了 Cmd）、`注册失败：<错误>`（订阅时抛出的其他错误）。平台层收到冲突后把槽位掩码交给 `snip_core_hotkey_errors`，设置页把失败槽位标红。启动时与每次配置写回后唯一的注册入口是平台层的 `sendHotkeys()`：配置写回前先跑 `applyHotkeyDefaults()`（设置页「恢复默认」把快捷键还原成核心裸键默认值时立即改回鸿蒙组合键），核心配置里仍是库存默认值的槽位由 `applyHotkeyDefaults()` 换成鸿蒙的默认组合键（方案第 5 节：抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、隐藏/显示贴图 Ctrl+Shift+H 槽位 4、取色 Ctrl+Shift+C 槽位 5、录屏 Ctrl+Shift+R 槽位 6、长截图 Ctrl+Shift+L 槽位 9；OCR 槽位改不绑定），用户改过的槽位保持原样。
@@ -209,7 +209,7 @@ interface Host {
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；`surfaceResized` 按新尺寸重画，页面销毁走 `detachSurface`。
 - 窗口识别没有独立的 host op：`window.getAllMainWindowInfo()` 与 native 的 `OH_WindowManager_GetAllMainWindowInfo` 只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形。
 - `imeCaret` 的请求里带 `windowId`（设置窗的路径字段编辑时发），ArkTS 据此优先使用该窗口页面里的承载节点。
-- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单项就是 `pinCommand` 支持的 11 条（1 复制、2 另存为、3 编辑、4 恢复原始尺寸、5 置顶、6 关闭、7 关闭全部、20..23 旋转与翻转），标题走 `translate`（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
+- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单用系统 `Menu` 与 `MenuItem`（正文走 `content`，快捷键提示走 `labelInfo`），右键菜单与「⋯」按钮都通过 `ContextMenuOptions.systemMaterial` 设置 `uiMaterial.ImmersiveMaterial`（`ImmersiveStyle.THICK`），背景模糊、边缘流光与菜单项悬停、按压反馈由系统提供；菜单项就是 `pinCommand` 支持的 11 条（1 复制、2 另存为、3 编辑、4 恢复原始尺寸、5 置顶、6 关闭、7 关闭全部、20..23 旋转与翻转），标题走 `translate`（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
 - 启动顺序：主页面 `start(host)` 成功后注册默认热键与状态栏，交出主窗口的 surface 与节点，然后查 `CUSTOM_SCREEN_CAPTURE`：没授予就 `requestPermissionsFromUser`；权限流程结束后最小化主窗口（主窗口只是 native 渲染的宿主，常驻的是托盘与全局快捷键），并弹一条 toast（已授予：标签 `拾影 is ready: Ctrl+Shift+A to capture`；未授予：`拾影 is ready, but screen capture permission is missing`），提示文字经 `translate` 取译文。页面再次显示（用户从任务栏或托盘召回）时重新最小化。
 
 ## 5. 时序
@@ -249,7 +249,7 @@ sequenceDiagram
 
 ### 保存对话框的异步结算
 
-`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话，覆盖窗保持显示）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由长截图宿主通过 `image.setSaveDoneHandler(fn(ok, ctx))` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish(1, ...)`，此时 `image_save_dialog` 返回已结算的 true）；`image.saveDialogPending()` 告诉宿主 savePath 是否正在等答复。贴图菜单「另存为」直接调 `image.savePinDialog`，不经过核心钩子记录与重放输入，保存完成后只提示结果。长截图的退出确认同样没有可重放的输入，由 `dialogs.setConfirmDoneHandler(fn(confirmed, source, ctx))` 接管：确认后回调里再调 `snip_core_stitch_can_leave(source)` 消费确认结果，取消时回调收到 false。两个 handler 只在长截图会话期间注册，普通覆盖窗会话不注册。
+`image_save_dialog` 同样是同步钩子，但 `savePath` 是异步 op：第一次调用先按核心 `save_jpeg` 设置（PNG 或 JPEG）把像素编码到沙箱临时文件，发 `savePath` 后返回 `false`（核心保持会话，覆盖窗保持显示）。`hostResult` 回来后把临时文件字节拷进 ArkTS 给的 fd 并关闭；成功后重放触发输入，核心再次进入 `image_save_dialog` 时返回 `true` 结束保存流程，取消/失败不重放。长截图流程的保存由长截图宿主通过 `image.setSaveDoneHandler(fn(ok, ctx))` 接管重放（保存结束后回调里再次调用 `snip_core_stitch_finish(1, ...)`，此时 `image_save_dialog` 返回已结算的 true）；`image.saveDialogPending()` 告诉宿主 savePath 是否正在等答复。贴图菜单「另存为」直接调 `image.savePinDialog(pin.window_id, ...)`，请求 `savePath` 时带上贴图窗编号，picker 挂在贴图窗上；它不经过核心钩子记录与重放输入，保存完成后只提示结果。长截图的退出确认同样没有可重放的输入，由 `dialogs.setConfirmDoneHandler(fn(confirmed, source, ctx))` 接管：确认后回调里再调 `snip_core_stitch_can_leave(source)` 消费确认结果，取消时回调收到 false。两个 handler 只在长截图会话期间注册，普通覆盖窗会话不注册。
 
 窗口被系统或用户关掉时按取消处理。
 
