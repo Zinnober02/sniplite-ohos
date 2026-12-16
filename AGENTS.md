@@ -7,6 +7,7 @@
 - 设计文档在 `docs/ohos-port-plan.md` 与 `docs/ohos-napi-contract.md`。
 - 本机设备通过 hdc 连接 `127.0.0.1:36087`，构建工具 `devecocli` 与 Zig 位于 `/storage/Users/currentUser/.harmonybrew/bin`。
 - 不要用 `/tmp` 保存中间产物；截图与临时脚本放 `.zig-cache/shots`，设备侧临时文件放 `/data/local/tmp`。
+- 注释只保留最关键的一句话，不写长篇背景、过程叙述或复述代码逻辑。
 
 ## 常用工作流
 
