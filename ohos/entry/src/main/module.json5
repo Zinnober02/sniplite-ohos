@@ -10,7 +10,7 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    // 受限 ACL 权限（SYSTEM_FLOAT_WINDOW、CONTROL_DEVICE、READ_PASTEBOARD、CUSTOM_SCREEN_RECORDING）
+    // 受限 ACL 权限（CONTROL_DEVICE、READ_PASTEBOARD、CUSTOM_SCREEN_RECORDING）
     // 要等 AGC 签发并批准的调试 profile 的 acls.allowed-acls 列出之后才能声明，否则安装报 9568289。
     // 申请流程见 docs/ohos-port-plan.md 第 5 节；拿到带 ACL 的 profile 后再补声明。
     "requestPermissions": [
@@ -87,6 +87,19 @@
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
+        "exported": false
+      },
+      {
+        // 贴图窗、录屏条、长截图工具栏与预览条的宿主：multiton，每次建窗一个新实例，
+        // 用主窗口配合 WINDOW_TOPMOST 保持在其他窗口上方。
+        "name": "FloatAbility",
+        "srcEntry": "./ets/entryability/FloatAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:startIcon",
+        "startWindowBackground": "$color:start_window_background",
+        "launchType": "multiton",
         "exported": false
       }
     ],

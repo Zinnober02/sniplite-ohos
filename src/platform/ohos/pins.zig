@@ -1,7 +1,7 @@
 //
 // pins.zig
 //
-// 贴图窗：经 host op createWindow(role=pin) 让 ArkTS 建 TYPE_FLOAT 窗口，
+// 贴图窗：经 host op createWindow(role=pin) 让 ArkTS 建 FloatAbility 主窗口（置顶由 WINDOW_TOPMOST 控制），
 // 图像按窗口尺寸做变换与缩放（核心 capture/pin.zig 的变换与缩放），像素经
 // compositor 的 paint 回调整帧交给交换链；窗口的移动、缩放、显隐与销毁
 // 同样走 host op。

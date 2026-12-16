@@ -1,7 +1,8 @@
-// 窗口的创建、登记与操作：常驻主窗口、设置窗（SettingsAbility 主窗口）与 TYPE_FLOAT 覆盖窗、贴图窗、录屏条、对话框窗。
+// 窗口的创建、登记与操作：常驻主窗口、设置窗（SettingsAbility 主窗口）、常驻上层窗口（FloatAbility 主窗口：
+// 贴图、录屏条、长截图工具栏/预览条）与覆盖窗、对话框窗（独立子窗）。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
-import { common, Want } from '@kit.AbilityKit';
+import { common, StartOptions, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -41,6 +42,21 @@ let settingsWaiter: ((win: window.Window | null) => void) | null = null;
 let settingsWaitTimer: number = 0;
 let settingsAbilityContext: common.UIAbilityContext | null = null;
 
+// 常驻上层窗口由 multiton 的 FloatAbility 承载；每次建窗一个实例，请求编号对应一个主窗口。
+interface FloatWaiter {
+  resolve: (win: window.Window) => void;
+  reject: (reason: Error) => void;
+  timer: number;
+}
+const floatWaiters: Map<number, FloatWaiter> = new Map<number, FloatWaiter>();
+const floatContexts: Map<number, common.UIAbilityContext> = new Map<number, common.UIAbilityContext>();
+let nextFloatRequest: number = 0;
+
+// 需要始终显示在其他应用窗口上方的角色走 FloatAbility 主窗口；其余用独立子窗。
+function usesTopmostMainWindow(role: string): boolean {
+  return role === 'pin' || role === 'record' || role === 'long';
+}
+
 export function windowOf(windowId: number): SnipWindow | null {
   const entry: SnipWindow | undefined = windows.get(windowId);
   return entry === undefined ? null : entry;
@@ -64,8 +80,8 @@ export function registerMainWindow(win: window.Window): SnipWindow {
   return entry;
 }
 
-// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就用设置窗，它才是用户正在操作的窗口；
-// 主窗口启动后一直是最小化的，挂在它上面选择器不会出现在前台。
+// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就挂在设置窗上；主窗口启动后一直是最小化的，
+// 不能挂在它上面（选择器不会出现在前台），这时不给窗口，选择器单独打开。
 // 设置窗打开期间刷新它的标题：核心配置写回后语言可能变了，标题要跟着当前语言走。
 export async function refreshSettingsTitle(what: string): Promise<void> {
   let settings: SnipWindow | null = null;
@@ -81,17 +97,19 @@ export async function refreshSettingsTitle(what: string): Promise<void> {
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：设置窗 %{public}d 标题已刷新', what, settings.windowId);
 }
 
+// 文件选择器这类模态窗挂在哪个窗口：设置窗开着就挂在设置窗上；否则挂在覆盖窗（独立子窗）上，
+// 保存选择器就是从覆盖窗发起的。常驻主窗口始终最小化，不能挂在它上面。
 export function dialogHostWindow(): window.Window | null {
   let settings: window.Window | null = null;
+  let overlay: window.Window | null = null;
   windows.forEach((entry: SnipWindow): void => {
     if (entry.role === 'settings') {
       settings = entry.win;
+    } else if (entry.role === 'overlay') {
+      overlay = entry.win;
     }
   });
-  if (settings !== null) {
-    return settings;
-  }
-  return mainWindowOrNull();
+  return settings !== null ? settings : overlay;
 }
 
 // EntryAbility 的窗口阶段销毁时摘掉主窗口的登记。
@@ -194,6 +212,8 @@ interface WindowBuild {
   open: () => Promise<window.Window>;
   // 显示之前的角色专属外观设置。
   decorate?: (win: window.Window, windowId: number) => Promise<void>;
+  // 摆几何之前的准备（例如调小窗口最小尺寸限制）。
+  prepare?: (win: window.Window) => Promise<void>;
   // 显示之后的角色专属提示。
   onShown?: (windowId: number) => void;
 }
@@ -214,6 +234,10 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     windows.set(windowId, { windowId: windowId, displayId: actualDisplay, role: role, win: created, surfaceId: '' });
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s %{public}d 已创建（role=%{public}s display=%{public}d rect=[%{public}d,%{public}d,%{public}d,%{public}d]）',
       kind, windowId, role, actualDisplay, rect[0], rect[1], rect[2], rect[3]);
+    const prepare: ((win: window.Window) => Promise<void>) | undefined = build.prepare;
+    if (prepare !== undefined) {
+      await prepare(created);
+    }
     // 建窗配置里没有几何：按 role 算出的矩形把窗口摆好、定尺寸（overlay 是整块屏幕）。
     await created.moveWindowTo(rect[0], rect[1]);
     await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
@@ -248,24 +272,113 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       earlySurfaces.delete(windowId);
     }
     if (win !== null) {
-      try {
-        await win.destroyWindow();
-      } catch (cleanup) {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, '回收建到一半的%s %{public}d 失败：%{public}s', kind, windowId, describeError(cleanup));
+      const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
+      if (ability !== undefined) {
+        floatContexts.delete(windowId);
+        await ability.terminateSelf();
+      } else {
+        try {
+          await win.destroyWindow();
+        } catch (cleanup) {
+          hilog.warn(LOG_DOMAIN, LOG_TAG, '回收建到一半的%s %{public}d 失败：%{public}s', kind, windowId, describeError(cleanup));
+        }
       }
     }
     throw error instanceof Error ? error as Error : new Error(describeError(error));
   }
 }
 
-// 建一个 TYPE_FLOAT 窗口：建窗、装页面、设置外观、显示、等页面交出 surface、通知 native 就绪。
-// overlay 铺满 displayId 的屏幕；其余角色必须给 rect。topmost 对 TYPE_FLOAT 由窗口类型本身保证。
+// 本地 SDK 的 SubWindowOptions 还没有这个字段（26.0.0 起才支持），补在接口上。
+interface AuxSubWindowOptions extends window.SubWindowOptions {
+  zLevelAboveParentLoosened?: boolean;
+}
+
+// FloatAbility 的主窗口就绪时由 onWindowStageCreate 交上来。
+export function floatWindowReady(requestId: number, win: window.Window, context: common.UIAbilityContext): void {
+  const waiter: FloatWaiter | undefined = floatWaiters.get(requestId);
+  if (waiter === undefined) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'FloatAbility 请求 %{public}d 的主窗口准备好时没有等待中的建窗请求', requestId);
+    return;
+  }
+  floatWaiters.delete(requestId);
+  clearTimeout(waiter.timer);
+  floatContexts.set(win.getWindowProperties().id, context);
+  waiter.resolve(win);
+}
+
+// FloatAbility 建窗失败时让等待中的请求立刻失败。
+export function floatWindowFailed(requestId: number, reason: string): void {
+  hilog.error(LOG_DOMAIN, LOG_TAG, 'FloatAbility 请求 %{public}d 没有交出主窗口：%{public}s', requestId, reason);
+  const waiter: FloatWaiter | undefined = floatWaiters.get(requestId);
+  if (waiter === undefined) {
+    return;
+  }
+  floatWaiters.delete(requestId);
+  clearTimeout(waiter.timer);
+  waiter.reject(new Error(`FloatAbility 请求 ${requestId} 没有交出主窗口：${reason}`));
+}
+
+function awaitFloatWindow(requestId: number, what: string): Promise<window.Window> {
+  return new Promise<window.Window>((resolve: (win: window.Window) => void, reject: (reason: Error) => void) => {
+    const timer: number = setTimeout(() => {
+      floatWaiters.delete(requestId);
+      reject(new Error(`${what}: 等待常驻上层窗口的宿主 Ability 超时`));
+    }, SURFACE_TIMEOUT_MS);
+    floatWaiters.set(requestId, { resolve: resolve, reject: reject, timer: timer });
+  });
+}
+
+// 常驻上层窗口的启动参数：不占 Dock，由调用方摆好几何后再显示。
+interface FloatWindowCreateParams {
+  excludeFromDock: boolean;
+  minimizeOnStart: boolean;
+  needAnimation: boolean;
+}
+
+interface FloatStartOptions {
+  displayId: number;
+  windowCreateParams: FloatWindowCreateParams;
+}
+
+function floatStartOptions(displayId: number): StartOptions {
+  const options: FloatStartOptions = {
+    displayId: displayId,
+    windowCreateParams: { excludeFromDock: true, minimizeOnStart: false, needAnimation: false },
+  };
+  return options as StartOptions;
+}
+
+// 退出应用前结束所有辅助 Ability：贴图/录屏条/长截图窗口与设置窗的宿主。
+export function terminateAuxiliaryAbilities(): void {
+  const contexts: common.UIAbilityContext[] = [];
+  floatContexts.forEach((ctx: common.UIAbilityContext): void => {
+    contexts.push(ctx);
+  });
+  floatContexts.clear();
+  for (let index = 0; index < contexts.length; index++) {
+    contexts[index].terminateSelf().catch((error: Object): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '结束常驻上层 Ability 失败：%{public}s', describeError(error));
+    });
+  }
+  if (settingsAbilityContext !== null) {
+    const settings: common.UIAbilityContext = settingsAbilityContext;
+    settingsAbilityContext = null;
+    settings.terminateSelf().catch((error: Object): void => {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '结束设置窗宿主 Ability 失败：%{public}s', describeError(error));
+    });
+  }
+}
+
+// 辅助窗口：
+// - 贴图窗、录屏条、长截图工具栏/预览条用 FloatAbility 主窗口（multiton），可调用 setWindowTopmost 保持在其他应用上方；
+// - 覆盖窗与确认/取色对话框用独立子窗（createSubWindowWithOptions，zLevelAboveParentLoosened），不需要 SYSTEM_FLOAT_WINDOW，
+//   自由窗口状态下不跟随主窗口显示/隐藏，可超出主窗口摆放。
+// overlay 铺满 displayId 的屏幕；其余角色必须给 rect。
 export async function createFloatWindow(role: string, displayId: number, rect: number[] | null,
   immersive: boolean, topmost: boolean, what: string): Promise<SnipWindow> {
   if (role.length === 0 || role === 'main') {
     throw new Error(`${what}: role 无效（${role}）`);
   }
-  const context: common.UIAbilityContext = abilityContext();
   let frame: number[];
   if (role === 'overlay') {
     frame = displayBounds(displayId);
@@ -275,20 +388,68 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
     frame = rect;
   }
   nameSequence += 1;
-  const config: window.Configuration = {
-    name: `sniplite-${role}-${nameSequence}`,
-    windowType: window.WindowType.TYPE_FLOAT,
-    ctx: context,
-    displayId: displayId,
+  if (usesTopmostMainWindow(role)) {
+    const requestId: number = ++nextFloatRequest;
+    return buildWindow({
+      kind: '窗口',
+      role: role,
+      displayId: displayId,
+      rect: frame,
+      open: async (): Promise<window.Window> => {
+        const ready: Promise<window.Window> = awaitFloatWindow(requestId, what);
+        try {
+          const want: Want = {
+            bundleName: 'com.zinnober.shiying',
+            moduleName: 'entry',
+            abilityName: 'FloatAbility',
+            parameters: { 'snipliteWindowRequest': requestId },
+          };
+          await abilityContext().startAbility(want, floatStartOptions(displayId));
+        } catch (error) {
+          floatWindowFailed(requestId, describeError(error));
+        }
+        return ready;
+      },
+      prepare: async (win: window.Window): Promise<void> => {
+        // 主窗口默认最小 320x100 vp；贴图小窗、长截图工具栏、录屏条用强制限制降到 40 vp 起。
+        const limits: window.WindowLimits = { minWidth: 1, minHeight: 1 };
+        const applied: window.WindowLimits = await win.setWindowLimits(limits, true);
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口最小尺寸限制改为 minWidth=%{public}d minHeight=%{public}d',
+          applied.minWidth === undefined ? 0 : applied.minWidth, applied.minHeight === undefined ? 0 : applied.minHeight);
+      },
+      decorate: async (win: window.Window, _windowId: number): Promise<void> => {
+        // 主窗口默认带标题栏与三键；贴图、录屏条、长截图工具栏自己画，全部隐藏。
+        win.setWindowDecorVisible(false);
+        win.setWindowTitleButtonVisible(false, false, false);
+        if (immersive) {
+          await win.setWindowLayoutFullScreen(true);
+          win.setImmersiveModeEnabledState(true);
+        }
+        await win.setWindowTopmost(topmost);
+      },
+      onShown: (windowId: number): void => {
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是 FloatAbility 主窗口，topmost=%{public}s',
+          windowId, role, topmost ? 'true' : 'false');
+      },
+    });
+  }
+  const parent: window.Window | null = mainWindowOrNull();
+  if (parent === null) {
+    throw new Error(`${what}: 主窗口还没有登记，无法创建辅助窗口`);
+  }
+  const options: AuxSubWindowOptions = {
+    title: '',
+    decorEnabled: false,
+    isModal: false,
+    maximizeSupported: false,
+    zLevelAboveParentLoosened: true,
   };
   return buildWindow({
     kind: '窗口',
     role: role,
     displayId: displayId,
     rect: frame,
-    open: (): Promise<window.Window> => window.createWindow(config),
-    // TYPE_FLOAT 窗口没有系统标题栏；setWindowDecorVisible 与 setWindowSystemBarEnable 对 2in1 不可用，
-    // 沉浸全屏由 setWindowLayoutFullScreen 加 setImmersiveModeEnabledState 完成。
+    open: (): Promise<window.Window> => parent.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options),
     decorate: async (win: window.Window, _windowId: number): Promise<void> => {
       if (immersive) {
         await win.setWindowLayoutFullScreen(true);
@@ -296,10 +457,8 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       }
     },
     onShown: (windowId: number): void => {
-      if (topmost) {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是 TYPE_FLOAT，层级在普通窗口之上，不调用 setWindowTopmost',
-          windowId, role);
-      }
+      hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是独立子窗，topmost=%{public}s',
+        windowId, role, topmost ? 'true' : 'false');
     },
   });
 }
@@ -406,6 +565,13 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   }
   windows.delete(windowId);
   earlySurfaces.delete(windowId);
+  const ability: common.UIAbilityContext | undefined = floatContexts.get(windowId);
+  if (ability !== undefined) {
+    floatContexts.delete(windowId);
+    await ability.terminateSelf();
+    hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）所在的 FloatAbility 已结束', windowId, entry.role);
+    return;
+  }
   await entry.win.destroyWindow();
   hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）已销毁', windowId, entry.role);
 }
@@ -433,7 +599,7 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=settings）已关闭', what, windowId);
     return;
   } else {
-    // minimize 对全局浮窗是隐藏，showWindow 恢复。
+    // minimize 对独立子窗与 FloatAbility 主窗口都是隐藏，showWindow 恢复。
     await entry.win.minimize();
   }
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d visible=%{public}s', what, windowId, visible ? 'true' : 'false');
@@ -446,8 +612,15 @@ export async function setWindowTopmost(windowId: number, topmost: boolean, what:
     hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：主窗口 %{public}d topmost=%{public}s', what, windowId, topmost ? 'true' : 'false');
     return;
   }
-  // setWindowTopmost 只接受主窗口（平台报 1300004）；TYPE_FLOAT 窗口本身就在普通窗口之上。
-  hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=%{public}s）是 TYPE_FLOAT，层级在普通窗口之上，按已置顶处理',
+  if (floatContexts.has(windowId)) {
+    // 贴图窗、录屏条、长截图工具栏与预览条是 FloatAbility 的主窗口，可以置顶。
+    await entry.win.setWindowTopmost(topmost);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=%{public}s）topmost=%{public}s',
+      what, windowId, entry.role, topmost ? 'true' : 'false');
+    return;
+  }
+  // setWindowTopmost 只接受主窗口（平台报 1300004）；独立子窗没有置顶层级。
+  hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d（role=%{public}s）是独立子窗，没有置顶层级',
     what, windowId, entry.role);
 }
 

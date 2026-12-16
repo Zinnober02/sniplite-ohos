@@ -10,7 +10,7 @@
 
 ```
 ArkTS 最小外壳（无界面逻辑）
-  EntryAbility（启动壳）、TrayAbility（常驻窗口）、SettingsAbility（设置窗）/ XComponent 页面 / 权限申请 / 窗口创建 / 全局快捷键 / 文件选择器 / 状态栏托盘 / IME 承载
+  EntryAbility（启动壳）、TrayAbility（常驻窗口）、SettingsAbility（设置窗）、FloatAbility（贴图、录屏条、长截图窗口）/ XComponent 页面 / 权限申请 / 窗口创建 / 全局快捷键 / 文件选择器 / 状态栏托盘 / IME 承载
         | N-API（C ABI，Zig 侧直接导出，没有 C/C++ 胶水）
 Zig NAPI 模块 libsniplite.so
   src/platform/ohos/*.zig（实现 snip_platform_t 全部钩子）+ 静态链接 libsniplite_core.a
@@ -48,20 +48,20 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 权限 | 用途 | 级别 / 授权 |
 | --- | --- | --- |
 | `ohos.permission.CUSTOM_SCREEN_CAPTURE` | 抓屏（`screenshot.capture` / `OH_NativeDisplayManager_CaptureScreenPixelmap`） | normal，user_grant |
-| `ohos.permission.SYSTEM_FLOAT_WINDOW` | `TYPE_FLOAT` 覆盖窗与贴图窗 | system_basic，system_grant，受限 ACL，PC/2in1 |
 | `ohos.permission.CONTROL_DEVICE` | 长截图滚轮注入等 | system_basic，manual_settings，API 26，PC/2in1 |
 | `ohos.permission.READ_PASTEBOARD` | 读剪贴板（贴剪贴板、F3 贴图） | system_basic，user_grant，受限 ACL；PC/2in1 所有应用可申请，首次默认允许 |
 | `ohos.permission.CUSTOM_SCREEN_RECORDING` | 录屏免每次隐私弹窗 | system_basic，manual_settings，PC/2in1 |
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表），构建脚本检查 profile 的 `acls.allowed-acls` 是否包含上表四条受限权限。
+受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表），构建脚本检查 profile 的 `acls.allowed-acls` 是否包含上表三条受限权限。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用独立子窗与 `FloatAbility` 主窗口承载。
 
 ### 窗口策略
 
-- 覆盖窗（选图、标注、录屏条）：`window.createWindow` + `WindowType.TYPE_FLOAT`，可设 `displayId` 指定屏幕，沉浸全屏，隐藏装饰。
-- 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；关闭或收起时结束 Ability），不需要 `SYSTEM_FLOAT_WINDOW`。
-- 贴图窗：每个贴图一个 `TYPE_FLOAT` 窗口；XComponent 由 native 渲染缩放后的图像。
+- 覆盖窗与确认、取色对话框：主窗口的独立子窗（`Window.createSubWindowWithOptions`，`decorEnabled: false`，`zLevelAboveParentLoosened: true`）；自由窗口状态下不跟随主窗口显示、隐藏，可超出主窗口摆放。覆盖窗铺满 `displayId` 的屏幕并设沉浸布局，由热键、托盘等触发动作显示并取得焦点；对话框显示在覆盖窗上层。`SubWindowOptions` 没有 `displayId`，多屏覆盖窗挂在主窗口所在屏幕。
+- 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；关闭或收起时结束 Ability）。
+- 贴图窗、录屏条、长截图工具栏与预览条：`FloatAbility`（`launchType: multiton`）的主窗口，每个窗口一个实例；用 `setWindowTopmost`（`WINDOW_TOPMOST`）保持在其他应用窗口上方，`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，`setWindowLimits({ minWidth: 1, minHeight: 1 }, true)` 把最小尺寸降到约 40 vp（实测 76 像素），以容纳贴图小窗、录屏条与长截图工具栏（工具栏 73 像素高被抬到 76 像素）。贴图页「保持置顶」通过 `setWindowTopmost` 切换。
+- 退出时先结束各辅助 Ability 的窗口宿主，再结束常驻 Ability。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
 
 ### 开机启动
@@ -78,7 +78,6 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 文字识别页 | 本轮没有接 OCR 模块 |
 | 截图页「HDR 输出」 | 鸿蒙版不做 HDR 输出 |
 | 截图页「自动识别」 | 吸附查询只有 `OH_WindowManager_GetAllWindowLayoutInfoList` 的整窗矩形，没有控件级数据 |
-| 贴图页「保持置顶」 | 贴图窗是 `TYPE_FLOAT`，始终在普通窗口之上，没有可切换的层级 |
 | 录屏页「音频」「显示录制区域边框」「捕获鼠标指针」「高亮鼠标点击」 | 鸿蒙录屏只写视频轨，区域边框、指针与点击高亮尚未接入；`snip_core_prefs_set_click_support(false)` |
 | 快捷键页「全屏时让出全局快捷键」「屏蔽应用」 | 前台应用信息需要 `ohos.permission.RUNNING_STATE_OBSERVER`（未申请），公开接口只覆盖本应用 |
 | 更新页「检查更新」「立即更新」「自动检查更新」 | 鸿蒙版由应用市场更新，只保留「手动下载」打开项目发布页 |
@@ -123,7 +122,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `clipboard_write_image` / `clipboard_write_text` | `OH_Pasteboard`（`libpasteboard.so`）；写不需要权限，读要 `READ_PASTEBOARD` |
 | `image_save_file` | PNG/JPEG 用 `OH_ImagePackerNative`（`libimage_packer.so`），BMP 由 Zig 写 |
 | `image_save_dialog` | ArkTS 文件保存 picker（`picker.DocumentViewPicker`），返回 URI 后 native 写 |
-| `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_move_editor` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `TYPE_FLOAT` 贴图窗；native 渲染；移动用窗口 API |
+| `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_move_editor` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `FloatAbility` 贴图窗（置顶可切换）；native 渲染；移动用窗口 API |
 | `long_capture_start` | `OH_AVScreenCapture` 连续帧 + `OH_Input_InjectMouseEvent` 轴事件滚轮（`CONTROL_DEVICE`；没有该权限时用 `OH_Input_RequestInjection` 弹窗授权），拼接用核心 `stitcher.zig` |
 | `record_start` | `OH_AVScreenCapture`（`SetCaptureArea`）+ `libnative_media_venc.so` + `libnative_media_avmuxer.so` 写 MP4；GIF 用核心 `gif.zig`；录屏条由核心 `record_bar.zig` 自绘 |
 | `choose_color` | 两阶段，见第 5 节；颜色选择用 ArkTS 系统取色或自绘面板 |
@@ -131,7 +130,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `settings_show` | ArkTS 拉起 `SettingsAbility`，它的主窗口作为设置窗，核心 `preferences.zig` 自绘 |
 | `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `sniplite.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
-| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、隐藏/恢复覆盖窗、指针移动注入、录屏状态 |
+| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器以覆盖窗为宿主（覆盖窗保持显示）、指针移动注入、录屏状态 |
 | `hdr_output` | 返回 false（关闭 HDR 输出） |
 | `ocr_recognize_async` / `ocr_show_result` / `ocr_panel` | null（本轮不做） |
 | `snip_platform_t` 未列出的项 | 暂传 null，核心按空判定禁用 |

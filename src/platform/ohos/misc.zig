@@ -24,26 +24,19 @@ pub fn requestQuit(_: ?*anyopaque) callconv(.c) void {
 
 // ---- 保存面板期间的覆盖窗收放 ----------------------------------------------
 
-// 隐藏或恢复所有覆盖窗：打开保存选择器前收起（拾取器的系统窗口会盖住覆盖窗），
-// 取消或失败后恢复。成功保存时核心直接结束抓取会话，覆盖窗随窗口销毁。
+// 保存选择器显示在覆盖窗（独立子窗）上，覆盖窗保持显示并作为选择器的宿主窗口。
+// 常驻主窗口始终最小化，挂不上选择器；覆盖窗被收起时也找不到可见宿主窗口。
 pub fn savePanel(_: ?*anyopaque, opening: bool) callconv(.c) void {
     var count: usize = 0;
     for (state.display_infos[0..state.max_session_displays]) |info| {
         if (info.overlay_window_id == 0) continue;
-        if (!state.sendWindowVisible(info.overlay_window_id, !opening, overlayReply, null)) {
-            std.log.err("保存面板：覆盖窗 {d} 的显隐请求发不出去", .{info.overlay_window_id});
-        }
         count += 1;
     }
     if (count == 0) {
-        std.log.warn("保存面板：{s}时没有覆盖窗可收放", .{if (opening) "打开" else "关闭"});
+        std.log.warn("保存面板：{s}时没有覆盖窗", .{if (opening) "打开" else "关闭"});
         return;
     }
-    std.log.info("保存面板：已{s} {d} 个覆盖窗", .{ if (opening) "收起" else "恢复", count });
-}
-
-fn overlayReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
-    if (!ok) std.log.err("保存面板：覆盖窗显隐失败：{s}", .{json});
+    std.log.info("保存面板：{s}（{d} 个覆盖窗保持显示）", .{ if (opening) "打开选择器" else "关闭选择器", count });
 }
 
 // ---- 指针微调 --------------------------------------------------------------

@@ -211,7 +211,7 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     std.log.info("屏幕 {d}: 覆盖窗 windowId={d}", .{ index, frames[index].overlay_window });
 }
 
-// 申请每屏一个 TYPE_FLOAT 覆盖窗；窗口的 surface 稍后由 ArkTS 经 attachSurface 交来。
+// 申请每屏一个覆盖窗（ArkTS 用独立子窗承载）；窗口的 surface 稍后由 ArkTS 经 attachSurface 交来。
 fn requestOverlays() void {
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {

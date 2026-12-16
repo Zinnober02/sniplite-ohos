@@ -7,7 +7,7 @@ import { setSettingsUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
 import { PIN_MENU_ITEMS, PinMenuItem, pinMenuTitle } from '../common/pinMenu';
 
-// 所有 TYPE_FLOAT 窗口共用的页面：覆盖窗、贴图窗、设置窗、录屏条、confirm/color 对话框窗。
+// 所有辅助窗口共用的页面：覆盖窗与 confirm/color 对话框（独立子窗）、贴图窗、录屏条、长截图工具栏/预览条（FloatAbility 主窗口）。
 // 窗口编号、屏幕与角色由建窗方经 loadContent 的 LocalStorage 传进来；画面全部由核心自绘，
 // native 往 ContentSlot 里挂自己建的 XComponent 节点。
 @Entry({ useSharedStorage: true })

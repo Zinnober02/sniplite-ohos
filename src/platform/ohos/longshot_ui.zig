@@ -1,7 +1,7 @@
 //
 // longshot_ui.zig
 //
-// 长截图界面：经 host op createWindow(role=long) 让 ArkTS 建工具栏与预览条两个 TYPE_FLOAT 窗口，
+// 长截图界面：经 host op createWindow(role=long) 让 ArkTS 建工具栏与预览条两个 FloatAbility 主窗口，
 // 工具栏的布局、文案与按钮命中、预览条的缩放都由核心给出（snip_core_stitch_bar、
 // snip_core_stitch_preview），像素由 compositor 在 kind=long 的 paint 回调里取走；
 // 导出与另存为走 snip_core_stitch_finish，退出确认沿用 dialogs.zig 的两阶段流程，
@@ -58,7 +58,7 @@ const output_copy: i32 = 0;
 const output_save: i32 = 1;
 const output_edit: i32 = 5;
 
-// 工具栏与预览条的窗口角色：ArkTS 对除 main 之外的任意角色都建 TYPE_FLOAT 窗口。
+// 工具栏与预览条的窗口角色：role=long 走 FloatAbility 主窗口（带 WINDOW_TOPMOST）。
 const window_role = "long";
 // 工具栏按逻辑尺寸排版，缩放因子的上限基准与 Windows、macOS 相同。
 const bar_design_width: f32 = 462.0;

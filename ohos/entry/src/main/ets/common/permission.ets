@@ -1,5 +1,5 @@
 // CUSTOM_SCREEN_CAPTURE 是 normal 级、user_grant 权限：启动时先看是否已经授予，没授予就申请一次。
-// 受限权限（SYSTEM_FLOAT_WINDOW 等）在拿到带 ACL 的 profile 之前不在 module.json5 里声明。
+// 受限权限（CONTROL_DEVICE、READ_PASTEBOARD、CUSTOM_SCREEN_RECORDING）在拿到带 ACL 的 profile 之前不在 module.json5 里声明。
 
 import { PermissionRequestResult, Permissions, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';

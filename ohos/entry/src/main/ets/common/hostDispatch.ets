@@ -41,6 +41,7 @@ import {
   setWindowRect,
   setWindowTopmost,
   setWindowVisible,
+  terminateAuxiliaryAbilities,
   windowIdField,
 } from './windowStore';
 import { pickFolder, savePath } from './pickers';
@@ -116,6 +117,8 @@ function showToast(text: string): void {
 function requestQuit(): void {
   const context = abilityContext();
   hilog.info(LOG_DOMAIN, LOG_TAG, 'quit：结束应用');
+  // 贴图窗、录屏条、长截图窗口与设置窗各在自己的 Ability 里，先结束它们再结束常驻 Ability。
+  terminateAuxiliaryAbilities();
   context.terminateSelf().catch((error: Object): void => {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'quit：terminateSelf 失败：%{public}s', describeError(error));
   });

@@ -2,7 +2,7 @@
 // dialogs.zig
 //
 // 两个同步钩子的两阶段实现：confirm_exit 与 choose_color。
-// 第一次调用立即返回 false，并经 host op confirm / chooseColor 让 ArkTS 建 TYPE_FLOAT
+// 第一次调用立即返回 false，并经 host op confirm / chooseColor 让 ArkTS 建独立子窗
 // 自绘窗口；窗口内容由这里用 OH_Drawing 画在窗口 surface 上，点击/按键经 compositor
 // 送到这里判定；判定后发 destroyWindow 关窗、置位并重放触发这次钩子的核心输入。
 // 核心第二次调用钩子时返回确认结果或选中的颜色。

@@ -235,8 +235,8 @@ pub const PrefsUi = struct {
     include_detect_mode: bool = !is_ohos,
     // 鸿蒙版不做 HDR 输出。
     include_hdr_output: bool = !is_ohos,
-    // TYPE_FLOAT 贴图窗始终在普通窗口之上，置顶开关没有可切换的层级。
-    include_pin_top: bool = !is_ohos,
+    // 贴图窗是带 WINDOW_TOPMOST 的 FloatAbility 主窗口，可以切换置顶。
+    include_pin_top: bool = true,
     // 鸿蒙版由应用市场更新，不在应用内检查与安装。
     include_in_app_update: bool = !is_ohos,
     click_effects_available: bool = true,
