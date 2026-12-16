@@ -629,7 +629,13 @@ async function createSettingsWindow(displayId: number, rect: number[], what: str
       const ready: Promise<window.Window> = awaitSettingsWindow(what);
       try {
         const want: Want = { bundleName: 'com.zinnober.shiying', abilityName: 'SettingsAbility' };
-        await abilityContext().startAbility(want);
+        // 关掉设置窗的启动动画与启动窗，打开时不出现开屏。
+        const options: StartOptions = {
+          withAnimation: false,
+          hideStartWindow: true,
+          startWindowBackgroundColor: '#00000000',
+        };
+        await abilityContext().startAbility(want, options);
       } catch (error) {
         settingsWindowFailed(describeError(error));
       }

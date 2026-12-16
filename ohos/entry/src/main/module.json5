@@ -80,25 +80,26 @@
       },
       {
         // 设置窗：独立的 Ability 主窗口，打开期间在 Dock 有图标（与 Windows 的偏好设置窗口一致）。
+        // 启动窗用空白图标与透明背景，打开时不出现大图标开屏。
         "name": "SettingsAbility",
         "srcEntry": "./ets/entryability/SettingsAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
+        "startWindowIcon": "$media:start_blank",
+        "startWindowBackground": "$color:start_window_transparent",
         "exported": false
       },
       {
         // 覆盖窗、贴图窗、录屏条、长截图工具栏与预览条的宿主：multiton，每次建窗一个新实例，
-        // 用主窗口配合 WINDOW_TOPMOST 保持在其他窗口上方。启动窗外观在 StartOptions 里覆盖为透明。
+        // 用主窗口配合 WINDOW_TOPMOST 保持在其他窗口上方。启动窗用空白图标与透明背景，打开时不出现大图标开屏。
         "name": "FloatAbility",
         "srcEntry": "./ets/entryability/FloatAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",
-        "startWindowIcon": "$media:startIcon",
-        "startWindowBackground": "$color:start_window_background",
+        "startWindowIcon": "$media:start_blank",
+        "startWindowBackground": "$color:start_window_transparent",
         "launchType": "multiton",
         "exported": false
       }
