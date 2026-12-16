@@ -233,7 +233,7 @@ export async function registerHotkeys(bindings: HotkeyBinding[]): Promise<Hotkey
   currentBindings = bindings;
   unregisterAllHotkeys();
   if (suspended) {
-    hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键已禁用，暂不注册 {d} 个组合键', bindings.length);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键已禁用，暂不注册 %{public}d 个组合键', bindings.length);
     return [];
   }
   const system: inputConsumer.HotkeyOptions[] | null = await systemHotkeys();

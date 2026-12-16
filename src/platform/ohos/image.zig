@@ -321,6 +321,8 @@ var save_format: types.ImageFormat = .png;
 var save_temp_path: [path_cap]u8 = @splat(0);
 var save_temp_len: usize = 0;
 var save_trigger: dialogs.SavedInput = .none;
+// 贴图「另存为」没有核心会话要重放，保存完成后只提示结果。
+var save_from_pin: bool = false;
 
 // 外部（长截图）流程在保存对话框结束后需要重放自己的触发，注册这个回调后由它接管；
 // 没有注册时，image.zig 重放触发本次保存的核心输入事件。
@@ -455,6 +457,12 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
         handler(true, save_done_ctx);
         return;
     }
+    if (save_from_pin) {
+        save_from_pin = false;
+        save_result_ready = false;
+        notify("info", std.mem.span(snip_core_translate("Saved")));
+        return;
+    }
     const trigger = save_trigger;
     save_trigger = .none;
     dialogs.replay(trigger);
@@ -487,17 +495,7 @@ pub fn imageSaveFile(_: ?*anyopaque, path_utf8: [*:0]const u8, format: types.Ima
     return saveNamed(buffer[0..path.len :0], format, pixels, width, height, stride_pixels);
 }
 
-pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32) callconv(.c) bool {
-    if (save_result_ready) {
-        const ok = save_result_ok;
-        save_result_ready = false;
-        save_result_ok = false;
-        return ok;
-    }
-    if (save_pending) {
-        std.log.warn("另存为对话框已经打开，忽略重复请求", .{});
-        return false;
-    }
+fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32, replay: bool) bool {
     if (width <= 0 or height <= 0 or stride_pixels < width) {
         std.log.err("image_save_dialog 参数非法: {d}x{d} stride={d}", .{ width, height, stride_pixels });
         return false;
@@ -546,15 +544,41 @@ pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels:
         notify("error", std.mem.span(snip_core_translate("Save failed")));
         return false;
     }
-    save_trigger = dialogs.savedInput();
+    save_trigger = if (replay) dialogs.savedInput() else .none;
+    save_from_pin = !replay;
     save_pending = true;
     if (!state.callHost("savePath", json, savePathResult, null)) {
         save_pending = false;
+        save_from_pin = false;
         removeTemp();
         std.log.err("savePath op 发送失败", .{});
         return false;
     }
+    return true;
+}
+
+pub fn imageSaveDialog(_: ?*anyopaque, default_name_utf8: [*:0]const u8, pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32) callconv(.c) bool {
+    if (save_result_ready) {
+        const ok = save_result_ok;
+        save_result_ready = false;
+        save_result_ok = false;
+        return ok;
+    }
+    if (save_pending) {
+        std.log.warn("另存为对话框已经打开，忽略重复请求", .{});
+        return false;
+    }
+    _ = startSaveDialog(default_name_utf8, pixels, width, height, stride_pixels, true);
     return false;
+}
+
+// 贴图另存为：打开保存对话框，返回是否成功发起；完成后不重放核心输入。
+pub fn savePinDialog(pixels: [*]const u32, width: i32, height: i32, stride_pixels: i32) bool {
+    if (save_pending) {
+        std.log.warn("另存为对话框已经打开，忽略贴图另存为请求", .{});
+        return false;
+    }
+    return startSaveDialog("", pixels, width, height, stride_pixels, false);
 }
 
 // ---- 目录选择（设置页用，T6 调用） ----------------------------------------
@@ -650,6 +674,7 @@ pub fn reset() void {
     if (save_pending) removeTemp();
     save_pending = false;
     save_result_ready = false;
+    save_from_pin = false;
     save_result_ok = false;
     save_trigger = .none;
     save_done_handler = null;

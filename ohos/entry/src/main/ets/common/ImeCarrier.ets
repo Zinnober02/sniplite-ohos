@@ -98,9 +98,9 @@ export struct ImeCarrier {
       const added: string = committed.substring(this.lastCommitted.length);
       const delivered: boolean = sniplite.textInput(added, false);
       if (delivered) {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '输入法提交 %{public}d 字节到核心', added.length);
+        hilog.info(LOG_DOMAIN, LOG_TAG, '输入法提交 %{public}d 个字符到核心', added.length);
       } else {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, '输入法提交的文本没有送进核心（核心未启动）：%{public}d 字节', added.length);
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '输入法提交的文本没有送进核心（核心未启动）：%{public}d 个字符', added.length);
       }
       // 节点只用来承载输入法，不保留历史文本。
       this.textValue = '';

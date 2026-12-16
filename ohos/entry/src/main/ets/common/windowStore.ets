@@ -68,6 +68,8 @@ let persistentOverlayPrepare: Promise<SnipWindow> | null = null;
 // 覆盖窗结束后隔一小段时间再后台准备下一张，避开贴图窗等的 Ability 启动高峰。
 const OVERLAY_REPLACE_DELAY_MS: number = 200;
 let overlayReplaceTimer: number = -1;
+// 覆盖窗显示排在 createWindow 答复之后执行；窗口在显示前被结束时要取消这次显示。
+let overlayShowTimer: number = -1;
 // 覆盖窗是否正在显示，以及正在结束的覆盖窗编号；贴图窗等新 Ability 要等覆盖窗真正消失后再启动，
 // 避免同一进程里新主窗口创建和全屏覆盖窗销毁同时进行时系统把它们串行拖慢。
 let overlayVisible: boolean = false;
@@ -464,6 +466,10 @@ export function terminateAuxiliaryAbilities(): void {
     clearTimeout(overlayReplaceTimer);
     overlayReplaceTimer = -1;
   }
+  if (overlayShowTimer >= 0) {
+    clearTimeout(overlayShowTimer);
+    overlayShowTimer = -1;
+  }
   const contexts: common.UIAbilityContext[] = [];
   floatContexts.forEach((ctx: common.UIAbilityContext): void => {
     contexts.push(ctx);
@@ -511,7 +517,14 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
     overlayVisible = true;
     hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗请求复用常驻窗口 %{public}d（%{public}s）', existing.windowId, what);
     // 等 native 收到窗口编号并画好新一帧后再显示，避免露出上一张画面。
-    setTimeout((): void => {
+    if (overlayShowTimer >= 0) {
+      clearTimeout(overlayShowTimer);
+    }
+    overlayShowTimer = setTimeout((): void => {
+      overlayShowTimer = -1;
+      if (persistentOverlay === null || persistentOverlay.windowId !== existing.windowId) {
+        return;
+      }
       existing.win.restore().then((): void => {
         hilog.info(LOG_DOMAIN, LOG_TAG, '常驻覆盖窗 %{public}d 已显示', existing.windowId);
       }).catch((error: Object): void => {
@@ -731,6 +744,10 @@ export async function destroyWindow(windowId: number, what: string): Promise<voi
   // 常驻覆盖窗结束时先结束当前窗口（销毁转场动画为 0，窗口直接消失），
   // 下一张隐藏覆盖窗稍后在后台准备，避免和贴图窗等新 Ability 同时启动拖慢当前窗口消失。
   if (entry.role === 'overlay' && persistentOverlay !== null && persistentOverlay.windowId === windowId) {
+    if (overlayShowTimer >= 0) {
+      clearTimeout(overlayShowTimer);
+      overlayShowTimer = -1;
+    }
     persistentOverlay = null;
     overlayVisible = false;
     overlayHidingId = windowId;

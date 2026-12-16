@@ -577,7 +577,8 @@ pub fn translate(english: [:0]const u8, language: u32) []const u8 {
 
 // 系统语言（1..8，见 config.Language）与系统深色：核心的自动语言与自动主题都取这两个值。
 // ArkTS 在 start 之后调用一次，其它平台在进程启动时同样设置。
-pub fn setSystem(language: u32, dark: bool) void {
+pub fn setSystem(language: u32, dark: bool) bool {
+    if (!state.runtime.started) return false;
     snip_core_set_system(language, dark);
     settings_ui.refresh();
     if (state.dialog_refresh) |refresh| {
@@ -589,6 +590,7 @@ pub fn setSystem(language: u32, dark: bool) void {
     compositor.refreshKind("pin");
     compositor.refreshKind("overlay");
     std.log.info("系统语言 {d}、系统深色 {} 已交给核心并刷新界面", .{ language, dark });
+    return true;
 }
 
 // 贴图菜单项的快捷键提示文字（核心 snip_core_pin_label：1 复制、2 另存为，其余为空）。

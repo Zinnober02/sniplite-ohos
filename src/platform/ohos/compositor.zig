@@ -738,7 +738,9 @@ extern "c" fn vkCreatePipelineLayout(device: VkDevice, info: *const PipelineLayo
 extern "c" fn vkCreateDescriptorSetLayout(device: VkDevice, info: *const DescriptorSetLayoutCreateInfo, allocator: ?*const anyopaque, set_layout: *u64) c_int;
 extern "c" fn vkCreateDescriptorPool(device: VkDevice, info: *const DescriptorPoolCreateInfo, allocator: ?*const anyopaque, pool: *u64) c_int;
 extern "c" fn vkAllocateDescriptorSets(device: VkDevice, info: *const DescriptorSetAllocateInfo, sets: [*]u64) c_int;
+extern "c" fn vkFreeDescriptorSets(device: VkDevice, pool: u64, count: u32, sets: [*]const u64) c_int;
 extern "c" fn vkUpdateDescriptorSets(device: VkDevice, count: u32, writes: [*]const WriteDescriptorSet, copy_count: u32, copies: ?*const anyopaque) void;
+extern "c" fn vkFreeCommandBuffers(device: VkDevice, pool: u64, count: u32, buffers: [*]const VkCommandBuffer) void;
 extern "c" fn vkCreateSampler(device: VkDevice, info: *const SamplerCreateInfo, allocator: ?*const anyopaque, sampler: *u64) c_int;
 extern "c" fn vkCreateImage(device: VkDevice, info: *const ImageCreateInfo, allocator: ?*const anyopaque, image: *u64) c_int;
 extern "c" fn vkDestroyImage(device: VkDevice, image: u64, allocator: ?*const anyopaque) void;
@@ -1005,6 +1007,7 @@ fn createTexture(g: *Gpu, width: u32, height: u32) ?Texture {
     vkGetPhysicalDeviceMemoryProperties(g.physical, &properties);
     const type_index = findMemoryType(&properties, requirements.type_bits, memory_device_local) orelse {
         std.log.err("找不到显存类型", .{});
+        destroyTexture(g, &texture);
         return null;
     };
     const allocate = MemoryAllocateInfo{
@@ -1016,10 +1019,12 @@ fn createTexture(g: *Gpu, width: u32, height: u32) ?Texture {
     result = vkAllocateMemory(g.device, &allocate, null, &texture.memory);
     if (result != vk_success) {
         vkFailed("vkAllocateMemory", result);
+        destroyTexture(g, &texture);
         return null;
     }
     if (vkBindImageMemory(g.device, texture.image, texture.memory, 0) != vk_success) {
         std.log.err("vkBindImageMemory 失败", .{});
+        destroyTexture(g, &texture);
         return null;
     }
     const view_info = ImageViewCreateInfo{
@@ -1041,9 +1046,13 @@ fn createTexture(g: *Gpu, width: u32, height: u32) ?Texture {
     result = vkCreateImageView(g.device, &view_info, null, &texture.view);
     if (result != vk_success) {
         vkFailed("vkCreateImageView", result);
+        destroyTexture(g, &texture);
         return null;
     }
-    texture.set = acquireDescriptorSet(g) orelse return null;
+    texture.set = acquireDescriptorSet(g) orelse {
+        destroyTexture(g, &texture);
+        return null;
+    };
     const image_desc = DescriptorImageInfo{ .sampler = 0, .image_view = texture.view, .image_layout = layout_shader_read_only_optimal };
     const sampler_desc = DescriptorImageInfo{ .sampler = g.sampler, .image_view = 0, .image_layout = layout_undefined };
     const writes = [_]WriteDescriptorSet{
@@ -1077,6 +1086,13 @@ fn createTexture(g: *Gpu, width: u32, height: u32) ?Texture {
 }
 
 fn destroyTexture(g: *Gpu, texture: *Texture) void {
+    if (texture.set != 0 and g.desc_pool != 0) {
+        var set = texture.set;
+        const sets: [*]const u64 = @ptrCast(&set);
+        if (vkFreeDescriptorSets(g.device, g.desc_pool, 1, sets) != vk_success) {
+            std.log.err("vkFreeDescriptorSets 失败", .{});
+        }
+    }
     if (texture.view != 0) vkDestroyImageView(g.device, texture.view, null);
     if (texture.image != 0) vkDestroyImage(g.device, texture.image, null);
     if (texture.memory != 0) vkFreeMemory(g.device, texture.memory, null);
@@ -1438,6 +1454,11 @@ fn releaseSurface(index: usize) void {
         if (surface.fence != 0) vkDestroyFence(g.device, surface.fence, null);
         if (surface.image_available != 0) vkDestroySemaphore(g.device, surface.image_available, null);
         if (surface.render_finished != 0) vkDestroySemaphore(g.device, surface.render_finished, null);
+        if (surface.cmd != null) {
+            var cmd = surface.cmd;
+            const buffers: [*]const VkCommandBuffer = @ptrCast(&cmd);
+            vkFreeCommandBuffers(g.device, g.cmd_pool, 1, buffers);
+        }
     }
     surface.render_pass = 0;
     std.log.info("detachSurface: surface={s}", .{surface.idSlice()});

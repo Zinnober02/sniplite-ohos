@@ -291,8 +291,7 @@ fn exportSetSystem(env: state.napi_env, info: state.napi_callback_info) callconv
     if (args.count != 2) return throwError(env, "setSystem", "参数为 (language, dark)");
     const language = readU32(env, args.values[0]) orelse return throwError(env, "setSystem", "language 必须是非负整数");
     const dark = readBool(env, args.values[1]) orelse return throwError(env, "setSystem", "dark 必须是布尔值");
-    platform.setSystem(language, dark);
-    return booleanValue(env, true);
+    return booleanValue(env, platform.setSystem(language, dark));
 }
 
 // hostResult(id, ok, json)：异步 op 的答复，id 为 0 或未知编号时返回 false。

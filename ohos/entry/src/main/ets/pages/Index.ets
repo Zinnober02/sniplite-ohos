@@ -19,7 +19,7 @@ import { ensureScreenCapturePermission, screenCaptureGranted } from '../common/p
 import { dispatchHostOp } from '../common/hostDispatch';
 import { unregisterAllHotkeys } from '../common/hotkeys';
 import { activatePersistedGrants } from '../common/pickers';
-import { applyStatusBar, noteTrayPresent, refreshTrayMenu, wireTrayListeners } from '../common/statusbar';
+import { applyStatusBar, refreshTrayMenu, wireTrayListeners } from '../common/statusbar';
 import {
   SnipWindow,
   clearMainWindow,
@@ -121,10 +121,6 @@ struct Index {
     // 核心的自动语言与自动主题取系统语言与系统深色，其它平台在进程启动时一样设置。
     sniplite.setSystem(systemLanguageId(), systemDark());
     noteCoreStarted();
-    // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
-    noteTrayPresent();
-    wireTrayListeners();
-    refreshTrayMenu();
     // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
     setActionSink((command: number): void => {
       const dispatched: boolean = sniplite.action(command);
@@ -134,6 +130,9 @@ struct Index {
         hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
       }
     });
+    // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
+    wireTrayListeners();
+    refreshTrayMenu();
   }
 
   // 启动顺序：抓屏权限还没授予时，入口 Ability 让常驻主窗口可见地启动，这里在可见窗口上申请权限；

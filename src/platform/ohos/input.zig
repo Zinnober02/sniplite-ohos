@@ -361,6 +361,32 @@ fn onSurfaceDestroyed(holder: SurfaceHolder) callconv(.c) void {
 // 修饰键状态由键盘事件自己维护：指针事件上没有统一的修饰键查询。
 var modifiers: u32 = 0;
 
+// 双击判定：与 Windows/macOS 平台一样，第二次左键按下直接发 double_click，
+// 不再发 down，松开仍然按 up 处理。
+const max_click_tracks = 8;
+const double_click_ms: f64 = 500.0;
+const double_click_distance: i32 = 16;
+const ClickTrack = struct { active: bool = false, at_ms: f64 = 0, x: i32 = 0, y: i32 = 0 };
+var click_tracks: [max_click_tracks]ClickTrack = @splat(.{});
+
+fn pressKind(index: usize, button: types.Button, x: i32, y: i32) types.PointerKind {
+    if (button != .left or index >= click_tracks.len) return .down;
+    const now = state.monotonicMs();
+    const track = &click_tracks[index];
+    if (track.active and now - track.at_ms <= double_click_ms and
+        @abs(x - track.x) <= double_click_distance and @abs(y - track.y) <= double_click_distance)
+    {
+        track.active = false;
+        return .double_click;
+    }
+    track.* = .{ .active = true, .at_ms = now, .x = x, .y = y };
+    return .down;
+}
+
+fn clearClickTrack(index: usize) void {
+    if (index < click_tracks.len) click_tracks[index].active = false;
+}
+
 fn setKeyModifier(key_code: c_int, down: bool) void {
     const bit: u32 = switch (key_code) {
         2047, 2048 => types.MOD_SHIFT,
@@ -375,24 +401,43 @@ fn setKeyModifier(key_code: c_int, down: bool) void {
 // 鸿蒙键码到 Windows 虚拟键码：核心的编辑器绑定与热键表都按虚拟键码比较。
 fn virtualKey(key_code: c_int) u32 {
     return switch (key_code) {
-        2070 => 0x1B,
-        2054 => 0x0D,
-        2055 => 0x08,
-        2071 => 0x2E,
-        2049 => 0x09,
-        2014 => 0x25,
-        2015 => 0x27,
         2012 => 0x26,
         2013 => 0x28,
+        2014 => 0x25,
+        2015 => 0x27,
+        2043 => 0xBC,
+        2044 => 0xBE,
+        2049 => 0x09,
+        2050 => 0x20,
+        2054 => 0x0D,
+        2055 => 0x08,
+        2056 => 0xC0,
+        2057 => 0xBD,
+        2058 => 0xBB,
+        2059 => 0xDB,
+        2060 => 0xDD,
+        2061 => 0xDC,
+        2062 => 0xBA,
+        2063 => 0xDE,
+        2064 => 0xBF,
+        2068 => 0x21,
+        2069 => 0x22,
+        2070 => 0x1B,
+        2071 => 0x2E,
+        2075 => 0x91,
+        2079 => 0x2C,
+        2080 => 0x13,
+        2081 => 0x24,
+        2082 => 0x23,
+        2083 => 0x2D,
         2047, 2048 => 0x10,
         2072, 2073 => 0x11,
         2045, 2046 => 0x12,
         2076, 2077 => 0x5B,
-        2056 => 0x14,
         2000...2009 => @as(u32, 0x30) + @as(u32, @intCast(key_code - 2000)),
         2017...2042 => @as(u32, 0x41) + @as(u32, @intCast(key_code - 2017)),
-        2064 => 0x20,
-        2065 => 0xBD,
+        2090...2101 => @as(u32, 0x70) + @as(u32, @intCast(key_code - 2090)),
+        2103...2112 => @as(u32, 0x60) + @as(u32, @intCast(key_code - 2103)),
         else => 0,
     };
 }
@@ -499,6 +544,7 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
     const action = OH_ArkUI_UIInputEvent_GetAction(event);
     if (action == touch_cancel) {
         // 取消不走松手：核心按指针捕获丢失收尾，别的窗口按松手处理。
+        clearClickTrack(index);
         compositor.onPointerCancel(
             index,
             pxOf(OH_ArkUI_PointerEvent_GetX(event)),
@@ -507,18 +553,21 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
         );
         return;
     }
-    const phase: types.PointerKind = switch (action) {
+    var phase: types.PointerKind = switch (action) {
         touch_down => .down,
         touch_move => .move,
         touch_up => .up,
         else => return,
     };
+    const x = pxOf(OH_ArkUI_PointerEvent_GetX(event));
+    const y = pxOf(OH_ArkUI_PointerEvent_GetY(event));
+    if (phase == .down) phase = pressKind(index, .left, x, y);
     compositor.onPointer(
         index,
         phase,
         .left,
-        pxOf(OH_ArkUI_PointerEvent_GetX(event)),
-        pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        x,
+        y,
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
@@ -529,6 +578,7 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
 fn dispatchMouse(index: usize, event: ?*anyopaque) void {
     const action = OH_ArkUI_MouseEvent_GetMouseAction(event);
     if (action == mouse_cancel) {
+        clearClickTrack(index);
         compositor.onPointerCancel(
             index,
             pxOf(OH_ArkUI_PointerEvent_GetX(event)),
@@ -537,13 +587,16 @@ fn dispatchMouse(index: usize, event: ?*anyopaque) void {
         );
         return;
     }
-    const phase: types.PointerKind = switch (action) {
+    var phase: types.PointerKind = switch (action) {
         mouse_press => .down,
         mouse_move => .move,
         mouse_release => .up,
         else => return,
     };
     const button: types.Button = if (phase == .move) .none else mouseButton(OH_ArkUI_MouseEvent_GetMouseButton(event));
+    const press_x = pxOf(OH_ArkUI_PointerEvent_GetX(event));
+    const press_y = pxOf(OH_ArkUI_PointerEvent_GetY(event));
+    if (phase == .down) phase = pressKind(index, button, press_x, press_y);
     compositor.onPointer(
         index,
         phase,

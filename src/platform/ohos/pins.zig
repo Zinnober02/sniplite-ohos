@@ -14,6 +14,7 @@ const compositor = @import("compositor.zig");
 const sys = @import("sys.zig");
 // 文字卡片贴图用 text.zig 的排版与画布绘制能力。
 const text = @import("text.zig");
+const image_io = @import("image.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -79,8 +80,11 @@ const Pin = struct {
     // createWindow 返回的窗口编号；0 表示还在等建窗的答复。
     window_id: u32 = 0,
     display_id: u64 = 0,
-    // 所在屏幕的矩形（物理像素），空表示未知，此时不限制拖动范围。
+    // 所在屏幕的矩形（屏幕局部坐标，物理像素），空表示未知，此时不限制拖动范围。
     display_bounds: types.Rect = .{},
+    // 所在屏幕在桌面里的原点，用于把全局指针坐标换算成屏幕局部坐标。
+    display_left: i32 = 0,
+    display_top: i32 = 0,
     // 原图（后续变换后的图也存回这里），所有权归本表。
     image: []u32 = &.{},
     width: i32 = 0,
@@ -134,12 +138,17 @@ fn findSlotByWindow(window_id: u32) ?usize {
 // ---- 几何与缩放 -----------------------------------------------------------
 
 // 显示序号对应的系统屏幕：抓屏登记过就用登记项，否则只有默认屏幕可查。
-const Display = struct { id: u64, bounds: types.Rect };
+const Display = struct { id: u64, left: i32 = 0, top: i32 = 0, bounds: types.Rect };
 
 fn displayFor(index: i32) ?Display {
     // 抓屏登记过（尺寸非零）就用登记项；主屏的 displayId 可以是 0。
     if (state.displayInfo(index)) |info| {
-        return .{ .id = info.id, .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height } };
+        return .{
+            .id = info.id,
+            .left = info.left,
+            .top = info.top,
+            .bounds = .{ .left = 0, .top = 0, .right = info.width, .bottom = info.height },
+        };
     }
     if (index != 0) {
         std.log.err("显示 {d} 没有登记 displayId，无法放置贴图窗", .{index});
@@ -395,6 +404,8 @@ pub fn pinCreate(
     var pin = Pin{
         .display_id = display.id,
         .display_bounds = display.bounds,
+        .display_left = display.left,
+        .display_top = display.top,
         .image = image,
         .width = width,
         .height = height,
@@ -411,7 +422,7 @@ pub fn pinCreate(
         zoom = @min(zoom, @min(fit_x, fit_y));
     }
     pin.zoom = clampZoom(&pin, zoom);
-    // 核心给的 frame 是屏幕局部坐标，窗口矩形要换成屏幕坐标。
+    // 核心给的 frame 是屏幕局部坐标，窗口矩形同样按屏幕局部坐标保存。
     pin.frame = keepReachable(&pin, frameForSize(width, height, pin.zoom, display.bounds.left + frame.left, display.bounds.top + frame.top));
     pins[slot] = pin;
     const stored = if (pins[slot]) |*stored_pin| stored_pin else return false;
@@ -740,7 +751,7 @@ pub fn ownsWindow(target: u32) bool {
     return findSlotByWindow(target) != null;
 }
 
-// 贴图的指针回调收到的是桌面坐标（compositor 按 kind 分发）。
+// 贴图的指针回调收到的是全局桌面坐标（compositor 按 kind 分发），下面先换算成屏幕局部坐标。
 fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
     const event = types.PointerEvent{
         .kind = phase,
@@ -778,6 +789,8 @@ fn onClosed(_: []const u8, window: u32) void {
 pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
     const slot = findSlotByWindow(window_id) orelse return;
     const pin = if (pins[slot]) |*p| p else return;
+    // 全局指针坐标减去屏幕在桌面里的原点；窗口矩形与抓取角判断都按屏幕局部坐标。
+    const at = types.Point{ .x = event.x - pin.display_left, .y = event.y - pin.display_top };
     switch (event.kind) {
         .down => {
             if (event.button == .right) {
@@ -785,9 +798,8 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
                 return;
             }
             if (event.button != .left) return;
-            // 事件坐标是桌面坐标；抓取角要按窗口内相对位置判断。
-            const corner = gripAt(pin, event.x - pin.frame.left, event.y - pin.frame.top);
-            pin.drag_start = .{ .x = event.x, .y = event.y };
+            const corner = gripAt(pin, at.x - pin.frame.left, at.y - pin.frame.top);
+            pin.drag_start = at;
             pin.drag_frame = pin.frame;
             pin.drag_zoom = pin.zoom;
             if (corner.x == 0 or corner.y == 0) {
@@ -800,7 +812,6 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
         .double_click => closePin(slot),
         .move => {
             if (pin.drag == .none) return;
-            const at = types.Point{ .x = event.x, .y = event.y };
             const dx = at.x - pin.drag_start.x;
             const dy = at.y - pin.drag_start.y;
             if (pin.drag == .move) {
@@ -838,7 +849,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
             pin.wheel_residual = delta - @as(f32, @floatFromInt(steps));
             if (steps == 0) return;
             const zoom = snip_core_pin_zoom(pin.zoom, steps, @max(pin.width, pin.height));
-            zoomTo(slot, zoom, .{ .x = event.x, .y = event.y });
+            zoomTo(slot, zoom, at);
         },
     }
 }
@@ -931,12 +942,8 @@ fn runCommand(slot: usize, code: u32) bool {
             return true;
         },
         2 => {
-            const save = hooks.image_save_dialog orelse {
-                std.log.err("贴图另存为：平台钩子表里没有 image_save_dialog（image.zig 没有挂上）", .{});
-                return false;
-            };
-            if (!save(hooks.context, "", pin.image.ptr, pin.width, pin.height, pin.width)) {
-                std.log.err("贴图 {d} 另存为失败", .{slot});
+            if (!image_io.savePinDialog(pin.image.ptr, pin.width, pin.height, pin.width)) {
+                std.log.err("贴图 {d} 另存为没有打开保存对话框", .{slot});
                 return false;
             }
             return true;

@@ -665,6 +665,9 @@ pub const DisplayInfo = struct {
     // 屏幕物理像素尺寸，控制条与贴图定位时用来夹取位置。
     width: i32 = 0,
     height: i32 = 0,
+    // 屏幕在桌面里的原点，贴图把全局指针坐标换算成屏幕局部坐标。
+    left: i32 = 0,
+    top: i32 = 0,
     // 该屏覆盖窗（kind=overlay）的窗口编号，0 表示还没有建好。
     overlay_window_id: u32 = 0,
 };

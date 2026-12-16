@@ -85,6 +85,11 @@ var frames: [types.MAX_DISPLAYS]Frame = undefined;
 
 var frame_count: usize = 0;
 
+// 覆盖窗请求的会话编号：答复可能晚于 capture_end 到达，按编号识别过期请求并通知销毁窗口。
+var overlay_generation: u32 = 0;
+const overlay_index_bits: u5 = 8;
+const overlay_index_mask: usize = (1 << overlay_index_bits) - 1;
+
 pub fn count() usize {
     return frame_count;
 }
@@ -214,7 +219,9 @@ fn readPixelmap(pixelmap: ?*anyopaque, allocator: std.mem.Allocator) ?struct { p
 
 // 覆盖窗建好之后的路由：把 windowId 记到对应屏幕。
 fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
-    const index = @intFromPtr(ctx);
+    const raw = @intFromPtr(ctx orelse return);
+    const index = raw & overlay_index_mask;
+    const generation: u32 = @intCast(raw >> overlay_index_bits);
     if (!ok) {
         std.log.err("屏幕 {d}: 建覆盖窗被拒绝：{s}", .{ index, json });
         return;
@@ -223,8 +230,11 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
         std.log.err("屏幕 {d}: 覆盖窗答复里没有合法的 windowId：{s}", .{ index, json });
         return;
     };
-    if (index >= frame_count) {
-        std.log.warn("屏幕 {d}: 覆盖窗答复到达时会话已经结束", .{index});
+    if (generation != overlay_generation or index >= frame_count) {
+        std.log.warn("屏幕 {d}: 覆盖窗答复到达时会话已经结束，销毁晚到的窗口 {d}", .{ index, window_id });
+        if (!state.sendDestroyWindow(window_id, null, null)) {
+            std.log.err("屏幕 {d}: 发不出晚到覆盖窗的 destroyWindow op", .{index});
+        }
         return;
     }
     frames[index].overlay_window = window_id;
@@ -234,9 +244,12 @@ fn overlayCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 
 // 申请每屏一个覆盖窗（ArkTS 用独立子窗承载）；窗口的 surface 稍后由 ArkTS 经 attachSurface 交来。
 fn requestOverlays() void {
+    overlay_generation +%= 1;
+    if (overlay_generation == 0) overlay_generation = 1;
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {
-        if (!state.sendCreateWindow("overlay", frames[index].display_id, null, true, true, overlayCreated, @ptrFromInt(index))) {
+        const request_key: usize = (@as(usize, overlay_generation) << overlay_index_bits) | index;
+        if (!state.sendCreateWindow("overlay", frames[index].display_id, null, true, true, overlayCreated, @ptrFromInt(request_key))) {
             std.log.err("屏幕 {d}: 发不出 createWindow op", .{index});
         }
     }
@@ -371,6 +384,8 @@ pub fn begin(out_displays: *types.DisplayList) bool {
             .scale = candidate.scale,
             .width = decoded.width,
             .height = decoded.height,
+            .left = candidate.left,
+            .top = candidate.top,
         });
         captured += 1;
     }
@@ -430,6 +445,8 @@ pub fn pickerSample(display_index: i32, rect: types.Rect, pixels: [*]u32) bool {
 }
 
 pub fn end() void {
+    overlay_generation +%= 1;
+    if (overlay_generation == 0) overlay_generation = 1;
     var index: usize = 0;
     while (index < frame_count) : (index += 1) {
         if (frames[index].overlay_window != 0) {
