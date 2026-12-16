@@ -76,6 +76,10 @@ struct FloatWindow {
       noteSurfaceFailed(this.windowId, 'setNode 返回 false');
       return;
     }
+    if (this.role === 'overlay') {
+      const contextSet: boolean = sniplite.setImeContext(this.windowId, this.getUIContext());
+      hilog.info(LOG_DOMAIN, LOG_TAG, '浮动窗口 %{public}d setImeContext → %{public}s', this.windowId, contextSet ? 'true' : 'false');
+    }
     // surface 与节点都已经交给 native：结束建窗流程里等 surface 的那一步。
     noteSurfaceAttached(this.windowId, this.surfaceId);
   }
@@ -140,8 +144,10 @@ struct FloatWindow {
     }
     .width('100%')
     .height('100%')
-    // 输入法承载节点：只有 imeCaret 指到本窗口时才显示并拿焦点。
-    ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
+    // 设置窗字段继续由 ArkTS 承载节点接输入法；覆盖窗文字标注走原生输入法客户端。
+    if (this.role === 'settings') {
+      ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
+    }
     if (this.role === 'pin') {
       // 贴图窗的菜单入口：右上角的小按钮不依赖节点上的右键事件，点击弹出同一份菜单。
       Button('⋯')

@@ -165,6 +165,18 @@ pub export fn snip_core_text_caret(display: i32, caret: *types.Rect) callconv(.c
     return true;
 }
 
+// Current text and selection of the edited text annotation, for the IME context.
+pub export fn snip_core_ime_context(text_utf8: [*]u8, capacity: usize, out_len: *usize, cursor: *i32, anchor: *i32) callconv(.c) bool {
+    const state = &(core_state orelse return false);
+    const context = state.session.ime_context() orelse return false;
+    if (context.text.len > capacity) return false;
+    @memcpy(text_utf8[0..context.text.len], context.text);
+    out_len.* = context.text.len;
+    cursor.* = @intCast(context.cursor);
+    anchor.* = @intCast(context.anchor);
+    return true;
+}
+
 // Paste is a single undo step, independent of the preceding keystroke.
 pub export fn snip_core_paste_text(text_utf8: ?[*]const u8, text_len: usize) callconv(.c) void {
     const state = &(core_state orelse return);

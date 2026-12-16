@@ -182,6 +182,15 @@ fn exportSetNode(env: state.napi_env, info: state.napi_callback_info) callconv(.
     return booleanValue(env, platform.setNode(surface_id, args.values[1]));
 }
 
+// setImeContext(windowId, uiContext)：覆盖窗页面把 UIContext 交给原生输入法客户端。
+fn exportSetImeContext(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "setImeContext", "读取参数失败");
+    if (args.count != 2) return throwError(env, "setImeContext", "参数为 (windowId, uiContext)");
+    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "setImeContext", "windowId 必须是非负整数");
+    if (kindOf(env, args.values[1]) != state.napi_object) return throwError(env, "setImeContext", "uiContext 必须是对象");
+    return booleanValue(env, platform.setImeContext(window_id, args.values[1]));
+}
+
 // detachSurface(surfaceId)
 fn exportDetachSurface(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "detachSurface", "读取参数失败");
@@ -354,6 +363,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("stop", exportStop),
     method("attachSurface", exportAttachSurface),
     method("setNode", exportSetNode),
+    method("setImeContext", exportSetImeContext),
     method("detachSurface", exportDetachSurface),
     method("windowReady", exportWindowReady),
     method("hotkey", exportHotkey),

@@ -13,6 +13,7 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const compositor = @import("compositor.zig");
 const state = @import("state.zig");
+const ime = @import("ime.zig");
 
 // ---- libace_ndk.z.so 的 ArkUI NDK 声明 ------------------------------------
 
@@ -42,6 +43,7 @@ const event_hover: c_int = 9;
 const event_mouse: c_int = 10;
 const event_click: c_int = 6;
 const event_key: c_int = 21;
+const event_key_pre_ime: c_int = 22;
 const event_axis: c_int = 25;
 
 // ArkUI_UIInputEvent_Type。
@@ -165,13 +167,14 @@ extern "c" fn OH_ArkUI_AxisEvent_GetVerticalAxisValue(event: ?*anyopaque) f64;
 extern "c" fn OH_ArkUI_AxisEvent_GetHorizontalAxisValue(event: ?*anyopaque) f64;
 extern "c" fn OH_ArkUI_KeyEvent_GetType(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_KeyEvent_GetKeyCode(event: ?*anyopaque) c_int;
+extern "c" fn OH_ArkUI_KeyEvent_GetUnicode(event: ?*anyopaque) u32;
 extern "c" fn OH_ArkUI_KeyEvent_SetConsumed(event: ?*anyopaque, consumed: bool) void;
 
 // ---- 节点与事件 -----------------------------------------------------------
 
 // 要注册的节点事件：触屏、鼠标、悬停、点击、键盘、焦点、轴事件、区域变化。
 // 点击事件单独注册：ArkTS 侧把一次按下加抬起合成为 NODE_ON_CLICK 时只有它有。
-const registered_events = [_]c_int{ event_touch, event_mouse, event_hover, event_click, event_key, event_focus, event_blur, event_axis, event_area_change };
+const registered_events = [_]c_int{ event_touch, event_mouse, event_hover, event_click, event_key, event_key_pre_ime, event_focus, event_blur, event_axis, event_area_change };
 
 var node_api_cache: ?*NativeNodeApi = null;
 
@@ -505,6 +508,11 @@ fn nodeEventReceiver(event: ?*anyopaque) callconv(.c) void {
         return;
     }
     if (event_type == event_area_change) return;
+    if (event_type == event_key_pre_ime) {
+        const pre_event = OH_ArkUI_NodeEvent_GetInputEvent(event) orelse return;
+        if (OH_ArkUI_UIInputEvent_GetType(pre_event) == uitype_key) dispatchKeyPreIme(index, pre_event);
+        return;
+    }
     if (event_type == event_click) {
         std.log.info("节点事件：NODE_ON_CLICK", .{});
         return;
@@ -640,6 +648,29 @@ fn dispatchKey(index: usize, event: ?*anyopaque) void {
         .virtual_key = virtualKey(key_code),
     };
     if (compositor.onKey(index, &event_value)) OH_ArkUI_KeyEvent_SetConsumed(event, true);
+}
+
+fn dispatchKeyPreIme(index: usize, event: ?*anyopaque) void {
+    const key_code = OH_ArkUI_KeyEvent_GetKeyCode(event);
+    const down = OH_ArkUI_KeyEvent_GetType(event) == key_down;
+    const unicode = OH_ArkUI_KeyEvent_GetUnicode(event);
+    setKeyModifier(key_code, down);
+    const event_value = types.KeyEvent{
+        .key = keyCodeOf(key_code),
+        .modifiers = modifiers,
+        .is_down = down,
+        .virtual_key = virtualKey(key_code),
+    };
+    const result = ime.preImeKey(&event_value, unicode);
+    std.log.info("preIME virtual_key=0x{x} down={} → {s}", .{ event_value.virtual_key, down, @tagName(result) });
+    switch (result) {
+        .pass => return,
+        .consume => OH_ArkUI_KeyEvent_SetConsumed(event, true),
+        .app => {
+            OH_ArkUI_KeyEvent_SetConsumed(event, true);
+            _ = compositor.onKey(index, &event_value);
+        },
+    }
 }
 
 comptime {

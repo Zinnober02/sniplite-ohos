@@ -29,6 +29,7 @@ const settings_ui = @import("settings_ui.zig");
 // 杂项钩子：退出请求、保存面板、指针微调、工具提示定时器。
 const misc = @import("misc.zig");
 const surface = @import("surface.zig");
+const ime = @import("ime.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -39,6 +40,7 @@ extern "c" fn snip_core_on_text_input(text_utf8: [*]const u8, text_len: usize) v
 extern "c" fn snip_core_on_action(action: c_int) void;
 extern "c" fn snip_core_on_pointer(event: *const types.PointerEvent) void;
 extern "c" fn snip_core_on_key(event: *const types.KeyEvent) void;
+extern "c" fn snip_core_ime_context(text_utf8: [*]u8, capacity: usize, out_len: *usize, cursor: *i32, anchor: *i32) bool;
 extern "c" fn snip_core_pointer_capture_lost() void;
 extern "c" fn snip_core_set_pictures(path: [*:0]const u8) void;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
@@ -56,29 +58,70 @@ fn nowMsHook(_: ?*anyopaque) callconv(.c) f64 {
     return state.monotonicMs();
 }
 
-// 文本标注的光标矩形（屏幕物理像素）；空矩形表示收起输入法与光标。
-// 核心在钩子非空时自己画静态光标，这里把矩形交给覆盖窗页面上的输入法承载节点。
+// 文本标注的光标矩形（屏幕物理像素）；空矩形表示收起输入法。
+// 核心在钩子非空时自己画静态光标，这里把光标交给原生输入法客户端。
 fn imeSetCaret(_: ?*anyopaque, display_index: i32, caret_rect: types.Rect) callconv(.c) void {
     const info = state.displayInfo(display_index) orelse {
         std.log.warn("ime_set_caret：显示序号 {d} 没有登记", .{display_index});
         return;
     };
-    var json_buf: [512]u8 = undefined;
     const host_window = info.overlay_window_id;
     if (host_window == 0) {
         std.log.warn("ime_set_caret：显示序号 {d} 没有覆盖窗编号", .{display_index});
         return;
     }
-    const visible = !caret_rect.is_empty();
-    const json = if (visible)
-        std.fmt.bufPrint(&json_buf, "{{\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"visible\":true,\"windowId\":{d}}}", .{
-            info.id, caret_rect.left, caret_rect.top, caret_rect.right, caret_rect.bottom, host_window,
-        }) catch return
-    else
-        std.fmt.bufPrint(&json_buf, "{{\"displayId\":{d},\"rect\":[0,0,0,0],\"visible\":false,\"windowId\":{d}}}", .{
-            info.id, host_window,
-        }) catch return;
-    if (!state.callHost("imeCaret", json, null, null)) std.log.err("发出 imeCaret 失败：{s}", .{json});
+    if (caret_rect.is_empty()) {
+        ime.hide(host_window);
+        return;
+    }
+    ime.show(host_window, info.id, caret_rect);
+    refreshImeContext();
+}
+
+// 把核心当前的文本与选区交给输入法，让候选窗与组字状态跟得上编辑结果。
+var ime_text_buffer: [8192 * 3]u8 = undefined;
+
+fn refreshImeContext() void {
+    var length: usize = 0;
+    var cursor: i32 = 0;
+    var anchor: i32 = 0;
+    if (!snip_core_ime_context(&ime_text_buffer, ime_text_buffer.len, &length, &cursor, &anchor)) return;
+    ime.setContext(ime_text_buffer[0..length], @intCast(@max(cursor, 0)), @intCast(@max(anchor, 0)));
+}
+
+// 输入法交来的文本与编辑键：设置窗字段由 settings_ui 处理，其余交给核心。
+fn imeDeliverText(_: u32, utf8: []const u8) void {
+    _ = textInput(utf8, false);
+}
+
+fn imeDeliverKey(window_id: u32, event: *const types.KeyEvent) void {
+    if (!state.runtime.started) return;
+    if (window_id != 0 and settings_ui.onKey(window_id, event.virtual_key, event.modifiers, event.is_down)) return;
+    snip_core_on_key(event);
+}
+
+// 覆盖窗页面销毁：输入法会话一并收起，避免客户端留在已经不存在的窗口上。
+fn imeWindowClosed(_: []const u8, window_id: u32) void {
+    ime.onWindowClosed(window_id);
+}
+
+extern "c" fn OH_ArkUI_GetContextFromNapiValue(env: state.napi_env, value: state.napi_value, context: *?*anyopaque) c_int;
+
+// ArkTS 页面把 UIContext 交给 native，覆盖窗的输入法客户端据此绑定到这个页面。
+pub fn setImeContext(window_id: u32, value: state.napi_value) bool {
+    if (window_id == 0) return false;
+    var handle: ?*anyopaque = null;
+    if (OH_ArkUI_GetContextFromNapiValue(state.runtime.env, value, &handle) != 0 or handle == null) {
+        std.log.err("setImeContext：UIContext 转换失败（窗口 {d}）", .{window_id});
+        return false;
+    }
+    return ime.setUIContext(window_id, handle);
+}
+
+// 每帧重试未完成的输入法绑定，再驱动设置窗动画。
+fn frameTick(now_ms: f64) bool {
+    ime.retry();
+    return settings_ui.tick(now_ms);
 }
 
 // 本轮不做 HDR 输出：核心按 SDR 走，8 位结果照常保存与复制。
@@ -136,6 +179,8 @@ fn layerCommit(_: ?*anyopaque) callconv(.c) void {
 
 // 装配钩子表并初始化核心。snap、贴图、配置与设置窗这几个钩子由本库自己实现。
 pub fn start() bool {
+    ime.init();
+    ime.deliver = .{ .text = imeDeliverText, .key = imeDeliverKey };
     text.reset();
     image.reset();
     dialogs.reset();
@@ -290,6 +335,7 @@ fn settingsChanged() void {
 
 // 关闭核心。钩子表随即失效，核心不会再调用它。
 pub fn stop() void {
+    ime.shutdown();
     // 先停掉录屏与长截图的采集线程，再释放核心与 UI 线程投递通道。
     longshot.shutdown();
     record_ui.shutdown();
@@ -475,11 +521,12 @@ fn bindKindHandlers() void {
     _ = state.registerWindowHandlers(settings_ui.windowHandlers());
     _ = state.registerWindowHandlers(record_ui.windowHandlers());
     _ = state.registerWindowHandlers(longshot_ui.windowHandlers());
+    _ = state.registerWindowHandlers(.{ .kind = "overlay", .closed = imeWindowClosed });
     // 长截图工具栏与预览条靠 long_refresh 出帧：compositor.init 为空就是挂漏了，写一行 hilog。
     if (state.long_refresh == null) std.log.err("state.long_refresh 还没有登记，长截图窗口无法送显", .{});
     // 上一次运行留下的长截图界面状态在这里清掉（窗口与 surface 已由 ArkTS 与 compositor 收回）。
     longshot_ui.reset();
-    state.frame_tick = settings_ui.tick;
+    state.frame_tick = frameTick;
     state.animation_active = settings_ui.animationActive;
 }
 

@@ -421,7 +421,8 @@ fn pointerHandler(_: []const u8, window: u32, phase: types.PointerKind, x: i32, 
 // 键盘：Esc 退出（走退出确认），Enter 复制；带修饰键的组合键不截留。
 fn keyHandler(_: []const u8, window: u32, event: *const types.KeyEvent) bool {
     if (!ui.active or ui.busy) return false;
-    if (window == 0 or window != ui.toolbar_window) return false;
+    const own_window = window == ui.toolbar_window or (window != 0 and window == ui.preview_window);
+    if (!own_window) return false;
     if (!event.is_down or event.modifiers != 0) return false;
     switch (event.key) {
         .escape => leaveSession(.esc),

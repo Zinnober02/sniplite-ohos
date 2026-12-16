@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { screenCaptureGranted } from '../common/permission';
 import { applyStatusBar } from '../common/statusbar';
+import { hasAbilityContext } from '../common/appState';
 
 // 常驻 Ability 的启动选项：主窗口不进 Dock（托盘图标是常驻入口），窗口从最小化状态开始。
 // 本地 SDK 的 StartOptions 声明里没有 windowCreateParams 字段，用对象断言传下去。
@@ -17,8 +18,18 @@ const TRAY_MODULE: string = 'entry';
 export default class EntryAbility extends UIAbility {
   // 托盘图标要在常驻 Ability 的窗口创建之前就绑定好（excludeFromDock 要求已绑定托盘图标）。
   private trayReady: Promise<void> = Promise.resolve();
+  // 常驻 Ability 已经在运行时，入口 Ability 被再次拉起只退出，不重复启动常驻窗口。
+  private duplicateLaunch: boolean = false;
 
   onCreate(_want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (hasAbilityContext()) {
+      this.duplicateLaunch = true;
+      hilog.info(LOG_DOMAIN, LOG_TAG, '常驻 Ability 已运行，忽略重复的入口启动');
+      this.context.terminateSelf().catch((error: Object): void => {
+        hilog.warn(LOG_DOMAIN, LOG_TAG, '结束重复的入口 Ability 失败：%{public}s', describeError(error));
+      });
+      return;
+    }
     try {
       this.context.getApplicationContext().setColorMode(ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET);
     } catch (error) {
@@ -43,6 +54,9 @@ export default class EntryAbility extends UIAbility {
 
   // 入口窗口只是启动壳，不装页面：窗口阶段不写进宿主状态，宿主用的常驻窗口阶段属于 TrayAbility。
   onWindowStageCreate(_windowStage: window.WindowStage): void {
+    if (this.duplicateLaunch) {
+      return;
+    }
     this.trayReady.then(() => {
       this.handOverToTrayAbility();
     });

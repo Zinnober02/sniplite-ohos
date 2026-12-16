@@ -180,6 +180,10 @@ export function clearMainWindow(): void {
 
 // 窗口消失（页面销毁或窗口被系统关掉）时把登记摘掉；主窗口也一样。
 export function forgetWindow(windowId: number): void {
+  const entry: SnipWindow | undefined = windows.get(windowId);
+  if (entry !== undefined && entry.role === 'settings') {
+    settingsAbilityContext = null;
+  }
   if (windows.delete(windowId)) {
     hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 从窗口表里移除', windowId);
   }
@@ -414,6 +418,11 @@ function awaitFloatWindow(requestId: number, what: string): Promise<window.Windo
   });
 }
 
+// 设置窗打开时由它发起同应用的辅助窗口启动，启动动画的关闭选项才能在自由窗口状态下生效。
+function launchAbilityContext(): common.UIAbilityContext {
+  return settingsAbilityContext !== null ? settingsAbilityContext : abilityContext();
+}
+
 // 常驻上层窗口的启动参数：不占 Dock，由调用方摆好几何后再显示。
 interface FloatWindowCreateParams {
   excludeFromDock: boolean;
@@ -538,7 +547,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await abilityContext().startAbility(want, floatStartOptions(displayId, role));
+          await launchAbilityContext().startAbility(want, floatStartOptions(displayId, role));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }

@@ -148,10 +148,10 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   const items: statusBarManager.StatusBarMenuItem[] = [];
   for (let index = 0; index < TRAY_ACTIONS.length; index++) {
     const action: TrayAction = TRAY_ACTIONS[index];
-    // 只收 rightMenuClick 事件，不拉起任何 Ability：传空串时系统不会启动应用入口，
-    // 否则点「退出」后系统会把 EntryAbility 拉起，常驻 Ability 又被重新启动。
+    // notifyOnly 只收 rightMenuClick 事件；仍给一个可解析的入口，空串会让系统弹「暂无可用打开方式」。
     const menuAction: statusBarManager.StatusBarMenuAction = {
-      abilityName: '',
+      abilityName: 'EntryAbility',
+      moduleName: 'entry',
       notifyOnly: true,
     };
     const item: statusBarManager.StatusBarMenuItem = {

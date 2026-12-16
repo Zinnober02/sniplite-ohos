@@ -3,7 +3,7 @@
  * 也与 src/platform/ohos/module.zig 的导出表一致；两边不同就是编译或运行失败。
  */
 
-import { NodeContent } from '@kit.ArkUI';
+import { NodeContent, UIContext } from '@kit.ArkUI';
 
 /**
  * 交给 native 的宿主对象。
@@ -35,6 +35,11 @@ export const attachSurface: (surfaceId: string, windowId: number, displayId: num
  * 必须在同一个 surfaceId 的 attachSurface 之后调用；成功返回 true。
  */
 export const setNode: (surfaceId: string, nodeContent: NodeContent) => boolean;
+
+/**
+ * 覆盖窗页面把 UIContext 交给 native：文字标注的原生输入法客户端用它绑定到本窗口页面。
+ */
+export const setImeContext: (windowId: number, uiContext: UIContext) => boolean;
 
 /** 页面销毁时释放 surface 与节点。 */
 export const detachSurface: (surfaceId: string) => boolean;

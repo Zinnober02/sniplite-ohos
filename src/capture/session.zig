@@ -2526,6 +2526,27 @@ pub const OverlaySession = struct {
         return self.caret_rect(self.picked_anno.?);
     }
 
+    // Current text and selection of the edited annotation, for the IME context.
+    pub fn ime_context(self: *const OverlaySession) ?ImeContext {
+        if (self.phase != .editing or self.size_editor != null or self.bar_grab != null or
+            self.popup.count != 0 or self.sampling_color or !self.is_editing_text()) return null;
+        const idx = self.picked_anno orelse return null;
+        if (idx >= self.annotations.items.items.len) return null;
+        const a = &self.annotations.items.items[idx];
+        const length = a.text_utf8.items.len;
+        return .{
+            .text = a.text_utf8.items,
+            .cursor = @min(self.text_cursor.offset, length),
+            .anchor = @min(self.text_cursor.anchor, length),
+        };
+    }
+
+    pub const ImeContext = struct {
+        text: []const u8,
+        cursor: usize,
+        anchor: usize,
+    };
+
     fn caret_rect(self: *const OverlaySession, idx: usize) Rect {
         const a = &self.annotations.items.items[idx];
         const scale = self.displays.displays[@intCast(self.active_display)].scale_factor;

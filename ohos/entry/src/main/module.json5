@@ -72,6 +72,7 @@
         // 常驻窗口：由 EntryAbility 用 StartOptions 的 windowCreateParams 启动，不进 Dock。
         "name": "TrayAbility",
         "srcEntry": "./ets/entryability/TrayAbility.ets",
+        "launchType": "singleton",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",
         "label": "$string:EntryAbility_label",

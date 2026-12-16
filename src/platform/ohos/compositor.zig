@@ -2448,10 +2448,14 @@ fn presentSurface(surface: *Surface) void {
             draw_count += 1;
         }
     }
-    // 整帧软件缓冲：一张纹理加一个满屏四边形。
-    if (!padded and surface.frame_dirty and surface.frame_pixels != null and surface.frame_width > 0 and surface.frame_height > 0) {
-        if (uploadTexture(g, &surface.frame, surface.frame_pixels.?.ptr, surface.frame_width, surface.frame_height, .{ .right = surface.frame_width, .bottom = surface.frame_height }, &staging_used, cmd)) {
-            surface.frame_dirty = false;
+    // 整帧软件缓冲：内容变化时上传纹理，没有新内容时复用上一张纹理。
+    if (!padded and surface.frame_pixels != null and surface.frame_width > 0 and surface.frame_height > 0) {
+        if (surface.frame_dirty) {
+            if (uploadTexture(g, &surface.frame, surface.frame_pixels.?.ptr, surface.frame_width, surface.frame_height, .{ .right = surface.frame_width, .bottom = surface.frame_height }, &staging_used, cmd)) {
+                surface.frame_dirty = false;
+            }
+        }
+        if (surface.frame.set != 0) {
             draws[draw_count] = .{
                 .layer_slot = layer_slots - 1,
                 .texture = surface.frame,
