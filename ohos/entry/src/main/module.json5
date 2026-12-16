@@ -90,8 +90,8 @@
         "exported": false
       },
       {
-        // 贴图窗、录屏条、长截图工具栏与预览条的宿主：multiton，每次建窗一个新实例，
-        // 用主窗口配合 WINDOW_TOPMOST 保持在其他窗口上方。
+        // 覆盖窗、贴图窗、录屏条、长截图工具栏与预览条的宿主：multiton，每次建窗一个新实例，
+        // 用主窗口配合 WINDOW_TOPMOST 保持在其他窗口上方。启动窗外观在 StartOptions 里覆盖为透明。
         "name": "FloatAbility",
         "srcEntry": "./ets/entryability/FloatAbility.ets",
         "description": "$string:EntryAbility_desc",

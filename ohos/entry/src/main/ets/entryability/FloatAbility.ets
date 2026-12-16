@@ -4,8 +4,9 @@ import { window } from '@kit.ArkUI';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { floatWindowFailed, floatWindowReady } from '../common/windowStore';
 
-// 常驻上层窗口（贴图、录屏控制条、长截图工具栏/预览条）的宿主：multiton 启动，
-// 每个窗口是一个 Ability 主窗口，配合 WINDOW_TOPMOST 权限可以保持在其他应用窗口上方。
+// 辅助窗口（覆盖窗、贴图、录屏控制条、长截图工具栏/预览条）的宿主：multiton 启动，
+// 每个窗口是一个 Ability 主窗口；启动时关掉打开动画与启动窗，显示前由建窗方配置好。
+// 用主窗口配合 WINDOW_TOPMOST 权限可以保持在其他应用窗口上方。
 export default class FloatAbility extends UIAbility {
   private requestId: number = 0;
 

@@ -2,7 +2,7 @@
 // 录屏条、长截图工具栏/预览条）与确认、取色对话框（覆盖窗的子窗）。
 // 建窗只能在 ArkTS 侧完成；native 拿到的是页面 XComponent 交出的 surface。
 
-import { common, StartOptions, Want } from '@kit.AbilityKit';
+import { AbilityConstant, common, StartOptions, Want } from '@kit.AbilityKit';
 import { display, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
@@ -223,6 +223,8 @@ interface WindowBuild {
   decorate?: (win: window.Window, windowId: number) => Promise<void>;
   // 摆几何之前的准备（例如调小窗口最小尺寸限制）。
   prepare?: (win: window.Window) => Promise<void>;
+  // 是否按 rect 摆放窗口；全屏模式启动的覆盖窗不需要 moveWindowTo 与 resize。
+  placeGeometry?: boolean;
   // 显示窗口的方式：FloatAbility 主窗口从最小化启动，用 restore() 还原；子窗用 showWindow()。
   show?: (win: window.Window) => Promise<void>;
   // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
@@ -251,9 +253,12 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     if (prepare !== undefined) {
       await prepare(created);
     }
-    // 建窗配置里没有几何：按 role 算出的矩形把窗口摆好、定尺寸（overlay 是整块屏幕）。
-    await created.moveWindowTo(rect[0], rect[1]);
-    await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
+    // 建窗配置里没有几何：按 role 算出的矩形把窗口摆好、定尺寸；全屏模式启动的覆盖窗跳过这一步。
+    const placeGeometry: boolean = build.placeGeometry === undefined ? true : build.placeGeometry;
+    if (placeGeometry) {
+      await created.moveWindowTo(rect[0], rect[1]);
+      await created.resize(rect[2] - rect[0], rect[3] - rect[1]);
+    }
     const storage: LocalStorage = new LocalStorage();
     storage.setOrCreate('snipRole', role);
     storage.setOrCreate('snipWindowId', windowId);
@@ -359,14 +364,26 @@ interface FloatWindowCreateParams {
 
 interface FloatStartOptions {
   displayId: number;
+  withAnimation?: boolean;
+  hideStartWindow?: boolean;
+  windowMode?: number;
+  startWindowBackgroundColor?: string;
   windowCreateParams: FloatWindowCreateParams;
 }
 
-function floatStartOptions(displayId: number): StartOptions {
+function floatStartOptions(displayId: number, role: string): StartOptions {
   const options: FloatStartOptions = {
     displayId: displayId,
+    // 关掉 Ability 启动动画与启动窗，抓图时不再出现开屏动画。
+    withAnimation: false,
+    hideStartWindow: true,
+    startWindowBackgroundColor: '#00000000',
     windowCreateParams: { excludeFromDock: true, minimizeOnStart: true, needAnimation: false },
   };
+  if (role === 'overlay') {
+    // 覆盖窗直接以全屏模式启动，还原时第一帧就是整屏。
+    options.windowMode = AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN;
+  }
   return options as StartOptions;
 }
 
@@ -417,6 +434,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       role: role,
       displayId: displayId,
       rect: frame,
+      placeGeometry: role !== 'overlay',
       open: async (): Promise<window.Window> => {
         const ready: Promise<window.Window> = awaitFloatWindow(requestId, what);
         try {
@@ -426,7 +444,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
             abilityName: 'FloatAbility',
             parameters: { 'snipliteWindowRequest': requestId },
           };
-          await abilityContext().startAbility(want, floatStartOptions(displayId));
+          await abilityContext().startAbility(want, floatStartOptions(displayId, role));
         } catch (error) {
           floatWindowFailed(requestId, describeError(error));
         }
@@ -447,15 +465,17 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         }
         await win.setWindowTopmost(topmost);
       },
-      // FloatAbility 主窗口以最小化状态启动，2in1 上用 restore() 还原。
+      // FloatAbility 主窗口以最小化状态启动。覆盖窗在还原前先最大化：
+      // 还原后第一帧就是整屏，不会先露出普通窗口尺寸再放大。
       show: async (win: window.Window): Promise<void> => {
+        if (role === 'overlay') {
+          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
+        }
         await win.restore();
       },
       afterShown: async (win: window.Window, windowId: number): Promise<void> => {
         if (role === 'overlay') {
-          // 显示之后以沉浸方式最大化：铺满整屏，并且悬停热区时不显示标题栏与 Dock。
-          await win.maximize(window.MaximizePresentation.ENTER_IMMERSIVE_DISABLE_TITLE_AND_DOCK_HOVER);
-          hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗 %{public}d 已最大化铺满屏幕（状态 %{public}d）', windowId, win.getWindowStatus());
+          hilog.info(LOG_DOMAIN, LOG_TAG, '覆盖窗 %{public}d 已显示（状态 %{public}d）', windowId, win.getWindowStatus());
         }
       },
       onShown: (windowId: number): void => {
