@@ -296,8 +296,10 @@ readelf -d zig-out/lib/libsniplite.so | grep NEEDED
 readelf -SW zig-out/lib/libsniplite.so | grep init_array
 nm -D zig-out/lib/libsniplite.so | grep snip_core_init
 
-# HAP（签名配置在 ohos/.sign/sign-config.json5，ohos/hvigorfile.ts 以 overrides.signingConfig 注入，build-profile 的 signingConfig 指向 default）
-cd ohos && COMMAND_LINE_TOOL_PATH=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0 devecocli build --product default --build-mode debug
+# HAP（.sign/sign-config.json5 由 .local/hmos-clt 的 hvigor 副本读取，build-profile 的 signingConfig 指向 default）
+cd ohos && DEVECO_SDK_HOME=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk \
+  /data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/node/bin/node \
+  ../.local/hmos-clt/hvigor/bin/hvigorw.js assembleHap --mode module -p product=default -p buildMode=debug
 ```
 
 HAP 产物在 `ohos/entry/build/default/outputs/default/`：配了签名是 `entry-default-signed.hap`，没配签名是 `entry-default-unsigned.hap`（安装会被拒，报 9568320）。

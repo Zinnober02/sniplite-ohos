@@ -6,7 +6,7 @@
 - 界面外壳与宿主在 `ohos/entry/src/main/ets/`（ArkTS：EntryAbility、TrayAbility、SettingsAbility、FloatAbility 与各页面），native 通过 NAPI 暴露给 ArkTS。
 - 设计文档在 `docs/ohos-port-plan.md` 与 `docs/ohos-napi-contract.md`。
 - 本机设备通过 hdc 连接 `127.0.0.1:36087`，构建工具 `devecocli` 与 Zig 位于 `/storage/Users/currentUser/.harmonybrew/bin`。
-- 签名配置在 `ohos/.sign/sign-config.json5`；鸿蒙电脑版 hvigor 7.26.18 不读该文件，由 `ohos/hvigorfile.ts` 读出后经 `config.ohos.overrides.signingConfig` 注入构建。
+- 签名配置在 `ohos/.sign/sign-config.json5`；鸿蒙电脑版 hvigor 7.26.18 不读该文件，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本（`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 加 `sign-config-loader.js`）把 `.sign` 的方案并入 `app.signingConfigs`，`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`。
 - 不要用 `/tmp` 保存中间产物；截图与临时脚本放 `.zig-cache/shots`，设备侧临时文件放 `/data/local/tmp`。
 - 注释只保留最关键的一句话，不写长篇背景、过程叙述或复述代码逻辑。
 
