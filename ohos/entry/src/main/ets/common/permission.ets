@@ -1,11 +1,13 @@
 // CUSTOM_SCREEN_CAPTURE 是 normal 级、user_grant 权限：启动时先看是否已经授予，没授予就申请一次。
-// 受限权限（CONTROL_DEVICE、READ_PASTEBOARD、CUSTOM_SCREEN_RECORDING）在拿到带 ACL 的 profile 之前不在 module.json5 里声明。
+// READ_PASTEBOARD 由 ACL 调试 profile 放行并在 module.json5 声明；CONTROL_DEVICE、CUSTOM_SCREEN_RECORDING 等
+// 其他受限权限在拿到 ACL 之前不声明。
 
 import { PermissionRequestResult, Permissions, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 
 export const SCREEN_CAPTURE_PERMISSION: Permissions = 'ohos.permission.CUSTOM_SCREEN_CAPTURE';
+export const PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
 
 function queryGrant(permission: Permissions): abilityAccessCtrl.GrantStatus {
   const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
@@ -20,6 +22,44 @@ export function screenCaptureGranted(): boolean {
     return queryGrant(SCREEN_CAPTURE_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   } catch (error) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败：%{public}s', SCREEN_CAPTURE_PERMISSION, describeError(error));
+    return false;
+  }
+}
+
+// 同步查询剪贴板读取权限是否已授予。
+export function pasteboardGranted(): boolean {
+  try {
+    return queryGrant(PASTEBOARD_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+  } catch (error) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败：%{public}s', PASTEBOARD_PERMISSION, describeError(error));
+    return false;
+  }
+}
+
+// 剪贴板读取是 user_grant 权限：未授予时申请一次，被拒只记 WARN，贴剪贴板不可用。
+export async function ensurePasteboardPermission(context: common.UIAbilityContext): Promise<boolean> {
+  const permission: Permissions = PASTEBOARD_PERMISSION;
+  try {
+    if (queryGrant(permission) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 已经授予', permission);
+      return true;
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 还没有授予，向用户申请', permission);
+  } catch (error) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败，直接申请：%{public}s', permission, describeError(error));
+  }
+  try {
+    const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+    const result: PermissionRequestResult = await atManager.requestPermissionsFromUser(context, [permission]);
+    const granted: number = result.authResults.length > 0 ? result.authResults[0] : -1;
+    if (granted === 0) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 已授予', permission);
+      return true;
+    }
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 未授予（authResult=%{public}d）：贴剪贴板不可用', permission, granted);
+    return false;
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '申请权限 %{public}s 失败：%{public}s', permission, describeError(error));
     return false;
   }
 }

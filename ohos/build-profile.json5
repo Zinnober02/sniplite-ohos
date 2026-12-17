@@ -5,10 +5,10 @@
         "name": "default",
         "type": "HarmonyOS",
         "material": {
-          "certpath": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.cer",
+          "certpath": "/storage/Users/currentUser/.ohos/config/shiying-debug-acl.cer",
           "keyAlias": "debugKey",
           "keyPassword": "0000001bea8cce6d455f74303a3eaae8f104ce888f343f52103c4a7e0f6211af2c82129508464d78d1cb5a",
-          "profile": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.p7b",
+          "profile": "/storage/Users/currentUser/.ohos/config/shiying-debug-acl.p7b",
           "signAlg": "SHA256withECDSA",
           "storeFile": "/storage/Users/currentUser/.ohos/config/default_ohos_Uw4pTSPOFgi1A5DZS59A5Xxw50vqPEOwGi1sGjoto=.p12",
           "storePassword": "0000001bea8cce6d455f74303a3eaae8f104ce888f343f52103c4a7e0f6211af2c82129508464d78d1cb5a"

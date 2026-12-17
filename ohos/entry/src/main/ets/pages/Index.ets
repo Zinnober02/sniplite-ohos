@@ -15,7 +15,7 @@ import {
   uiContext,
 } from '../common/appState';
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
-import { ensureScreenCapturePermission, screenCaptureGranted } from '../common/permission';
+import { ensurePasteboardPermission, ensureScreenCapturePermission, pasteboardGranted, screenCaptureGranted } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { unregisterAllHotkeys } from '../common/hotkeys';
 import { activatePersistedGrants } from '../common/pickers';
@@ -136,6 +136,11 @@ struct Index {
     if (!captureGranted) {
       captureGranted = await ensureScreenCapturePermission(context);
       hilog.info(LOG_DOMAIN, LOG_TAG, '启动时抓屏权限结果：%{public}s', captureGranted ? '已授予' : '未授予');
+    }
+    let clipboardGranted: boolean = pasteboardGranted();
+    if (!clipboardGranted) {
+      clipboardGranted = await ensurePasteboardPermission(context);
+      hilog.info(LOG_DOMAIN, LOG_TAG, '启动时剪贴板读取权限结果：%{public}s', clipboardGranted ? '已授予' : '未授予');
     }
     this.hideMainWindow();
     this.startupDone = true;

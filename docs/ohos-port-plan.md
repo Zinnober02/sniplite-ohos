@@ -54,7 +54,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 由用户在 AGC 申请（bundleName 见上表）；`ohos/scripts/profile-acls.sh` 只打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 目前只声明了 `CUSTOM_SCREEN_CAPTURE`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，上表三条受限权限等 ACL 批准后再补声明。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
+受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；`default` 签名配置指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 等受限权限等 ACL 批准后再声明。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
