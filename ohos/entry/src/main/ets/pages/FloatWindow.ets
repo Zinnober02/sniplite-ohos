@@ -2,7 +2,7 @@ import { NodeContent, uiMaterial } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
-import { forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
+import { focusPinWindow, forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
 import { setSettingsUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
 import { PIN_MENU_ITEMS, PinMenuItem, pinMenuContent, pinMenuShortcut } from '../common/pinMenu';
@@ -170,6 +170,22 @@ struct FloatWindow {
       .width('100%')
       .height('100%')
       .backgroundColor(Color.Transparent)
+      .onMouse((event: MouseEvent) => {
+        if (event.action === MouseAction.Press) {
+          focusPinWindow(this.windowId).catch((error: Object): void => {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗 %{public}d 恢复可聚焦失败：%{public}s',
+              this.windowId, describeError(error));
+          });
+        }
+      })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          focusPinWindow(this.windowId).catch((error: Object): void => {
+            hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗 %{public}d 恢复可聚焦失败：%{public}s',
+              this.windowId, describeError(error));
+          });
+        }
+      })
       .bindContextMenu(this.pinMenuBuilder, ResponseType.RightClick, { systemMaterial: this.pinMenuMaterial() })
     } else {
       Stack() {

@@ -898,6 +898,19 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d visible=%{public}s', what, windowId, visible ? 'true' : 'false');
 }
 
+// 贴图窗显示时不抢焦点；用户按下指针后恢复可聚焦，让后续键盘快捷键与菜单获得键事件。
+export async function focusPinWindow(windowId: number): Promise<void> {
+  const entry: SnipWindow | null = windowOf(windowId);
+  if (entry === null || entry.role !== 'pin' || entry.kind !== 'float' || !entry.visible) {
+    return;
+  }
+  await entry.win.setWindowFocusable(true);
+  if (entry.context !== null) {
+    await entry.context.showAbility();
+  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '贴图窗 %{public}d 恢复可聚焦', windowId);
+}
+
 export async function setWindowTopmost(windowId: number, topmost: boolean, what: string): Promise<void> {
   const entry: SnipWindow = requireWindow(windowId, what);
   if (entry.role === 'main') {
