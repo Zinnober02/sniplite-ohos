@@ -23,3 +23,11 @@
 - `bash .local/workflows/snapshot.sh [名字]`：抓取设备屏幕到 `.zig-cache/shots/<名字>.jpeg`，输出路径。
 
 环境变量 `SNIPLITE_HDC_TARGET` 可覆盖设备地址，`DEVICE_TIMEOUT` 可覆盖 `device.sh` 的超时。
+
+## 平台实测结论
+
+- 窗口显隐：`showWindow()` 单独不够；`STARTUP_HIDE` 后必须 `showAbility()`；`minimize()` 后用 `showAbility()` 能还原。`setWindowFocusable(true)` 单独不给焦点，必须配 `showAbility()`；创建贴图用 `showAbility()` 后再 `setWindowFocusable(false)` 不抢焦点，指针按下时恢复可聚焦并再次 `showAbility()`，Esc/Space/菜单正常。
+- `recover()` 不覆盖最小化还原，返回 `1300001 Repeated operation`。
+- `processMode: ATTACH_TO_STATUS_BAR_ITEM` + `startupVisibility: STARTUP_HIDE` 可用且同进程；关闭托盘图标不会结束已有贴图；无托盘时 `excludeFromDock`/`excludeFromRecent` 不报错且仍生效；无托盘隐藏贴图建窗后立即 `minimize()`。
+- `WindowCreateParams.minimizeOnStart` 仅在目标主窗首次启动生效；目标主窗已在后台时传 `true` 不生效且不报错。
+- 托盘图标未注册时不要用 `processMode`/`startupVisibility`；贴图显示用 `showAbility()`，不要用 `showWindow()` 替代。

@@ -4,7 +4,7 @@
 
 ## 1. 目标
 
-把 MrTangLuyao/sniplite 2.0.0 移植为 HarmonyOS PC / 2in1 应用（targetSdk 26.0.0，aarch64），保留现有功能与交互：全屏冻结选图、标注编辑（形状、文字、马赛克、聚光灯、放大镜、取色）、贴图、长截图、录屏、设置页、状态栏托盘、全局快捷键。OCR 本轮不做，`ocr_recognize_async` 传 null，核心据此把 OCR 判为不可用。
+把 MrTangLuyao/sniplite 2.0.0 移植为 HarmonyOS PC / 2in1 应用（targetSdk 26.0.1，aarch64），保留现有功能与交互：全屏冻结选图、标注编辑（形状、文字、马赛克、聚光灯、放大镜、取色）、贴图、长截图、录屏、设置页、状态栏托盘、全局快捷键。OCR 本轮不做，`ocr_recognize_async` 传 null，核心据此把 OCR 判为不可用。
 
 ## 2. 形态与架构
 
@@ -54,7 +54,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；`default` 签名配置指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 等受限权限等 ACL 批准后再声明。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
+受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.sign/sign-config.json5`，`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。本机鸿蒙电脑版 DevEco Studio 26.0.1 Beta1 的命令行工具（hvigor 7.26.15）尚未读取 `sign-config.json5`，直接构建只产出未签名包；使用读取新配置的 DevEco Studio 26.0.1 Release 或更新命令行工具时才会自动签名。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 等受限权限等 ACL 批准后再声明。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
