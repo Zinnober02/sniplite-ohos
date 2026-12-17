@@ -68,15 +68,28 @@ export async function activatePersistedGrants(context: common.UIAbilityContext):
   if (list.length === 0) {
     return;
   }
-  const policies: fileShare.PolicyInfo[] = [];
+  // 逐项激活：一条失效授权不应拖累其它目录，失效项从保存的策略里移除。
+  const kept: StoredPolicy[] = [];
   for (const item of list) {
-    policies.push({ uri: item.uri, operationMode: item.operationMode });
+    try {
+      await fileShare.activatePermission([{ uri: item.uri, operationMode: item.operationMode }]);
+      kept.push(item);
+    } catch (error) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '目录授权无法再激活，已丢弃：%{public}s', describeError(error));
+    }
   }
-  try {
-    await fileShare.activatePermission(policies);
-    hilog.info(LOG_DOMAIN, LOG_TAG, '已激活 %{public}d 个持久化目录授权', policies.length);
-  } catch (error) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '激活持久化目录授权失败：%{public}s', describeError(error));
+  if (kept.length > 0) {
+    hilog.info(LOG_DOMAIN, LOG_TAG, '已激活 %{public}d 个持久化目录授权', kept.length);
+  }
+  if (kept.length !== list.length) {
+    try {
+      const store = await preferences.getPreferences(context, { name: GRANT_STORE });
+      await store.put(GRANT_KEY, JSON.stringify(kept));
+      await store.flush();
+      hilog.info(LOG_DOMAIN, LOG_TAG, '已移除 %{public}d 条失效的目录授权', list.length - kept.length);
+    } catch (error) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '保存清理后的目录授权失败：%{public}s', describeError(error));
+    }
   }
 }
 

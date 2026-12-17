@@ -109,8 +109,8 @@ fn writeAtomic(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
     var written: usize = 0;
     while (written < size) {
         const rc = linux.write(fd, utf8 + written, size - written);
-        if (posix.errno(rc) != .SUCCESS) {
-            std.log.err("写临时文件失败：{s}（{s}）", .{ std.mem.span(temp), @tagName(posix.errno(rc)) });
+        if (linux.errno(rc) != .SUCCESS) {
+            std.log.err("写临时文件失败：{s}（{s}）", .{ std.mem.span(temp), @tagName(linux.errno(rc)) });
             _ = linux.close(fd);
             _ = linux.unlink(temp);
             return false;
@@ -123,18 +123,18 @@ fn writeAtomic(path_z: [*:0]const u8, utf8: [*]const u8, size: usize) bool {
         }
         written += rc;
     }
-    if (posix.errno(linux.fsync(fd)) != .SUCCESS) {
+    if (linux.errno(linux.fsync(fd)) != .SUCCESS) {
         std.log.err("文件 fsync 失败：{s}", .{std.mem.span(temp)});
         _ = linux.close(fd);
         _ = linux.unlink(temp);
         return false;
     }
-    if (posix.errno(linux.close(fd)) != .SUCCESS) {
+    if (linux.errno(linux.close(fd)) != .SUCCESS) {
         std.log.err("关闭临时文件失败：{s}", .{std.mem.span(temp)});
         _ = linux.unlink(temp);
         return false;
     }
-    if (posix.errno(linux.rename(temp, path_z)) != .SUCCESS) {
+    if (linux.errno(linux.rename(temp, path_z)) != .SUCCESS) {
         std.log.err("改名失败：{s} → {s}", .{ std.mem.span(temp), path });
         _ = linux.unlink(temp);
         return false;
@@ -186,6 +186,22 @@ fn dirUsable(dir: []const u8) bool {
     return true;
 }
 
+// 两个路径是否指向同一个目录：用户可见的 appdata 路径与沙箱 filesDir 是同一个目录，
+// 只是前者经过文件访问层，改名会被拒绝。
+fn sameDirectory(a: []const u8, b: []const u8) bool {
+    var a_buffer: [state.max_path]u8 = @splat(0);
+    var b_buffer: [state.max_path]u8 = @splat(0);
+    if (a.len == 0 or b.len == 0 or a.len >= a_buffer.len or b.len >= b_buffer.len) return false;
+    @memcpy(a_buffer[0..a.len], a);
+    @memcpy(b_buffer[0..b.len], b);
+    var a_stat: linux.Statx = undefined;
+    var b_stat: linux.Statx = undefined;
+    if (linux.errno(linux.statx(posix.AT.FDCWD, @ptrCast(&a_buffer), 0, linux.STATX.BASIC_STATS, &a_stat)) != .SUCCESS) return false;
+    if (linux.errno(linux.statx(posix.AT.FDCWD, @ptrCast(&b_buffer), 0, linux.STATX.BASIC_STATS, &b_stat)) != .SUCCESS) return false;
+    // 同一目录经用户可见路径挂载时设备号不同，inode 相同；这里按 inode 判定。
+    return a_stat.ino == b_stat.ino;
+}
+
 // 启动时读出上次选定的配置目录；标记文件缺失或无效时用默认的沙箱目录。
 pub fn init() void {
     chosen_dir_len = 0;
@@ -214,6 +230,13 @@ pub fn init() void {
     }
     if (!dirUsable(buffer[0..end])) {
         std.log.warn("选定的配置目录不可访问，使用默认沙箱目录：{s}", .{buffer[0..end]});
+        return;
+    }
+    // 选中的就是沙箱 files 目录本身（用户以可见路径选中）：按默认目录处理并清掉标记。
+    if (sameDirectory(buffer[0..end], files_dir)) {
+        if (linux.errno(linux.unlink(marker)) != .SUCCESS) {
+            std.log.warn("删除配置目录标记失败：{s}", .{std.mem.span(marker)});
+        }
         return;
     }
     @memcpy(chosen_dir[0..end], buffer[0..end]);
@@ -284,9 +307,9 @@ pub fn useConfigDirectory(path: []const u8) bool {
     }
     var marker_buffer: [state.max_path + 32]u8 = undefined;
     const marker = joinPath(&marker_buffer, files_dir, marker_name) orelse return false;
-    if (std.mem.eql(u8, trimmed, files_dir)) {
+    if (std.mem.eql(u8, trimmed, files_dir) or sameDirectory(trimmed, files_dir)) {
         if (chosen_dir_len == 0) return true;
-        if (posix.errno(linux.unlink(marker)) != .SUCCESS) {
+        if (linux.errno(linux.unlink(marker)) != .SUCCESS) {
             std.log.err("删除配置目录标记失败：{s}", .{std.mem.span(marker)});
             return false;
         }

@@ -5,6 +5,7 @@ import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { screenCaptureGranted } from '../common/permission';
 import { applyStatusBar } from '../common/statusbar';
 import { hasAbilityContext } from '../common/appState';
+import sniplite from 'libsniplite.so';
 
 // 常驻 Ability 的启动选项：主窗口不进 Dock（托盘图标是常驻入口），窗口从最小化状态开始。
 // 本地 SDK 的 StartOptions 声明里没有 windowCreateParams 字段，用对象断言传下去。
@@ -24,7 +25,9 @@ export default class EntryAbility extends UIAbility {
   onCreate(_want: Want, launchParam: AbilityConstant.LaunchParam): void {
     if (hasAbilityContext()) {
       this.duplicateLaunch = true;
-      hilog.info(LOG_DOMAIN, LOG_TAG, '常驻 Ability 已运行，忽略重复的入口启动');
+      // 再次从桌面图标启动时打开设置页：托盘图标隐藏后，这是进入设置的入口。
+      const opened: boolean = sniplite.action(8);
+      hilog.info(LOG_DOMAIN, LOG_TAG, '常驻 Ability 已运行，打开设置页：%{public}s', opened ? '已派发' : '核心未启动');
       this.context.terminateSelf().catch((error: Object): void => {
         hilog.warn(LOG_DOMAIN, LOG_TAG, '结束重复的入口 Ability 失败：%{public}s', describeError(error));
       });
