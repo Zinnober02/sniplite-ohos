@@ -296,7 +296,7 @@ readelf -d zig-out/lib/libsniplite.so | grep NEEDED
 readelf -SW zig-out/lib/libsniplite.so | grep init_array
 nm -D zig-out/lib/libsniplite.so | grep snip_core_init
 
-# HAP（签名配置在 ohos/.sign/sign-config.json5，build-profile 的 signingConfig 指向 default）
+# HAP（签名配置在 ohos/.sign/sign-config.json5，ohos/hvigorfile.ts 以 overrides.signingConfig 注入，build-profile 的 signingConfig 指向 default）
 cd ohos && COMMAND_LINE_TOOL_PATH=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0 devecocli build --product default --build-mode debug
 ```
 
