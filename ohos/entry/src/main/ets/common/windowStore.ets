@@ -416,6 +416,7 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     if (!keepHidden) {
       if (build.revealAbility === true && opened.context !== null) {
         await opened.context.showAbility();
+        await created.setWindowFocusable(false);
         hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 的宿主 Ability 已拉回前台', windowId);
       }
       const show: ((win: window.Window) => Promise<void>) | undefined = build.show;
@@ -873,6 +874,7 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
     if (entry.kind === 'float') {
       if (entry.context !== null) {
         await entry.context.showAbility();
+        await entry.win.setWindowFocusable(false);
       }
     } else {
       await entry.win.showWindow();
