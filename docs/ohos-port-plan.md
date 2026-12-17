@@ -41,9 +41,9 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
 | 版本 | versionName 2.0.0，versionCode 2000000 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
-| 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `sniplite.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里 |
+| 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `sniplite.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里。选中的目录与沙箱 `filesDir` 指向同一目录（inode 相同，经用户可见 appdata 路径选中）时按默认目录处理并清掉标记，避免经文件访问层改名被拒 |
 
-## 5. 权限与平台决策（已核对本机 SDK 26.0.0.38 与官方文档）
+## 5. 权限与平台决策（已核对本机 SDK 26.0.1.130 与官方文档）
 
 | 权限 | 用途 | 级别 / 授权 |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.sign/sign-config.json5`，`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `.sign/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `.sign` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 等受限权限等 ACL 批准后再声明。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
+受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.sign/sign-config.json5`，`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `.sign/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `.sign` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 已在 AGC 提交 ACL 申请（审批中），批准后再声明进 `module.json5`。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
@@ -65,6 +65,12 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 - 所有窗口先让 native 收下 surface 并画好首帧，再显示窗口，显示时第一帧已经就绪。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
 - 退出时先结束各辅助 Ability 的窗口宿主，再结束常驻 Ability。
+
+### 状态栏托盘
+
+- 图标由入口 Ability 在常驻窗口创建前添加（`addToStatusBar`）；左键只发 `statusBarIconClick`，经核心动作 8 打开设置窗；右键菜单项用 `notifyOnly`，点击经 `rightMenuClick` 回核心；菜单动作等待 100 毫秒让系统菜单收起。
+- `removeFromStatusBar` 在本机只在应用刚启动、入口 Ability 在前台时成功；之后（包括设置窗在前台时）返回 1010710004「无前台窗口不允许移除图标」。设置页的「显示托盘图标」改用 `updateStatusBarIcon` 换成 24×24 全透明像素图并把 hover 提示置为空格，隐藏期间忽略图标点击与右键菜单事件；重新显示时恢复原图标与提示。
+- 托盘图标隐藏时仍可经核心动作 8 进入设置；再次从桌面图标启动时，入口 Ability 发现常驻 Ability 已运行便调用 `sniplite.action(8)` 打开设置窗。
 
 ### 系统语言与深浅色
 
@@ -82,10 +88,10 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | --- | --- |
 | 常规页「登录时启动」 | 系统 `autoStartupManager` 只开放查询接口 |
 | 文字识别页 | 本轮没有接 OCR 模块 |
-| 截图页「HDR 输出」 | 鸿蒙版不做 HDR 输出 |
-| 截图页「自动识别」 | 吸附查询只有 `OH_WindowManager_GetAllWindowLayoutInfoList` 的整窗矩形，没有控件级数据 |
+| 截图页「HDR 输出」 | 公开整屏截图接口（`screenshot.capture`、`OH_NativeDisplayManager_CaptureScreenPixelmap`）只返回 SDR PixelMap，没有 HDR 参数；HDR 截屏选项只在系统接口里；本机按 SDR 输出 8 位结果 |
+| 截图页「自动识别」 | 吸附按指针所在窗口的整窗矩形（`OH_WindowManager_GetAllWindowLayoutInfoList`）；没有控件级数据，设置页不显示筛选模式 |
 | 录屏页「音频」「显示录制区域边框」「捕获鼠标指针」「高亮鼠标点击」 | 鸿蒙录屏只写视频轨，区域边框、指针与点击高亮尚未接入；`snip_core_prefs_set_click_support(false)` |
-| 快捷键页「全屏时让出全局快捷键」「屏蔽应用」 | 前台应用信息需要 `ohos.permission.RUNNING_STATE_OBSERVER`（未申请），公开接口只覆盖本应用 |
+| 快捷键页「全屏时让出全局快捷键」「屏蔽应用」 | 前台应用信息需要 `ohos.permission.RUNNING_STATE_OBSERVER`（不在 AGC ACL 可申请列表里），公开接口只覆盖本应用 |
 | 更新页「检查更新」「立即更新」「自动检查更新」 | 鸿蒙版由应用市场更新，只保留「手动下载」打开项目发布页 |
 
 ### 全局快捷键（组合键）
@@ -136,7 +142,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `sniplite.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
 | `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器（抓图与长截图以最近输入窗口为宿主，贴图另存以贴图窗为宿主，录屏另存以录屏条为宿主并等选择器关闭再收尾）、指针移动注入、录屏状态 |
-| `hdr_output` | 返回 false（关闭 HDR 输出） |
+| `hdr_output` | 返回 false：公开整屏截图接口只有 SDR PixelMap，核心按 SDR 保存与复制 8 位结果 |
 | `ocr_recognize_async` / `ocr_show_result` / `ocr_panel` | null（本轮不做） |
 | `snip_platform_t` 未列出的项 | 暂传 null，核心按空判定禁用 |
 
@@ -162,7 +168,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 | 动作 | 命令（经桥） |
 | --- | --- |
 | 核心 + 平台库 | `zig build ohos`（产物 `zig-out/lib/libsniplite.so`） |
-| HAP | `devecocli build --product default`（或 hvigor，按脚手架任务定稿） |
+| HAP | `bash .local/workflows/build-hap.sh`（用 `.local/hmos-clt/hvigor` 副本的 `hvigorw.js` 执行 `assembleHap --mode module -p product=default -p buildMode=debug`，签名方案由副本的 `sign-config-loader.js` 从 `.sign/sign-config.json5` 并入） |
 | 安装 | `hdc install -r <hap>` |
 | 启动 | `hdc shell aa start -a EntryAbility -b com.zinnober.shiying` |
 | 截图验收 | `hdc shell snapshot_display -f /data/local/tmp/x.png` + `hdc file recv`，再用像素脚本核对 |

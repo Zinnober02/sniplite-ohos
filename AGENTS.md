@@ -5,7 +5,7 @@
 - 核心逻辑在 `src/`（Zig：截图、贴图、长截图、录屏、设置、i18n 等跨平台代码，以及 `src/platform/ohos` 平台层）。
 - 界面外壳与宿主在 `ohos/entry/src/main/ets/`（ArkTS：EntryAbility、TrayAbility、SettingsAbility、FloatAbility 与各页面），native 通过 NAPI 暴露给 ArkTS。
 - 设计文档在 `docs/ohos-port-plan.md` 与 `docs/ohos-napi-contract.md`。
-- 本机设备通过 hdc 连接 `127.0.0.1:36087`，构建工具 `devecocli` 与 Zig 位于 `/storage/Users/currentUser/.harmonybrew/bin`。
+- 本机设备通过 hdc 连接 `127.0.0.1:36087`，Zig 与 `devecocli` 位于 `/storage/Users/currentUser/.harmonybrew/bin`；HAP 用下一条里的 hvigor 副本构建。
 - 签名配置在 `ohos/.sign/sign-config.json5`；鸿蒙电脑版 hvigor 7.26.18 不读该文件，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本（`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 加 `sign-config-loader.js`）把 `.sign` 的方案并入 `app.signingConfigs`，`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`。
 - 不要用 `/tmp` 保存中间产物；截图与临时脚本放 `.zig-cache/shots`，设备侧临时文件放 `/data/local/tmp`。
 - 注释只保留最关键的一句话，不写长篇背景、过程叙述或复述代码逻辑。
@@ -32,3 +32,7 @@
 - `processMode: ATTACH_TO_STATUS_BAR_ITEM` + `startupVisibility: STARTUP_HIDE` 可用且同进程；关闭托盘图标不会结束已有贴图；无托盘时 `excludeFromDock`/`excludeFromRecent` 不报错且仍生效；无托盘隐藏贴图建窗后立即 `minimize()`。
 - `WindowCreateParams.minimizeOnStart` 仅在目标主窗首次启动生效；目标主窗已在后台时传 `true` 不生效且不报错。
 - 托盘图标未注册时不要用 `processMode`/`startupVisibility`；贴图显示用 `showAbility()`，不要用 `showWindow()` 替代。
+- 状态栏 `removeFromStatusBar` 只在应用刚启动、入口 Ability 在前台时成功；之后（设置窗在前台也一样）返回 `1010710004`。隐藏图标用 `updateStatusBarIcon` 换成 24×24 全透明像素图并把 hover 提示置为空格；隐藏期间忽略图标点击与右键菜单。
+- 状态栏 API（`addToStatusBar`、`removeFromStatusBar`、`updateStatusBarIcon`、`updateStatusBarMenu` 等）间隔小于 20ms 返回 `1010710003`。
+- 用户可见的 appdata 路径与沙箱 filesDir 指向同一目录（inode 相同、设备号不同）；经该路径 `rename` 被拒，配置写回与配置目录判定要归一为沙箱路径。
+- 链接 libc 时 `posix.errno(rc)` 是 libc 语义（只把 `-1` 当失败并读 errno）；原始 syscall 的返回值要配 `linux.errno(rc)`，否则失败会被当成成功。
