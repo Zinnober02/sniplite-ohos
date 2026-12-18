@@ -31,8 +31,9 @@
 - `recover()` 不覆盖最小化还原，返回 `1300001 Repeated operation`。
 - `processMode: ATTACH_TO_STATUS_BAR_ITEM` + `startupVisibility: STARTUP_HIDE` 可用且同进程；关闭托盘图标不会结束已有贴图；无托盘时 `excludeFromDock`/`excludeFromRecent` 不报错且仍生效；无托盘隐藏贴图建窗后立即 `minimize()`。
 - `WindowCreateParams.minimizeOnStart` 仅在目标主窗首次启动生效；目标主窗已在后台时传 `true` 不生效且不报错。
-- 托盘图标未注册时不要用 `processMode`/`startupVisibility`；贴图显示用 `showAbility()`，不要用 `showWindow()` 替代。
-- 状态栏 `removeFromStatusBar` 只在应用刚启动、入口 Ability 在前台时成功；之后（设置窗在前台也一样）返回 `1010710004`。隐藏图标用 `updateStatusBarIcon` 换成 24×24 全透明像素图并把 hover 提示置为空格；隐藏期间忽略图标点击与右键菜单。
+- 托盘图标未注册时不要用 `processMode: ATTACH_TO_STATUS_BAR_ITEM`/`startupVisibility`（该模式要求应用已有状态栏图标）；贴图显示用 `showAbility()`，不要用 `showWindow()` 替代。
+- 状态栏 `removeFromStatusBar` 要求持有图标的应用进程已经用 `processMode: ATTACH_TO_STATUS_BAR_ITEM` + `startupVisibility` 绑定到状态栏图标；绑定后从设置窗前台调用即可移除，反复移除与重新添加都可用。没有绑定（常驻 Ability 用 `windowCreateParams` 启动）时，即使设置窗在前台也返回 `1010710004`。
+- `removeFromStatusBar` 的同步版本失败时只由系统写 `JsStatusbarManager: sendMessageRequest failed` 日志，调用方拿不到结果；要用回调重载（`AsyncCallback<void>`）确认成功。启动阶段没有前台窗口时移除同样返回 `1010710004`；托盘关闭的启动流程由入口 Ability 在拉起常驻 Ability 后、自身窗口仍在前台时移除临时图标。
 - 状态栏 API（`addToStatusBar`、`removeFromStatusBar`、`updateStatusBarIcon`、`updateStatusBarMenu` 等）间隔小于 20ms 返回 `1010710003`。
 - 用户可见的 appdata 路径与沙箱 filesDir 指向同一目录（inode 相同、设备号不同）；经该路径 `rename` 被拒，配置写回与配置目录判定要归一为沙箱路径。
 - 链接 libc 时 `posix.errno(rc)` 是 libc 语义（只把 `-1` 当失败并读 errno）；原始 syscall 的返回值要配 `linux.errno(rc)`，否则失败会被当成成功。

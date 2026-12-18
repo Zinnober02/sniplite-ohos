@@ -30,6 +30,7 @@ const settings_ui = @import("settings_ui.zig");
 const misc = @import("misc.zig");
 const surface = @import("surface.zig");
 const ime = @import("ime.zig");
+const clib = @import("clib.zig");
 
 // 核心导出的入口，静态链入 libsniplite_core.a。
 extern "c" fn snip_core_init(platform: ?*const types.Platform) bool;
@@ -295,9 +296,35 @@ pub fn startupCapture() bool {
     return true;
 }
 
+// 状态栏托盘开关的镜像文件：入口 Ability 在核心启动之前用沙箱 filesDir 读它，决定是否注册图标。
+const tray_state_file = "show_tray";
+const o_wronly_creat_trunc: c_int = 0x1 | 0x40 | 0x200;
+
+fn writeTrayState(want: bool) void {
+    const files_dir = state.runtime.filesDir();
+    if (files_dir.len == 0) return;
+    var path_buf: [state.max_path]u8 = undefined;
+    const path = std.fmt.bufPrint(path_buf[0 .. path_buf.len - 1], "{s}/{s}", .{ files_dir, tray_state_file }) catch {
+        std.log.warn("托盘状态文件路径超出缓冲", .{});
+        return;
+    };
+    path_buf[path.len] = 0;
+    const path_z: [:0]u8 = path_buf[0..path.len :0];
+    const fd = clib.open(path_z.ptr, o_wronly_creat_trunc, @as(c_uint, 0o600));
+    if (fd < 0) {
+        std.log.warn("写托盘状态文件失败：{s}（errno={d}）", .{ path, clib.errno() });
+        return;
+    }
+    const payload = if (want) "1" else "0";
+    const written = clib.write(fd, payload, payload.len);
+    _ = clib.close(fd);
+    if (written != payload.len) std.log.warn("托盘状态文件只写入 {d} 字节：{s}", .{ written, path });
+}
+
 // 设置页「显示托盘图标」写回后同步状态栏图标；状态栏由 ArkTS 侧维护。
 fn syncTray() void {
     const want = sys.settings().show_tray;
+    writeTrayState(want);
     if (want == tray_visible) return;
     var json_buf: [64]u8 = undefined;
     const json = std.fmt.bufPrint(&json_buf, "{{\"visible\":{},\"tooltip\":\"拾影\"}}", .{want}) catch return;

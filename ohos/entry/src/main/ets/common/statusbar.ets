@@ -4,7 +4,7 @@
 import { common } from '@kit.AbilityKit';
 import { statusBarManager } from '@kit.DeskTopExtensionKit';
 import { image } from '@kit.ImageKit';
-import { emitter } from '@kit.BasicServicesKit';
+import { BusinessError, emitter } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
@@ -61,10 +61,7 @@ const TRAY_MENU_SETTLE_MS: number = 100;
 const TRAY_TITLE: string = '拾影';
 
 let trayAdded: boolean = false;
-// 状态栏不提供无前台窗口时的移除接口，隐藏图标改用全透明像素图并把 hover 提示置为空格。
-let trayHidden: boolean = false;
 let lastTooltip: string = '';
-const HIDDEN_TIP: string = ' ';
 
 // 托盘图标当前是否真的注册在状态栏上；贴图的隐藏启动绑定状态栏图标，注册前不能用。
 export function trayRegistered(): boolean {
@@ -108,9 +105,6 @@ function performTrayAction(action: TrayAction, code: string): void {
 
 // 右键菜单点了某一项：menuCode 对回动作编号，等菜单收起后派发给核心。
 function onRightMenuClick(eventData: emitter.EventData): void {
-  if (trayHidden) {
-    return;
-  }
   const data: Record<string, Object> | undefined = eventData.data as Record<string, Object> | undefined;
   if (data === undefined) {
     hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单事件没有 data');
@@ -186,7 +180,7 @@ export function wireTrayListeners(): void {
 // 核心启动、语言确定之后刷新一次右键菜单：菜单文字在 addToStatusBar 时就写进去了，
 // 那时核心还没启动，标签是按系统语言取的，可能与 sniplite.ini 里的语言设置不同。
 export function refreshTrayMenu(): void {
-  if (!trayAdded || trayHidden) {
+  if (!trayAdded) {
     return;
   }
   const groups: statusBarManager.StatusBarGroupMenu[] = menuGroups();
@@ -216,9 +210,6 @@ function ensureMenuListener(): void {
 const OPEN_SETTINGS_ACTION: number = 8;
 
 function onIconClick(): void {
-  if (trayHidden) {
-    return;
-  }
   hilog.info(LOG_DOMAIN, LOG_TAG, '托盘图标左键：请求打开设置页');
   requestAction(OPEN_SETTINGS_ACTION);
 }
@@ -238,7 +229,7 @@ function ensureIconClickListener(): void {
 }
 
 function updateTooltip(context: common.UIAbilityContext, tooltip: string): void {
-  if (trayHidden || tooltip.length === 0 || tooltip === lastTooltip) {
+  if (tooltip.length === 0 || tooltip === lastTooltip) {
     return;
   }
   lastTooltip = tooltip;
@@ -247,51 +238,9 @@ function updateTooltip(context: common.UIAbilityContext, tooltip: string): void 
   });
 }
 
-// 隐藏与显示都只更新图标与 hover 提示，菜单内容不变；隐藏期间的事件处理忽略图标点击。
-async function transparentIcons(): Promise<statusBarManager.StatusBarIcon> {
-  const pixels: ArrayBuffer = new ArrayBuffer(24 * 24 * 4);
-  const options: image.InitializationOptions = {
-    size: { width: 24, height: 24 },
-    pixelFormat: image.PixelMapFormat.RGBA_8888,
-    editable: false,
-  };
-  const map: image.PixelMap = await image.createPixelMap(pixels, options);
-  return { white: map, black: map };
-}
-
-async function hideTrayIcon(context: common.UIAbilityContext): Promise<void> {
-  const icons: statusBarManager.StatusBarIcon = await transparentIcons();
-  try {
-    statusBarManager.updateStatusBarIcon(context, icons);
-  } catch (error) {
-    throw new Error(`updateStatusBarIcon 失败：${describeError(error)}`);
-  }
-  trayHidden = true;
-  lastTooltip = '';
-  try {
-    await statusBarManager.updateStatusBarHoverTips(context, HIDDEN_TIP);
-  } catch (error) {
-    hilog.warn(LOG_DOMAIN, LOG_TAG, '清空状态栏 hover 提示失败：%{public}s', describeError(error));
-  }
-  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标已隐藏');
-}
-
-async function showTrayIcon(context: common.UIAbilityContext, tooltip: string): Promise<void> {
-  const icons: statusBarManager.StatusBarIcon = await loadIcons(context);
-  try {
-    statusBarManager.updateStatusBarIcon(context, icons);
-  } catch (error) {
-    throw new Error(`updateStatusBarIcon 失败：${describeError(error)}`);
-  }
-  trayHidden = false;
-  lastTooltip = '';
-  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标已显示');
-  updateTooltip(context, tooltip.length > 0 ? tooltip : TRAY_TITLE);
-}
-
-// 添加状态栏图标、切换隐藏状态或更新 hover 提示。设备不支持状态栏接入时写日志并跳过。
+// 添加状态栏图标、移除图标或更新 hover 提示，返回调用后图标是否注册在状态栏上。设备不支持状态栏接入时写日志并跳过。
 // context 可以由入口 Ability 传入：托盘图标要在常驻窗口创建之前绑定，那时宿主上下文还没就绪。
-export async function applyStatusBar(visible: boolean, tooltip: string, contextOverride?: common.UIAbilityContext): Promise<void> {
+export async function applyStatusBar(visible: boolean, tooltip: string, contextOverride?: common.UIAbilityContext): Promise<boolean> {
   let context: common.UIAbilityContext;
   if (contextOverride !== undefined) {
     context = contextOverride;
@@ -303,20 +252,26 @@ export async function applyStatusBar(visible: boolean, tooltip: string, contextO
   if (!visible) {
     if (!trayAdded) {
       hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标本来就没有添加，无需移除');
-      return;
+      return false;
     }
-    if (!trayHidden) {
-      await hideTrayIcon(context);
-    }
-    return;
+    // 同步版本在失败时只写系统日志，这里用回调版本拿到 1010710004 等失败结果。
+    await new Promise<void>((resolve: () => void, reject: (reason: Error) => void): void => {
+      statusBarManager.removeFromStatusBar(context, (error: BusinessError): void => {
+        if (error !== undefined && error !== null) {
+          reject(new Error(`removeFromStatusBar 失败：${error.code} ${error.message}`));
+          return;
+        }
+        resolve();
+      });
+    });
+    trayAdded = false;
+    lastTooltip = '';
+    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标已移除');
+    return false;
   }
   if (trayAdded) {
-    if (trayHidden) {
-      await showTrayIcon(context, tooltip);
-      return;
-    }
     updateTooltip(context, tooltip);
-    return;
+    return true;
   }
   let supported: boolean = false;
   try {
@@ -326,7 +281,7 @@ export async function applyStatusBar(visible: boolean, tooltip: string, contextO
   }
   if (!supported) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, '设备当前不支持状态栏图标接入，跳过托盘注册');
-    return;
+    return false;
   }
   const icons: statusBarManager.StatusBarIcon = await loadIcons(context);
   // 左键只发 statusBarIconClick 事件，由主进程请求打开设置页。
@@ -347,11 +302,11 @@ export async function applyStatusBar(visible: boolean, tooltip: string, contextO
   } catch (error) {
     throw new Error(`addToStatusBar 失败：${describeError(error)}`);
   }
-  trayHidden = false;
   ensureMenuListener();
   ensureIconClickListener();
   trayAdded = true;
   lastTooltip = tooltip;
   hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏图标已添加');
   updateTooltip(context, tooltip);
+  return true;
 }

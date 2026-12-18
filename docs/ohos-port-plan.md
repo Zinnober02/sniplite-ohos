@@ -68,9 +68,9 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ### 状态栏托盘
 
-- 图标由入口 Ability 在常驻窗口创建前添加（`addToStatusBar`）；左键只发 `statusBarIconClick`，经核心动作 8 打开设置窗；右键菜单项用 `notifyOnly`，点击经 `rightMenuClick` 回核心；菜单动作等待 100 毫秒让系统菜单收起。
-- `removeFromStatusBar` 在本机只在应用刚启动、入口 Ability 在前台时成功；之后（包括设置窗在前台时）返回 1010710004「无前台窗口不允许移除图标」。设置页的「显示托盘图标」改用 `updateStatusBarIcon` 换成 24×24 全透明像素图并把 hover 提示置为空格，隐藏期间忽略图标点击与右键菜单事件；重新显示时恢复原图标与提示。
-- 托盘图标隐藏时仍可经核心动作 8 进入设置；再次从桌面图标启动时，入口 Ability 发现常驻 Ability 已运行便调用 `sniplite.action(8)` 打开设置窗。
+- 图标由入口 Ability 在常驻 Ability 启动前添加（`addToStatusBar`）；常驻 `TrayAbility` 用 `processMode: ATTACH_TO_STATUS_BAR_ITEM` 与 `startupVisibility: STARTUP_HIDE` 启动，把进程绑定到状态栏图标；没有抓屏权限时用 `STARTUP_SHOW` 可见启动，在它的窗口上申请权限。左键只发 `statusBarIconClick`，经核心动作 8 打开设置窗；右键菜单项用 `notifyOnly`，点击经 `rightMenuClick` 回核心；菜单动作等待 100 毫秒让系统菜单收起。
+- 设置页「显示托盘图标」关闭时调用 `removeFromStatusBar(context, callback)` 真正移除图标，回调确认成功后才更新状态；打开时重新 `addToStatusBar` 并挂上菜单与点击监听。没有进程绑定到图标时，该接口即使在设置窗前台也返回 1010710004；绑定后反复移除与添加都正常，图标不占位。
+- 托盘关闭时启动：平台层在 `syncTray` 里把开关写入沙箱 `filesDir/show_tray` 镜像文件，入口 Ability 在核心启动前读取它。关闭时入口 Ability 仍先添加图标，让常驻 Ability 能绑定图标启动，紧接着在入口窗口仍在前台时移除图标再退出；设备不支持状态栏接入时不绑定图标，常驻 Ability 按最小化窗口启动。托盘关闭时仍可经核心动作 8 进入设置；再次从桌面图标启动时，入口 Ability 发现常驻 Ability 已运行便调用 `sniplite.action(8)` 打开设置窗。
 
 ### 系统语言与深浅色
 
