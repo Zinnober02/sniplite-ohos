@@ -39,7 +39,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 应用名 | 拾影 |
 | bundleName | `com.zinnober.shiying` |
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
-| 版本 | versionName 2.0.0，versionCode 2000000 |
+| 版本 | versionName 0.1.0，versionCode 2000001 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
 | 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `拾影.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里。选中的目录与沙箱 `filesDir` 指向同一目录（inode 相同，经用户可见 appdata 路径选中）时按默认目录处理并清掉标记，避免经文件访问层改名被拒 |
 
