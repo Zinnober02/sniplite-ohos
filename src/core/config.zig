@@ -5,11 +5,14 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("../platform/platform.zig");
 const editor_tools = @import("../editor/tools.zig");
 
 pub const version = "2.0";
-pub const product = "sniplite " ++ version;
+const is_ohos = builtin.os.tag == .linux and builtin.abi == .ohos;
+const product_name: []const u8 = if (is_ohos) "拾影" else "sniplite";
+pub const product = product_name ++ " " ++ version;
 
 pub const Language = enum(i32) {
     system = 0,

@@ -583,7 +583,8 @@ pub const PrefsUi = struct {
             },
             9 => {
                 // PG_ABOUT
-                self.add_heading_help(platform, x0, &y, pane_w, scale, config.product, locale.tr(.louietang_cohenjikan_and_contributors));
+                const developer_note = if (is_ohos) locale.tr(.shiying_is_developed_by) else locale.tr(.louietang_cohenjikan_and_contributors);
+                self.add_heading_help(platform, x0, &y, pane_w, scale, config.product, developer_note);
                 self.add_text(x0, &y, pane_w, scale, locale.tr(.a_lightweight_fast_screenshot_and));
                 self.add_text(x0, &y, pane_w, scale, locale.tr(.license_mit));
                 y += dip(scale, 10);

@@ -205,7 +205,7 @@ export async function refreshSettingsTitle(what: string): Promise<void> {
   if (settings === null) {
     return;
   }
-  await settings.win.setWindowTitle(label('sniplite Preferences'));
+  await settings.win.setWindowTitle(label('拾影 Preferences'));
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：设置窗 %{public}d 标题已刷新', what, settings.windowId);
 }
 
@@ -799,7 +799,7 @@ async function createSettingsWindow(displayId: number, rect: number[], what: str
     },
     // 标题跟着核心当前语言走；与 Windows、macOS 的设置窗一样只留关闭按钮。
     decorate: async (win: window.Window, _windowId: number): Promise<void> => {
-      await win.setWindowTitle(label('sniplite Preferences'));
+      await win.setWindowTitle(label('拾影 Preferences'));
       win.setWindowTitleButtonVisible(false, false, true);
     },
   });
