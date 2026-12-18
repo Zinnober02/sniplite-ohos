@@ -592,7 +592,7 @@ pub fn pinCommand(window_id: u32, code: u32) bool {
     return pins.command(window_id, code);
 }
 
-// 菜单与托盘标签走核心的 i18n 标签表。language 为 0 用核心当前语言（按 sniplite.ini 的设置）；
+// 菜单与托盘标签走核心的 i18n 标签表。language 为 0 用核心当前语言（按 拾影.ini 的设置）；
 // 其余按 config.Language 的编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文）。
 // 状态栏面板的扩展进程里核心没有启动，读不到配置语言，调用方从系统语言算编号传进来。
 pub fn translate(english: [:0]const u8, language: u32) []const u8 {

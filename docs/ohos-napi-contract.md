@@ -113,7 +113,7 @@ ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，nativ
 
 ### translate(text: string, language?: number): string
 
-标签翻译：传入核心 i18n 原生标签表（`src/platform/ohos/labels.tsv`）里的英文原文，返回译文。`language` 省略或为 0 时用核心当前语言（`sniplite.ini` 的设置，`snip_core_translate`）；否则是 `core/config.zig` 的 `Language` 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文，`snip_core_translate_for`）。标签表里没有这条英文时返回英文原文；核心还没启动时用传入的 `language`，没有传则返回英文原文。参数类型不对抛 Error。
+标签翻译：传入核心 i18n 原生标签表（`src/platform/ohos/labels.tsv`）里的英文原文，返回译文。`language` 省略或为 0 时用核心当前语言（`拾影.ini` 的设置，`snip_core_translate`）；否则是 `core/config.zig` 的 `Language` 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文，`snip_core_translate_for`）。标签表里没有这条英文时返回英文原文；核心还没启动时用传入的 `language`，没有传则返回英文原文。参数类型不对抛 Error。
 
 ### setSystem(language: number, dark: boolean): boolean
 

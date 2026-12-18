@@ -351,7 +351,7 @@ pub const PrefsUi = struct {
 
         const output_opts = [_][]const u8{ "SDR", "HDR (PNG)" };
         const image_opts = [_][]const u8{ "PNG", "JPG" };
-        const name_opts = [_][]const u8{ "sniplite_yyyy-MM-dd_HH-mm-ss", "sniplite_yyyyMMdd_HHmmss", "Screenshot_yyyy-MM-dd_HH-mm-ss", "Screenshot_yyyyMMdd_HHmmss", "yyyy-MM-dd_HH-mm-ss", "yyyyMMdd_HHmmss", "yyyyMMddHHmmss" };
+        const name_opts = [_][]const u8{ if (is_ohos) "拾影_yyyy-MM-dd_HH-mm-ss" else "sniplite_yyyy-MM-dd_HH-mm-ss", if (is_ohos) "拾影_yyyyMMdd_HHmmss" else "sniplite_yyyyMMdd_HHmmss", "Screenshot_yyyy-MM-dd_HH-mm-ss", "Screenshot_yyyyMMdd_HHmmss", "yyyy-MM-dd_HH-mm-ss", "yyyyMMdd_HHmmss", "yyyyMMddHHmmss" };
         const fmt_opts = [_][]const u8{ "MP4 (H.264)", "GIF", "WMV (WMV9)" };
         const fps_opts: [config.RECORD_FPS.len][]const u8 = comptime blk: {
             var opts: [config.RECORD_FPS.len][]const u8 = undefined;
@@ -374,7 +374,8 @@ pub const PrefsUi = struct {
                 self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .open_capture, locale.tr(.start_capture_immediately_when_launched), cfg.open_capture_on_launch, locale.tr(.launch_to_capture_login_starts));
 
                 y += dip(scale, 10);
-                self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.configuration), locale.tr(.load_existing_settings_or_copy));
+                const config_help = if (is_ohos) locale.tr(.shiying_load_existing_settings_or_copy) else locale.tr(.load_existing_settings_or_copy);
+                self.add_heading_help(platform, x0, &y, pane_w, scale, locale.tr(.configuration), config_help);
                 if (self.config_path[0] != 0) self.add_path(x0, &y, pane_w, row_h, gap, scale, .choose_config_dir, std.mem.sliceTo(&self.config_path, 0), locale);
                 self.add_button_pair(x0, &y, pane_w, row_h, gap, scale, .open_cfg_dir, locale.tr(.open_config_folder), .open_cfg_ini, locale.tr(.open_config_file));
             },

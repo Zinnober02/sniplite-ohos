@@ -40,7 +40,7 @@ export const TRAY_ACTIONS: TrayAction[] = [
   { code: 'toggle_hotkeys', titleKeys: ['Disable Hotkeys', 'Enable Hotkeys'], command: -1, toggleHotkeys: true },
 ];
 
-// 菜单标题：按核心当前语言（sniplite.ini 的设置）；开关项按当前状态取一项。
+// 菜单标题：按核心当前语言（拾影.ini 的设置）；开关项按当前状态取一项。
 export function trayActionTitle(action: TrayAction): string {
   if (action.toggleHotkeys === true) {
     return label(hotkeysDisabled() ? action.titleKeys[1] : action.titleKeys[0]);
@@ -178,7 +178,7 @@ export function wireTrayListeners(): void {
 }
 
 // 核心启动、语言确定之后刷新一次右键菜单：菜单文字在 addToStatusBar 时就写进去了，
-// 那时核心还没启动，标签是按系统语言取的，可能与 sniplite.ini 里的语言设置不同。
+// 那时核心还没启动，标签是按系统语言取的，可能与 拾影.ini 里的语言设置不同。
 export function refreshTrayMenu(): void {
   if (!trayAdded) {
     return;

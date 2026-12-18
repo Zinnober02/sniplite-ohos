@@ -8,7 +8,7 @@ import { NodeContent, UIContext } from '@kit.ArkUI';
 /**
  * 交给 native 的宿主对象。
  *
- * `filesDir` 是应用沙箱的 files 目录绝对路径，核心的 sniplite.ini 放在它下面。
+ * `filesDir` 是应用沙箱的 files 目录绝对路径，核心的 拾影.ini 放在它下面。
  * `host(op, json, id)` 是 native 调用 ArkTS 的入口：id 为 0 是通知类 op，
  * 大于 0 是异步 op，ArkTS 完成后必须调 hostResult(id, ok, json) 回复。
  */
@@ -65,7 +65,7 @@ export const pinCommand: (windowId: number, command: number) => boolean;
 
 /**
  * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。
- * language 省略或为 0 时用核心当前语言（sniplite.ini 的设置）；否则是 core/config.zig 的
+ * language 省略或为 0 时用核心当前语言（拾影.ini 的设置）；否则是 core/config.zig 的
  * Language 编号（1 英文、2 简中、3 繁中、4 日文、5 韩文、6 法文、7 德文、8 西班牙文）。
  * 表里没有这条英文、或者扩展进程里核心没有启动时返回英文原文。
  */

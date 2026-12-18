@@ -41,7 +41,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
 | 版本 | versionName 2.0.0，versionCode 2000000 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
-| 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `sniplite.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里。选中的目录与沙箱 `filesDir` 指向同一目录（inode 相同，经用户可见 appdata 路径选中）时按默认目录处理并清掉标记，避免经文件访问层改名被拒 |
+| 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `拾影.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里。选中的目录与沙箱 `filesDir` 指向同一目录（inode 相同，经用户可见 appdata 路径选中）时按默认目录处理并清掉标记，避免经文件访问层改名被拒 |
 
 ## 5. 权限与平台决策（已核对本机 SDK 26.0.1.130 与官方文档）
 
@@ -139,7 +139,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `choose_color` | 两阶段，见第 5 节；颜色选择用 ArkTS 系统取色或自绘面板 |
 | `confirm_exit` | 两阶段，见第 5 节 |
 | `settings_show` | ArkTS 拉起 `SettingsAbility`，它的主窗口作为设置窗，核心 `preferences.zig` 自绘 |
-| `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `sniplite.ini`，写入用临时文件改名 |
+| `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `拾影.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
 | `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器（抓图与长截图以最近输入窗口为宿主，贴图另存以贴图窗为宿主，录屏另存以录屏条为宿主并等选择器关闭再收尾）、指针移动注入、录屏状态 |
 | `hdr_output` | 返回 false：公开整屏截图接口只有 SDR PixelMap，核心按 SDR 保存与复制 8 位结果 |
@@ -180,7 +180,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 - Ctrl+Shift+A 打开覆盖窗并显示冻结屏幕；框选、画图形、加文字（中文输入法）、Enter 复制、Ctrl+S 保存；Esc 退出并出确认。
 - Ctrl+Shift+V 贴剪贴板图像/文字，贴图窗可移动、缩放、Ctrl+Shift+H 隐藏显示。
 - Ctrl+Shift+L 长截图自动滚动并拼接；Ctrl+Shift+R 录屏产出 MP4；Ctrl+Shift+C 取色。
-- 设置页可打开、改键、写回 `sniplite.ini` 并在重启后生效。
+- 设置页可打开、改键、写回 `拾影.ini` 并在重启后生效。
 - 状态栏托盘可打开设置；菜单末尾的「退出」由系统追加，点击后应用进程结束；右键菜单项不拉起入口 Ability。
 - 以上每个流程都有 `snapshot_display` 截图与脚本核对结果（不靠肉眼判断）。
 

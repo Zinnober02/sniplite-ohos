@@ -5,6 +5,7 @@
 //
 
 const std = @import("std");
+const builtin = @import("builtin");
 const types = @import("../platform/platform.zig");
 const config = @import("config.zig");
 const tools = @import("../editor/tools.zig");
@@ -12,6 +13,7 @@ const Config = config.Config;
 const Text = []const u8;
 const eq = std.ascii.eqlIgnoreCase;
 const bom = "\xef\xbb\xbf";
+const is_ohos = builtin.os.tag == .linux and builtin.abi == .ohos;
 
 const languages = [_]Text{ "auto", "en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es" };
 const themes = [_]Text{ "auto", "light", "dark" };
@@ -23,7 +25,8 @@ const patterns = [_]Text{ "solid", "dashed", "dotted" };
 const shapes = [_]Text{ "rectangle", "ellipse", "star" };
 const shape_ids = [_]u8{ 1, 2, 12 };
 const filenames = [_]Text{
-    "sniplite_yyyy-MM-dd_HH-mm-ss",   "sniplite_yyyyMMdd_HHmmss",
+    if (is_ohos) "拾影_yyyy-MM-dd_HH-mm-ss" else "sniplite_yyyy-MM-dd_HH-mm-ss",
+    if (is_ohos) "拾影_yyyyMMdd_HHmmss" else "sniplite_yyyyMMdd_HHmmss",
     "Screenshot_yyyy-MM-dd_HH-mm-ss", "Screenshot_yyyyMMdd_HHmmss",
     "yyyy-MM-dd_HH-mm-ss",            "yyyyMMdd_HHmmss",
     "yyyyMMddHHmmss",
@@ -186,6 +189,15 @@ fn choice(value: Text, words: []const Text, preview: bool) ?u8 {
     return if (n < words.len) @intCast(n) else null;
 }
 
+fn fileNameRule(value: Text, preview: bool) ?u8 {
+    if (choice(value, &filenames, preview)) |rule| return rule;
+    if (is_ohos) {
+        const legacy = [_]Text{ "sniplite_yyyy-MM-dd_HH-mm-ss", "sniplite_yyyyMMdd_HHmmss" };
+        return choice(value, &legacy, preview);
+    }
+    return null;
+}
+
 fn style_bit(key: Key) u8 {
     return switch (key) {
         .tool_text_bold => tools.TEXT_BOLD,
@@ -238,7 +250,7 @@ fn apply(cfg: *Config, id: u8, value: Text, preview: bool) void {
     switch (key) {
         .lang => cfg.language = @fromBackingInt(choice(value, &languages, preview) orelse 0),
         .theme => cfg.theme = @fromBackingInt(choice(value, &themes, preview) orelse return),
-        .file_name => cfg.file_name_rule = choice(value, &filenames, preview) orelse return,
+        .file_name => cfg.file_name_rule = fileNameRule(value, preview) orelse return,
         .app_title => cfg.app_title_mode = @intFromBool(boolean(value, preview)),
         .exit_ask, .exit_ask_right => {
             if (preview) {

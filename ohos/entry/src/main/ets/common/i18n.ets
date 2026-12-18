@@ -16,7 +16,7 @@ export function noteCoreStarted(): void {
   coreReady = true;
 }
 
-// 菜单与托盘标签：核心启动之后按 sniplite.ini 里的语言（自动就是系统语言），之前按系统语言。
+// 菜单与托盘标签：核心启动之后按 拾影.ini 里的语言（自动就是系统语言），之前按系统语言。
 export function label(english: string): string {
   if (!coreReady) {
     return sniplite.translate(english, systemLanguageId());

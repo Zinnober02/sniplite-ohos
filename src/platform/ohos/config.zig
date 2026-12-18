@@ -10,7 +10,8 @@ const state = @import("state.zig");
 // 与核心 app.max_ini 相同：超过这个大小的文件不读也不写。
 const limit: usize = 1024 * 1024;
 
-const file_name = "sniplite.ini";
+const file_name = "拾影.ini";
+const legacy_file_name = "sniplite.ini";
 
 const posix = std.posix;
 const linux = std.os.linux;
@@ -33,6 +34,7 @@ pub fn activeDir() []const u8 {
 pub fn configPath(out_path: [*]u8, out_cap: usize) usize {
     const dir = activeDir();
     if (dir.len == 0 or out_cap == 0) return 0;
+    migrateLegacyName(dir);
     const text = std.fmt.bufPrint(out_path[0..out_cap], "{s}/{s}", .{ dir, file_name }) catch {
         std.log.err("配置路径超出 {d} 字节缓冲", .{out_cap});
         return 0;
@@ -173,6 +175,30 @@ fn joinPath(buffer: *[state.max_path + 32]u8, dir: []const u8, name: []const u8)
     };
     buffer[text.len] = 0;
     return @ptrCast(buffer);
+}
+
+// 把旧配置文件名迁到当前文件名，目标已存在时保留目标。
+fn migrateLegacyName(dir: []const u8) void {
+    var current_buffer: [state.max_path + 32]u8 = undefined;
+    const current = joinPath(&current_buffer, dir, file_name) orelse return;
+    const existing = posix.openatZ(posix.AT.FDCWD, current, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0) catch |err| switch (err) {
+        error.FileNotFound => {
+            var legacy_buffer: [state.max_path + 32]u8 = undefined;
+            const legacy = joinPath(&legacy_buffer, dir, legacy_file_name) orelse return;
+            const result = linux.errno(linux.rename(legacy, current));
+            if (result == .SUCCESS) {
+                std.log.info("配置文件名已迁移：{s} → {s}", .{ std.mem.span(legacy), std.mem.span(current) });
+            } else if (result != .NOENT) {
+                std.log.warn("迁移配置文件名失败：{s} → {s}（{s}）", .{ std.mem.span(legacy), std.mem.span(current), @tagName(result) });
+            }
+            return;
+        },
+        else => {
+            std.log.warn("检查配置文件失败：{s}（{t}）", .{ std.mem.span(current), err });
+            return;
+        },
+    };
+    _ = linux.close(existing);
 }
 
 // 目录存在并可打开。
@@ -321,6 +347,7 @@ pub fn useConfigDirectory(path: []const u8) bool {
         return true;
     }
     var ini_buffer: [state.max_path + 32]u8 = undefined;
+    migrateLegacyName(trimmed);
     const ini = joinPath(&ini_buffer, trimmed, file_name) orelse return false;
     if (!prepareDirectory(ini)) return false;
     if (!writeAtomic(marker, trimmed.ptr, trimmed.len)) {

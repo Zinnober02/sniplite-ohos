@@ -252,7 +252,7 @@ fn exportPinCommand(env: state.napi_env, info: state.napi_callback_info) callcon
 }
 
 // translate(text[, language])：把英文标签换成核心 i18n 的译文，返回字符串（不返回 boolean）。
-// language 省略或为 0 时用核心当前语言（sniplite.ini 的设置）；否则是 config.Language 的编号。
+// language 省略或为 0 时用核心当前语言（拾影.ini 的设置）；否则是 config.Language 的编号。
 fn exportTranslate(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
     const args = readArgs(env, info) orelse return throwError(env, "translate", "读取参数失败");
     if (args.count != 1 and args.count != 2) return throwError(env, "translate", "参数为 (text) 或 (text, language)");

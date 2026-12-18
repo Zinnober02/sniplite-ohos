@@ -13,6 +13,7 @@ pub const version = "2.0";
 const is_ohos = builtin.os.tag == .linux and builtin.abi == .ohos;
 const product_name: []const u8 = if (is_ohos) "拾影" else "sniplite";
 pub const product = product_name ++ " " ++ version;
+const name_prefix: []const u8 = if (is_ohos) "拾影_" else "sniplite_";
 
 pub const Language = enum(i32) {
     system = 0,
@@ -305,7 +306,7 @@ pub const Config = struct {
     // Match the seven timestamp formats shown in the capture settings.
     pub fn file_stem(self: *const Config, date: *const [6]u16, buf: []u8) ![]const u8 {
         const rule = self.file_name_rule;
-        const prefix = if (rule < 2) "sniplite_" else if (rule < 4) "Screenshot_" else "";
+        const prefix = if (rule < 2) name_prefix else if (rule < 4) "Screenshot_" else "";
         const dash = if (rule & 1 == 0 and rule < 6) "-" else "";
         var out = std.Io.Writer.fixed(buf);
         try out.print("{s}{d:0>4}", .{ prefix, date[0] });
