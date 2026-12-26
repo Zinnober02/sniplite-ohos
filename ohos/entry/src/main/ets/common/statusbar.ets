@@ -148,9 +148,9 @@ function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   const items: statusBarManager.StatusBarMenuItem[] = [];
   for (let index = 0; index < TRAY_ACTIONS.length; index++) {
     const action: TrayAction = TRAY_ACTIONS[index];
-    // notifyOnly 只收 rightMenuClick 事件；仍给一个可解析的入口，空串会让系统弹「暂无可用打开方式」。
+    // notifyOnly 只收 rightMenuClick 事件；系统仍会启动这个 Ability，入口指向立即退出的 TrayMenuAbility。
     const menuAction: statusBarManager.StatusBarMenuAction = {
-      abilityName: 'EntryAbility',
+      abilityName: 'TrayMenuAbility',
       moduleName: 'entry',
       notifyOnly: true,
     };

@@ -1,11 +1,10 @@
-import { NodeContent, uiMaterial } from '@kit.ArkUI';
+import { NodeContent } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { focusPinWindow, forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
 import { setSettingsUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
-import { PIN_MENU_ITEMS, PinMenuItem, pinMenuContent, pinMenuShortcut } from '../common/pinMenu';
 
 // 所有辅助窗口共用的页面：覆盖窗与 confirm/color 对话框（独立子窗）、贴图窗、录屏条、长截图工具栏/预览条（FloatAbility 主窗口）。
 // 窗口编号、屏幕与角色由建窗方经 loadContent 的 LocalStorage 传进来；画面全部由核心自绘，
@@ -99,43 +98,6 @@ struct FloatWindow {
     }
   }
 
-  // 贴图命令：菜单项调用 native 的 pinCommand，命令编号与 pins.zig 的 command 一致。
-  private runPinCommand(item: PinMenuItem): void {
-    let delivered: boolean = false;
-    try {
-      delivered = sniplite.pinCommand(this.windowId, item.command);
-    } catch (error) {
-      hilog.error(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d 抛异常：%{public}s',
-        this.windowId, item.command, describeError(error));
-      return;
-    }
-    if (delivered) {
-      hilog.info(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d（%{public}s）已派发',
-        this.windowId, item.command, item.textKey);
-    } else {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的命令 %{public}d（%{public}s）没有派发（核心未启动或窗口不认识）',
-        this.windowId, item.command, item.textKey);
-    }
-  }
-
-  // 菜单材质：菜单类浮层使用较厚的沉浸式系统材质（THICK），由系统按设备算力与深浅色适配。
-  private pinMenuMaterial(): uiMaterial.ImmersiveMaterial {
-    return new uiMaterial.ImmersiveMaterial({ style: uiMaterial.ImmersiveStyle.THICK });
-  }
-
-  // 贴图窗的菜单：使用系统 Menu/MenuItem，菜单项自带悬停与按压反馈，系统材质负责背景模糊与边缘流光。
-  @Builder
-  pinMenuBuilder() {
-    Menu() {
-      ForEach(PIN_MENU_ITEMS, (item: PinMenuItem) => {
-        MenuItem({ content: pinMenuContent(item), labelInfo: pinMenuShortcut(item) })
-          .onClick(() => {
-            this.runPinCommand(item);
-          })
-      }, (item: PinMenuItem) => `${item.command}`)
-    }
-  }
-
   // 窗口内容：核心的画面节点加上输入法承载节点。
   @Builder
   windowContent() {
@@ -149,7 +111,7 @@ struct FloatWindow {
       ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
     }
     if (this.role === 'pin') {
-      // 贴图窗的菜单入口：右上角的小按钮不依赖节点上的右键事件，点击弹出同一份菜单。
+      // 贴图窗的菜单入口：右上角小按钮；左键点击和按钮上的右键都弹出同一份原生菜单。
       Button('⋯')
         .type(ButtonType.Circle)
         .width(26)
@@ -158,7 +120,22 @@ struct FloatWindow {
         .fontColor(Color.White)
         .backgroundColor('#99000000')
         .position({ right: 4, top: 4 })
-        .bindMenu(this.pinMenuBuilder, { systemMaterial: this.pinMenuMaterial() })
+        .onClick((event: ClickEvent) => {
+          this.showPinMenuAt(event.windowX, event.windowY);
+        })
+        .onMouse((event: MouseEvent) => {
+          if (event.button === MouseButton.Right && event.action === MouseAction.Press) {
+            this.showPinMenuAt(event.windowX, event.windowY);
+          }
+        })
+    }
+  }
+
+  // 按钮左键与按钮上的右键都从同一个入口显示 native 菜单。
+  private showPinMenuAt(x: number, y: number): void {
+    const shown: boolean = sniplite.showPinMenu(this.windowId, x, y);
+    if (!shown) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的菜单没有打开', this.windowId);
     }
   }
 
@@ -186,7 +163,6 @@ struct FloatWindow {
           });
         }
       })
-      .bindContextMenu(this.pinMenuBuilder, ResponseType.RightClick, { systemMaterial: this.pinMenuMaterial() })
     } else {
       Stack() {
         this.windowContent()

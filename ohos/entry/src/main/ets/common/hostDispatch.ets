@@ -35,6 +35,7 @@ import {
   createWindowFromRequest,
   destroyWindow,
   refreshSettingsTitle,
+  currentSettingsAbilityContext,
   setWindowRect,
   setWindowTopmost,
   setWindowVisible,
@@ -45,6 +46,25 @@ import { pickFolder, savePath } from './pickers';
 import { HotkeyBinding, HotkeyConflict, bindingsFromRequest, registerHotkeys } from './hotkeys';
 import { ImeRect, setImeCaret } from './ime';
 import { applyStatusBar, refreshTrayMenu } from './statusbar';
+import {
+  PASTEBOARD_PERMISSION,
+  SCREEN_CAPTURE_PERMISSION,
+  ensurePasteboardPermission,
+  ensureScreenCapturePermission,
+  openAppPermissionPage,
+  pasteboardGranted,
+  requestPermissionOnSetting,
+  screenCaptureGranted,
+} from './permission';
+
+interface PermissionStatusResult {
+  screen: boolean;
+  pasteboard: boolean;
+}
+
+interface PermissionGrantResult {
+  granted: boolean;
+}
 
 function isNotification(op: string): boolean {
   return op === 'imeCaret' || op === 'notify' || op === 'quit' || op === 'statusBar' || op === 'cursor';
@@ -201,6 +221,46 @@ async function openWithSystem(want: Want, what: string): Promise<void> {
 
 async function runRequest(op: string, json: string): Promise<Object> {
   const request: JsonObject = parseJsonObject(json, op);
+  if (op === 'permission') {
+    const action: string = stringField(request, 'action', op);
+    if (action === 'status') {
+      const status: PermissionStatusResult = { screen: screenCaptureGranted(), pasteboard: pasteboardGranted() };
+      return status;
+    }
+    if (action === 'request') {
+      const name: string = stringField(request, 'name', op);
+      const settingsContext: common.UIAbilityContext | null = currentSettingsAbilityContext();
+      const context: common.UIAbilityContext = settingsContext !== null ? settingsContext : abilityContext();
+      if (name === 'screen') {
+        if (screenCaptureGranted()) {
+          await openAppPermissionPage(context);
+          const granted: PermissionGrantResult = { granted: true };
+          return granted;
+        }
+        if (await ensureScreenCapturePermission(context)) {
+          const granted: PermissionGrantResult = { granted: true };
+          return granted;
+        }
+        const granted: PermissionGrantResult = { granted: await requestPermissionOnSetting(context, SCREEN_CAPTURE_PERMISSION) };
+        return granted;
+      }
+      if (name === 'pasteboard') {
+        if (pasteboardGranted()) {
+          await openAppPermissionPage(context);
+          const granted: PermissionGrantResult = { granted: true };
+          return granted;
+        }
+        if (await ensurePasteboardPermission(context)) {
+          const granted: PermissionGrantResult = { granted: true };
+          return granted;
+        }
+        const granted: PermissionGrantResult = { granted: await requestPermissionOnSetting(context, PASTEBOARD_PERMISSION) };
+        return granted;
+      }
+      throw new Error(`permission.name: 不认识的权限 ${name}`);
+    }
+    throw new Error(`permission.action: 不支持 ${action}`);
+  }
   if (op === 'openLink') {
     const url: string = stringField(request, 'url', op);
     const want: Want = { action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url };

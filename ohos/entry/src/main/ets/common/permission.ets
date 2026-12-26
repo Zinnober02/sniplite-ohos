@@ -1,8 +1,7 @@
 // CUSTOM_SCREEN_CAPTURE 是 normal 级、user_grant 权限：启动时先看是否已经授予，没授予就申请一次。
-// READ_PASTEBOARD 由 ACL 调试 profile 放行并在 module.json5 声明；CONTROL_DEVICE、CUSTOM_SCREEN_RECORDING 等
-// 其他受限权限在拿到 ACL 之前不声明。
+// READ_PASTEBOARD 由 ACL 调试 profile 放行并在 module.json5 声明；其他受限权限在拿到 ACL 之前不声明。
 
-import { PermissionRequestResult, Permissions, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
+import { PermissionRequestResult, Permissions, Want, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 
@@ -62,6 +61,24 @@ export async function ensurePasteboardPermission(context: common.UIAbilityContex
     hilog.error(LOG_DOMAIN, LOG_TAG, '申请权限 %{public}s 失败：%{public}s', permission, describeError(error));
     return false;
   }
+}
+
+// user_grant 权限被拒后，用系统权限设置对话框再次引导用户授权。
+export async function requestPermissionOnSetting(context: common.UIAbilityContext, permission: Permissions): Promise<boolean> {
+  const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+  const statuses: abilityAccessCtrl.GrantStatus[] = await atManager.requestPermissionOnSetting(context, [permission]);
+  return statuses.length > 0 && statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+}
+
+// 打开系统设置里的应用详情页；系统设置不支持按单个 user_grant 权限直达。
+export async function openAppPermissionPage(context: common.UIAbilityContext): Promise<void> {
+  const want: Want = {
+    bundleName: 'com.huawei.hmos.settings',
+    abilityName: 'com.huawei.hmos.settings.MainAbility',
+    uri: 'application_info_entry',
+    parameters: { pushParams: 'com.zinnober.shiying' },
+  };
+  await context.startAbility(want);
 }
 
 // 返回最终是否已授予。查询失败时直接申请；申请被拒只记 WARN，抓屏相关功能不可用。

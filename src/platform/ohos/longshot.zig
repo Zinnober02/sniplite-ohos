@@ -23,6 +23,7 @@ extern "c" fn snip_core_stitch_source(width: i32, height: i32, view: *types.Rect
 // ---- SDK 声明 --------------------------------------------------------------
 
 const OH_AVScreenCapture = opaque {};
+extern "c" fn OH_AVScreenCapture_ShowCursor(capture: ?*OH_AVScreenCapture, show_cursor: bool) i32;
 const OH_AVBuffer = opaque {};
 const OH_NativeBuffer = opaque {};
 
@@ -131,7 +132,7 @@ const input_injection_authorized_others = input_inject.input_injection_authorize
 const input_permission_denied = input_inject.input_permission_denied;
 
 // 自动滚动周期与其它平台一致；连续两次没有新增行就停止自动滚动。
-const scroll_interval_ms: f64 = 650.0;
+const scroll_interval_ms: f64 = 1000.0;
 const scroll_misses_limit: i32 = 2;
 // 验证入口的时长与探活用的查询尺寸。
 const probe_duration_ms: f64 = 8000.0;
@@ -386,7 +387,7 @@ fn injectionUnavailable(reason: []const u8) void {
     if (session.listener.onInjectionDenied) |callback| callback(session.listener.ctx);
 }
 
-// 没有授权也没有 CONTROL_DEVICE 时申请弹窗授权。
+// 没有注入授权时申请弹窗授权。
 fn requestInjection() void {
     session.inject_requested = true;
     const ret = input_inject.requestInjection(injectionAuthorizedCallback);
@@ -441,36 +442,41 @@ fn tickAuthorization() void {
     requestInjection();
 }
 
+const SwipeJob = struct {
+    display: i32,
+    x: i32,
+    from_y: i32,
+    to_y: i32,
+    now_us: i64,
+};
+
+fn swipeJob(job: SwipeJob) void {
+    const ret = input_inject.swipe(job.display, job.x, job.from_y, job.to_y, job.now_us);
+    if (ret != 0) std.log.err("触摸滑动注入失败 ret={d}", .{ret});
+}
+
 fn scrollStep() void {
-    const step_px = @min(240, @divTrunc(session.height, 3));
-    const notches: u32 = @intCast(std.math.clamp(@divTrunc(step_px, 60), 1, 4));
-    const ret = injectWheel(notches);
-    if (ret == 0) {
-        if (session.inject_failures != 0) std.log.info("滚轮注入恢复正常", .{});
-        session.inject_failures = 0;
-        if (!session.injected) {
-            session.injected = true;
-            const center_x = session.region.left + @divTrunc(session.region.width(), 2);
-            const center_y = session.region.top + @divTrunc(session.region.height(), 2);
-            std.log.info("滚轮注入成功：displayId={d} point=({d},{d}) notches={d}", .{ session.display_id, center_x, center_y, notches });
-        }
+    const step_px = @min(300, @divTrunc(session.height, 2));
+    const center_x = session.region.left + @divTrunc(session.region.width(), 2);
+    const center_y = session.region.top + @divTrunc(session.region.height(), 2);
+    const job = SwipeJob{
+        .display = @intCast(session.display_id),
+        .x = center_x,
+        .from_y = center_y - @divTrunc(step_px, 2),
+        .to_y = center_y + @divTrunc(step_px, 2),
+        .now_us = @intFromFloat(state.monotonicMs() * 1000.0),
+    };
+    const thread = std.Thread.spawn(.{}, swipeJob, .{job}) catch {
+        std.log.err("触摸滑动线程创建失败", .{});
         session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
+    };
+    thread.detach();
+    if (!session.injected) {
+        session.injected = true;
+        std.log.info("触摸滑动注入已派发：displayId={d} x={d} y={d}->{d}", .{ session.display_id, job.x, job.from_y, job.to_y });
     }
-    if (ret == input_permission_denied) {
-        std.log.warn("滚轮注入没有权限，改为申请注入授权", .{});
-        session.inject_authorized = false;
-        session.inject_requested = false;
-        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
-        return;
-    }
-    session.inject_failures += 1;
-    std.log.err("滚轮注入失败 ret={d}（第 {d} 次）", .{ ret, session.inject_failures });
-    if (session.inject_failures >= 5) {
-        injectionUnavailable("连续注入失败");
-    } else {
-        session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
-    }
+    session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
 }
 
 // ---- 会话生命周期（UI 线程）-----------------------------------------------
@@ -584,6 +590,16 @@ fn onUiTick() void {
         if (session.listener.onAutoStopped) |callback| callback(session.listener.ctx);
         return;
     }
+    if (longshot_ui.autoStepBlocked(session.injected)) {
+        session.auto_scroll = false;
+        std.log.info("长截图自动滚动停止：拼接状态 full/lost", .{});
+        if (session.listener.onAutoStopped) |callback| callback(session.listener.ctx);
+        return;
+    }
+    if (longshot_ui.autoStepSkipped()) {
+        session.next_scroll_ms = now + scroll_interval_ms;
+        return;
+    }
     scrollStep();
 }
 
@@ -678,7 +694,7 @@ pub fn begin(display_id: u64, region: types.Rect, as_probe: bool, listener: List
                 .videoFrameHeight = height,
                 .videoSource = video_source_surface_rgba,
             },
-            .videoEncInfo = .{ .videoCodec = video_codec_h264, .videoBitrate = 8000000, .videoFrameRate = 30 },
+            .videoEncInfo = .{ .videoCodec = video_codec_h264, .videoBitrate = 8000000, .videoFrameRate = 10 },
         },
         .recorderInfo = .{ .url = null, .urlLen = 0, .fileFormat = 0 },
     };
@@ -713,10 +729,13 @@ pub fn begin(display_id: u64, region: types.Rect, as_probe: bool, listener: List
         .display_id = display_id,
         .region = region,
         .auto_scroll = true,
+        .last_rows = -1,
         .deadline_ms = if (as_probe) state.monotonicMs() + probe_duration_ms else 0,
         .listener = listener,
 
     };
+    const cursor_ret = OH_AVScreenCapture_ShowCursor(capture, false);
+    if (cursor_ret != 0) std.log.warn("长截图隐藏光标失败 ret={d}", .{cursor_ret});
     const start_ret = OH_AVScreenCapture_StartScreenCapture(capture);
     if (start_ret != 0) {
         std.log.err("OH_AVScreenCapture_StartScreenCapture 失败 ret={d}", .{start_ret});
@@ -753,7 +772,7 @@ pub fn setAutoScroll(enabled: bool) void {
     session.auto_scroll = enabled;
     if (enabled) {
         session.misses = 0;
-        session.last_rows = session.rows;
+        session.last_rows = -1;
         session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         std.log.info("自动滚动已开启", .{});
     } else {

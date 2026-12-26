@@ -45,6 +45,9 @@ pub const HostAction = enum(u32) {
     remove_ocr = 15,
     apply_field = 16,
     reset_field = 17,
+    permission_screen = 18,
+    permission_pasteboard = 19,
+    permission_injection = 20,
 };
 
 const WidgetKind = enum(u8) {
@@ -71,6 +74,9 @@ const WidgetId = enum(u16) {
     nav_ocr = 15,
     nav_hotkeys = 16,
     nav_permissions = 17,
+    perm_screen = 800,
+    perm_pasteboard = 801,
+    perm_injection = 802,
     nav_update = 18,
     nav_about = 19,
     // General
@@ -220,7 +226,9 @@ pub const PrefsUi = struct {
     config_path: [1024]u8 = @splat(0),
     ripple: RippleState = .{},
     ocr_state: c_int = 0,
-    include_permissions_page: bool = (builtin.os.tag == .macos),
+    include_permissions_page: bool = (builtin.os.tag == .macos or is_ohos),
+    permission_known: [3]bool = .{ false, false, false },
+    permission_granted: [3]bool = .{ false, false, false },
     // 采集引擎（DXGI/GDI）是 Windows 专属选项。
     include_engine_choice: bool = (builtin.os.tag == .windows),
     // 鸿蒙只能查询开机启动状态（autoStartupManager 没有公开的设置接口），该行不显示。
@@ -276,6 +284,12 @@ pub const PrefsUi = struct {
         self.active_page = @min(page_index, 9);
         self.scroll_y = 0;
         self.blur();
+    }
+
+    pub fn setPermissionStatus(self: *PrefsUi, index: usize, known: bool, granted: bool) void {
+        if (index >= self.permission_known.len) return;
+        self.permission_known[index] = known;
+        self.permission_granted[index] = granted;
     }
 
     // Initialize the common defaults once, then fill only the fields used by this row.
@@ -369,7 +383,7 @@ pub const PrefsUi = struct {
 
                 y += dip(scale, 10);
                 self.add_heading(x0, &y, pane_w, scale, locale.tr(.startup));
-                self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .show_tray, if (self.include_permissions_page) locale.tr(.show_menu_bar_icon) else locale.tr(.show_tray_icon), cfg.show_tray_icon, if (self.include_permissions_page) locale.tr(.right_click_a_pin_to) else locale.tr(.right_click_a_pin_to_other));
+                self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .show_tray, if (builtin.os.tag == .macos) locale.tr(.show_menu_bar_icon) else locale.tr(.show_tray_icon), cfg.show_tray_icon, if (builtin.os.tag == .macos) locale.tr(.right_click_a_pin_to) else locale.tr(.right_click_a_pin_to_other));
                 if (self.include_autostart) self.add_choice(.checkbox, x0, &y, pane_w, row_h, gap, .autostart, locale.tr(.launch_at_system_login), cfg.autostart);
                 self.add_check_help(platform, x0, &y, pane_w, row_h, gap, scale, .open_capture, locale.tr(.start_capture_immediately_when_launched), cfg.open_capture_on_launch, locale.tr(.launch_to_capture_login_starts));
 
@@ -557,13 +571,33 @@ pub const PrefsUi = struct {
                 self.add_text(x0, &y, pane_w, scale, locale.tr(.shift_constrains_shapes_scroll_to));
             },
             7 => {
-                // AppKit owns the permission controls and their live status.
-                self.permission_rect = .{
-                    .left = x0,
-                    .top = y,
-                    .right = width - pad,
-                    .bottom = height - pad,
-                };
+                if (is_ohos) {
+                    const rows = [_]struct { id: WidgetId, title: i18n.StringId, desc: i18n.StringId, index: usize }{
+                        .{ .id = .perm_screen, .title = .perm_screen, .desc = .perm_screen_desc, .index = 0 },
+                        .{ .id = .perm_pasteboard, .title = .perm_clipboard, .desc = .perm_clipboard_desc, .index = 1 },
+                        .{ .id = .perm_injection, .title = .perm_injection, .desc = .perm_injection_desc, .index = 2 },
+                    };
+                    for (rows) |row| {
+                        self.add_heading(x0, &y, pane_w, scale, locale.tr(row.title));
+                        if (self.permission_known[row.index]) {
+                            self.add_text(x0, &y, pane_w, scale, if (self.permission_granted[row.index]) locale.tr(.perm_allowed) else locale.tr(.perm_inactive));
+                        }
+                        self.add_text(x0, &y, pane_w, scale, locale.tr(row.desc));
+                        const show_button = row.index != 2 or !self.permission_granted[row.index];
+                        if (show_button) {
+                            self.add_button(x0, &y, btn_w, row_h, 0, row.id, if (self.permission_granted[row.index]) locale.tr(.perm_manage) else locale.tr(.perm_allow));
+                        }
+                        y += dip(scale, 10);
+                    }
+                } else {
+                    // AppKit owns the permission controls and their live status.
+                    self.permission_rect = .{
+                        .left = x0,
+                        .top = y,
+                        .right = width - pad,
+                        .bottom = height - pad,
+                    };
+                }
             },
             8 => {
                 // PG_UPDATE
@@ -1165,6 +1199,9 @@ pub const PrefsUi = struct {
             .upd_manual => return .manual_update,
             .about_github => return .open_github,
             .field_apply => return .apply_field,
+            .perm_screen => return .permission_screen,
+            .perm_pasteboard => return .permission_pasteboard,
+            .perm_injection => return .permission_injection,
             .restore_defaults => {
                 cfg.restore_page_defaults(self.active_page, platform);
                 out_changed.* = true;

@@ -1033,6 +1033,12 @@ pub export fn snip_core_prefs_permission_rect() callconv(.c) types.Rect {
     return state.prefs.permission_rect;
 }
 
+// Permission page status: 0 screen capture, 1 clipboard, 2 input injection.
+pub export fn snip_core_prefs_set_permission_status(kind: u32, known: bool, granted: bool) callconv(.c) void {
+    const state = &(core_state orelse return);
+    state.prefs.setPermissionStatus(@intCast(kind), known, granted);
+}
+
 pub export fn snip_core_ocr_dismiss() callconv(.c) void {
     const state = &(core_state orelse return);
     state.session.dismiss_ocr(false);

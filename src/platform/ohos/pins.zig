@@ -12,6 +12,7 @@ const sys = @import("sys.zig");
 // 文字卡片贴图用 text.zig 的排版与画布绘制能力。
 const text = @import("text.zig");
 const image_io = @import("image.zig");
+const native_menu = @import("native_menu_wrapper");
 
 const allocator = std.heap.c_allocator;
 
@@ -86,6 +87,7 @@ const Pin = struct {
     width: i32 = 0,
     height: i32 = 0,
     zoom: f32 = 1.0,
+    menu: ?native_menu.Menu = null,
     // 窗口在屏幕上的矩形。
     frame: types.Rect = .{},
     topmost: bool = false,
@@ -119,6 +121,7 @@ pub fn isHidden() bool {
 }
 
 fn freePin(pin: *Pin) void {
+    if (pin.menu) |*menu| menu.deinit();
     if (pin.image.len != 0) allocator.free(pin.image);
     pin.* = .{};
 }
@@ -491,6 +494,9 @@ pub fn pinToggleAll(_: ?*anyopaque) callconv(.c) void {
         _ = sendVisible(slot, pin.visible);
         if (pin.visible) {
             refreshSlot(slot);
+        } else if (pin.menu) |*menu| {
+            menu.deinit();
+            pin.menu = null;
         }
     }
     if (hidden) {
@@ -590,26 +596,58 @@ const PinTarget = struct {
 };
 
 fn pointerTarget() ?PinTarget {
-    const pointer = sys.pointerLocation() orelse {
-        std.log.err("剪贴板贴图：取不到指针位置", .{});
+    if (sys.pointerLocation()) |pointer| {
+        const pointer_id: u64 = if (pointer.display_id >= 0) @intCast(pointer.display_id) else 0;
+        var display_index: i32 = 0;
+        for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
+            if (info.width <= 0 or info.height <= 0) continue;
+            if (info.id != pointer_id) continue;
+            display_index = @intCast(i);
+            break;
+        } else {
+            std.log.err("剪贴板贴图：指针在屏幕 {d}，抓屏登记表里没有对应显示", .{pointer.display_id});
+            return null;
+        }
+        const bounds = if (displayFor(display_index)) |display| display.bounds else types.Rect{};
+        return .{
+            .display_index = display_index,
+            .x = @intFromFloat(@round(pointer.x)),
+            .y = @intFromFloat(@round(pointer.y)),
+            .scale = displayDensity(display_index),
+            .display_width = bounds.width(),
+        };
+    }
+    // 全局热键在应用没有焦点时触发，OH_Input_GetPointerLocation 会失败；没有指针时落到屏幕中心。
+    const fallback = state.defaultDisplay();
+    if (fallback.width <= 0 or fallback.height <= 0) {
+        std.log.err("剪贴板贴图：取不到指针位置，也没有可用的屏幕尺寸", .{});
         return null;
-    };
-    const pointer_id: u64 = if (pointer.display_id >= 0) @intCast(pointer.display_id) else 0;
+    }
     var display_index: i32 = 0;
+    var found = false;
     for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
         if (info.width <= 0 or info.height <= 0) continue;
-        if (info.id != pointer_id) continue;
-        display_index = @intCast(i);
-        break;
-    } else {
-        std.log.err("剪贴板贴图：指针在屏幕 {d}，抓屏登记表里没有对应显示", .{pointer.display_id});
+        if (!found) {
+            display_index = @intCast(i);
+            found = true;
+        }
+        if (info.id == fallback.id) {
+            display_index = @intCast(i);
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        std.log.err("剪贴板贴图：取不到指针位置，抓屏登记表里没有可用显示", .{});
         return null;
     }
     const bounds = if (displayFor(display_index)) |display| display.bounds else types.Rect{};
+    if (bounds.width() <= 0 or bounds.height() <= 0) return null;
+    std.log.warn("剪贴板贴图：取不到指针位置，贴图落在屏幕中心", .{});
     return .{
         .display_index = display_index,
-        .x = @intFromFloat(@round(pointer.x)),
-        .y = @intFromFloat(@round(pointer.y)),
+        .x = bounds.left + @divTrunc(bounds.width(), 2),
+        .y = bounds.top + @divTrunc(bounds.height(), 2),
         .scale = displayDensity(display_index),
         .display_width = bounds.width(),
     };
@@ -783,7 +821,13 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
     const at = types.Point{ .x = event.x - pin.display_left, .y = event.y - pin.display_top };
     switch (event.kind) {
         .down => {
-            if (event.button == .right) return;
+            if (event.button == .right) {
+                const scale = state.uiScale();
+                if (scale > 0.0) {
+                    _ = showMenuForPin(pin, @as(f32, @floatFromInt(at.x - pin.frame.left)) / scale, @as(f32, @floatFromInt(at.y - pin.frame.top)) / scale);
+                }
+                return;
+            }
             if (event.button != .left) return;
             const corner = gripAt(pin, at.x - pin.frame.left, at.y - pin.frame.top);
             pin.drag_start = at;
@@ -989,7 +1033,7 @@ fn closePin(slot: usize) void {
     dropPin(slot);
 }
 
-// ---- 贴图菜单命令（ArkTS 的贴图菜单或输入层调用） ---------------------------
+// ---- 贴图菜单与快捷键命令 -----------------------------------------------------
 
 // 变换贴图：核心的 snip_core_pin_transform 换掉原图，窗口按新尺寸重画。
 pub fn transformPin(window_id: u32, op: u32) bool {
@@ -1062,7 +1106,131 @@ pub fn shutdown() void {
 // 贴图命令的编号与 Windows、macOS 的贴图菜单一致：1 复制、2 另存为、3 编辑、
 // 4 识别文字、5 恢复原始尺寸、6 切换「默认置顶」、7 切换这张贴图的置顶、8 关闭、
 // 9 关闭全部、10 打开设置窗口、20 顺时针旋转、21 逆时针旋转、22 水平翻转、
-// 23 垂直翻转。贴图窗的菜单（ArkTS 的 pinCommand）与快捷键都走这里。
+// 23 垂直翻转。贴图窗菜单与快捷键都走这里。
+const MenuDef = struct { id: u32, key: [*:0]const u8 };
+
+const menu_defs = [_]MenuDef{
+    .{ .id = 1, .key = "Copy" },
+    .{ .id = 2, .key = "Save as..." },
+    .{ .id = 3, .key = "Edit\tSpace" },
+    .{ .id = 5, .key = "Original size" },
+    .{ .id = 6, .key = "Keep pins on top by default" },
+    .{ .id = 7, .key = "Keep this pin on top" },
+    .{ .id = 20, .key = "Rotate right 90°" },
+    .{ .id = 21, .key = "Rotate left 90°" },
+    .{ .id = 22, .key = "Flip horizontally" },
+    .{ .id = 23, .key = "Flip vertically" },
+    .{ .id = 8, .key = "Close\tEsc" },
+    .{ .id = 9, .key = "Close All Pins" },
+    .{ .id = 10, .key = "Preferences" },
+};
+
+const LabelParts = struct { label: []const u8, shortcut: []const u8 };
+
+fn splitLabel(raw: []const u8) LabelParts {
+    const tab = std.mem.indexOfScalar(u8, raw, '\t') orelse return .{ .label = raw, .shortcut = "" };
+    return .{ .label = raw[0..tab], .shortcut = raw[tab + 1 ..] };
+}
+
+fn duplicateZ(value: []const u8) ?[:0]u8 {
+    const copy = allocator.allocSentinel(u8, value.len, 0) catch return null;
+    @memcpy(copy, value);
+    return copy;
+}
+
+fn menuContext(window_id: u32) ?*anyopaque {
+    return @ptrFromInt(@as(usize, window_id));
+}
+
+fn menuWindow(context: ?*anyopaque) u32 {
+    const raw = @intFromPtr(context orelse return 0);
+    if (raw > std.math.maxInt(u32)) return 0;
+    return @intCast(raw);
+}
+
+fn onMenuItemClick(context: ?*anyopaque, index: i32) callconv(.c) void {
+    const window_id = menuWindow(context);
+    if (window_id == 0 or index < 0) return;
+    const row: usize = @intCast(index);
+    if (row >= menu_defs.len) return;
+    _ = command(window_id, menu_defs[row].id);
+}
+
+// 锚点是窗口内 vp；菜单作为独立子窗显示，所以下面换算成屏幕 vp，并按整块屏幕限制位置。
+fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
+    if (pin.window_id == 0) return false;
+    const scale = state.uiScale();
+    if (scale <= 0.0) return false;
+    if (pin.menu) |*menu| {
+        menu.deinit();
+        pin.menu = null;
+    }
+    var labels: [menu_defs.len]?[:0]u8 = @splat(null);
+    var infos: [menu_defs.len]?[:0]u8 = @splat(null);
+    defer {
+        for (labels) |label| if (label) |value| allocator.free(value);
+        for (infos) |info| if (info) |value| allocator.free(value);
+    }
+    var items: [menu_defs.len]native_menu.Item = undefined;
+    for (menu_defs, 0..) |def, index| {
+        const parts = splitLabel(std.mem.span(snip_core_translate(def.key)));
+        const label = duplicateZ(parts.label) orelse return false;
+        labels[index] = label;
+        const info = duplicateZ(parts.shortcut) orelse return false;
+        infos[index] = info;
+        items[index] = .{
+            .label = label,
+            .label_info = info,
+            .enabled = def.id != 5 or @abs(pin.zoom - 1.0) > 0.001,
+            .selected = switch (def.id) {
+                6 => sys.settings().pin_top,
+                7 => pin.topmost,
+                else => false,
+            },
+        };
+    }
+    const menu = native_menu.Menu.init(&items, .{ .interactive = true }, .{}, .{
+        .context = menuContext(pin.window_id),
+        .on_item_click = onMenuItemClick,
+    }) catch |err| {
+        std.log.err("创建贴图菜单失败：{s}", .{@errorName(err)});
+        return false;
+    };
+    pin.menu = menu;
+    const display_bounds = if (pin.display_bounds.width() > 0 and pin.display_bounds.height() > 0)
+        pin.display_bounds
+    else blk: {
+        const fallback = state.defaultDisplay();
+        if (fallback.width <= 0 or fallback.height <= 0) return false;
+        std.log.warn("贴图窗 {d} 缺少显示尺寸，菜单改用主屏尺寸", .{pin.window_id});
+        break :blk types.Rect{ .left = 0, .top = 0, .right = fallback.width, .bottom = fallback.height };
+    };
+    const available_width = @as(f32, @floatFromInt(display_bounds.width())) / scale;
+    const available_height = @as(f32, @floatFromInt(display_bounds.height())) / scale;
+    const anchor = native_menu.Anchor{
+        .x = anchor_x + @as(f32, @floatFromInt(pin.frame.left)) / scale,
+        .y = anchor_y + @as(f32, @floatFromInt(pin.frame.top)) / scale,
+        .available_width = available_width,
+        .available_height = available_height,
+        .subwindow = true,
+    };
+    if (pin.menu) |*open| {
+        open.show(anchor) catch |err| {
+            std.log.err("显示贴图菜单失败：{s}", .{@errorName(err)});
+            open.deinit();
+            pin.menu = null;
+            return false;
+        };
+    }
+    return true;
+}
+
+pub fn showMenu(window_id: u32, x_vp: f32, y_vp: f32) bool {
+    const slot = findSlotByWindow(window_id) orelse return false;
+    const pin = if (pins[slot]) |*p| p else return false;
+    return showMenuForPin(pin, x_vp, y_vp);
+}
+
 pub fn command(window_id: u32, code: u32) bool {
     switch (code) {
         1, 2 => {

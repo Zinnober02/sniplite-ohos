@@ -12,6 +12,7 @@ const surface = @import("surface.zig");
 const image = @import("image.zig");
 // 配置目录与配置文件的位置（动作 2、3 显示给用户）。
 const config = @import("config.zig");
+const input_inject = @import("input_inject.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -36,6 +37,9 @@ const act_install_ocr: u32 = 14;
 const act_remove_ocr: u32 = 15;
 const act_apply_field: u32 = 16;
 const act_reset_field: u32 = 17;
+const act_permission_screen: u32 = 18;
+const act_permission_pasteboard: u32 = 19;
+const act_permission_injection: u32 = 20;
 
 // 字段编号：核心 snip_core_prefs_field 给出的是画布动作编号。
 const field_save_dir: u32 = 9;
@@ -54,6 +58,7 @@ extern "c" fn snip_core_prefs_cursor(x: i32, y: i32) types.Cursor;
 extern "c" fn snip_core_prefs_field() u32;
 extern "c" fn snip_core_prefs_field_text() [*:0]const u8;
 extern "c" fn snip_core_prefs_field_rect() types.Rect;
+extern "c" fn snip_core_prefs_set_permission_status(kind: u32, known: bool, granted: bool) void;
 extern "c" fn snip_core_set_output_dir(recording: bool, path: [*:0]const u8) bool;
 extern "c" fn snip_core_set_block_apps(text: [*:0]const u8) bool;
 extern "c" fn snip_core_output_dir(recording: bool) [*:0]const u8;
@@ -276,6 +281,7 @@ pub fn settingsShowHook(_: ?*anyopaque) callconv(.c) void {
 }
 
 pub fn show() void {
+    refreshPermissions();
     if (window_id != 0) {
         visible = true;
         _ = sendVisible(true);
@@ -317,6 +323,7 @@ pub fn attachSurface(surface_id: []const u8, window: u32) bool {
         attached = opened;
         visible = true;
         std.log.info("设置窗接到 surface {s}（windowId={d}）", .{ surface_id, window });
+        refreshPermissions();
         _ = render(false, null);
         return true;
     }
@@ -349,6 +356,8 @@ fn releaseWindow() void {
     animating = false;
     surface_size = .{};
     last_cursor = -1;
+    if (canvas.len != 0) allocator.free(canvas);
+    canvas = &.{};
     std.log.info("设置窗已关闭", .{});
 }
 
@@ -384,7 +393,7 @@ fn drawFrame(pixels: []u32, width: i32, height: i32, pulse_frame: bool, now: ?f6
     const now_ms = now orelse state.monotonicMs();
     var dirty: types.Rect = .{};
     const still_animating = snip_core_prefs_render(pixels.ptr, width, height, layout_scale, now_ms, if (pulse_frame) &dirty else null);
-    drawFieldText(pixels, width, height);
+    drawFieldText(pixels, width, height, layout_scale);
     animating = still_animating;
     return true;
 }
@@ -435,7 +444,7 @@ pub fn animationActive() bool {
 }
 
 // 字段文字由平台画：核心的画布只画字段底框。
-fn drawFieldText(pixels: []u32, width: i32, height: i32) void {
+fn drawFieldText(pixels: []u32, width: i32, height: i32, scale: f32) void {
     const rect = snip_core_prefs_field_rect();
     if (rect.right <= rect.left or rect.bottom <= rect.top) return;
     const clipped = rect.intersect(.{ .right = width, .bottom = height });
@@ -445,13 +454,25 @@ fn drawFieldText(pixels: []u32, width: i32, height: i32) void {
         warnTextHookOnce("平台钩子表没有挂上，字段文字画不出来");
         return;
     };
+    const measure = hooks.text_measure orelse {
+        warnTextHookOnce("text_measure 还没有实现，字段文字画不出来");
+        return;
+    };
     const rasterize = hooks.text_rasterize orelse {
         warnTextHookOnce("text_rasterize 还没有实现，字段文字画不出来");
         return;
     };
+    const font = types.Font{
+        .pixel_size = 14.0 * scale,
+        .bold = false,
+        .monospace = false,
+        .italic = false,
+        .family = null,
+    };
     const inset: i32 = @max(2, @divTrunc(clipped.height(), 6));
     const mask_w = clipped.width() - inset;
-    const mask_h = clipped.height();
+    const measured = measure(hooks.context, &font, draft[0..draft_len].ptr, draft_len);
+    const mask_h = @min(@max(measured.height, 1), clipped.height());
     if (mask_w <= 0 or mask_h <= 0) return;
     const mask = allocator.alloc(u8, @as(usize, @intCast(mask_w)) * @as(usize, @intCast(mask_h))) catch {
         std.log.err("设置窗：分配字段文字掩码失败", .{});
@@ -459,17 +480,10 @@ fn drawFieldText(pixels: []u32, width: i32, height: i32) void {
     };
     defer allocator.free(mask);
     @memset(mask, 0);
-    const font = types.Font{
-        .pixel_size = @max(11.0, @as(f32, @floatFromInt(clipped.height())) * 0.62),
-        .bold = false,
-        .monospace = false,
-        .italic = false,
-        .family = null,
-    };
     rasterize(hooks.context, &font, draft[0..draft_len].ptr, draft_len, mask.ptr, mask_w, mask_h, mask_w);
     // 文字颜色跟主题走：深色主题浅字，浅色主题深字。
     const color: u32 = if (snip_core_is_dark_theme()) 0xFFEEEFEE else 0xFF202221;
-    blendMask(pixels, width, clipped.left + inset, clipped.top, mask, mask_w, mask_h, mask_w, color);
+    blendMask(pixels, width, clipped.left + inset, clipped.top + @divTrunc(clipped.height() - mask_h, 2), mask, mask_w, mask_h, mask_w, color);
 }
 
 fn warnTextHookOnce(message: []const u8) void {
@@ -539,6 +553,7 @@ fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i3
         .down, .double_click => onPress(x, y),
         .up => {
             _ = snip_core_prefs_mouse(.up, x, y, 0.0, state.monotonicMs());
+            refreshPermissions();
             _ = render(false, null);
         },
         .wheel => {
@@ -700,9 +715,93 @@ fn dropLastCodepoint() void {
 const repo_url = "https://github.com/MrTangLuyao/sniplite";
 const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
 
+// 权限页状态：抓屏与剪贴板由 ArkTS 查询，输入注入由这一侧直接查询。
+fn refreshPermissions() void {
+    var status: i32 = 0;
+    if (input_inject.queryAuthorizedStatus(&status) == 0) {
+        snip_core_prefs_set_permission_status(2, true, status == input_inject.injection_authorized);
+    } else {
+        snip_core_prefs_set_permission_status(2, true, false);
+    }
+    if (!state.callHost("permission", "{\"action\":\"status\"}", permissionStatusReply, null)) {
+        std.log.warn("设置窗：查询抓屏与剪贴板权限失败", .{});
+    }
+}
+
+fn permissionStatusReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
+    if (!ok) {
+        std.log.warn("设置窗：权限状态查询返回失败：{s}", .{json});
+        return;
+    }
+    const Status = struct { screen: bool = false, pasteboard: bool = false };
+    const parsed = std.json.parseFromSlice(Status, allocator, json, .{}) catch |err| {
+        std.log.warn("设置窗：解析权限状态失败（{s}）：{s}", .{ @errorName(err), json });
+        return;
+    };
+    defer parsed.deinit();
+    snip_core_prefs_set_permission_status(0, true, parsed.value.screen);
+    snip_core_prefs_set_permission_status(1, true, parsed.value.pasteboard);
+    refresh();
+}
+
+fn requestPermission(index: usize, name: []const u8) void {
+    var buffer: [96]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"action\":\"request\",\"name\":\"{s}\"}}", .{name}) catch return;
+    const ctx: ?*anyopaque = @ptrFromInt(index + 1);
+    if (!state.callHost("permission", json, permissionRequestReply, ctx)) {
+        std.log.err("设置窗：发出权限申请失败：{s}", .{json});
+    }
+}
+
+fn permissionRequestReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
+    if (!ok) {
+        std.log.warn("设置窗：权限申请返回失败：{s}", .{json});
+        notifyFailure(t(snip_core_translate("Could not open the system permission settings")));
+        refresh();
+        return;
+    }
+    const index = @intFromPtr(ctx orelse return) - 1;
+    const Result = struct { granted: bool = false };
+    const parsed = std.json.parseFromSlice(Result, allocator, json, .{}) catch |err| {
+        std.log.warn("设置窗：解析权限申请结果失败（{s}）：{s}", .{ @errorName(err), json });
+        return;
+    };
+    defer parsed.deinit();
+    snip_core_prefs_set_permission_status(@intCast(index), true, parsed.value.granted);
+    refresh();
+}
+
+fn injectionAuthCallback(status: i32) callconv(.c) void {
+    std.log.info("设置窗：输入注入授权状态 {d}", .{status});
+    snip_core_prefs_set_permission_status(2, true, status == input_inject.injection_authorized);
+    refresh();
+}
+
+fn requestInjection() void {
+    const ret = input_inject.requestInjection(injectionAuthCallback);
+    switch (ret) {
+        0 => snip_core_prefs_set_permission_status(2, true, false),
+        input_inject.injection_authorized => snip_core_prefs_set_permission_status(2, true, true),
+        input_inject.input_injection_authorized => snip_core_prefs_set_permission_status(2, true, true),
+        input_inject.injection_authorizing, input_inject.input_injection_frequent => snip_core_prefs_set_permission_status(2, true, false),
+        input_inject.input_injection_authorized_others => {
+            snip_core_prefs_set_permission_status(2, true, false);
+            notifyFailure(t(snip_core_translate("Input injection authorization is unavailable")));
+        },
+        else => {
+            std.log.warn("设置窗：输入注入授权申请返回 {d}", .{ret});
+            notifyFailure(t(snip_core_translate("Input injection authorization is unavailable")));
+        },
+    }
+    refresh();
+}
+
 // 执行画布动作；鸿蒙不支持的更新与 OCR 动作给出提示。
 fn handleAction(action: u32) void {
     switch (action) {
+        act_permission_screen => requestPermission(0, "screen"),
+        act_permission_pasteboard => requestPermission(1, "pasteboard"),
+        act_permission_injection => requestInjection(),
         act_open_github => sendOpenLink(repo_url),
         act_manual_update => sendOpenLink(releases_url),
         act_open_config_dir => {

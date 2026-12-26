@@ -48,13 +48,12 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 权限 | 用途 | 级别 / 授权 |
 | --- | --- | --- |
 | `ohos.permission.CUSTOM_SCREEN_CAPTURE` | 抓屏（`screenshot.capture` / `OH_NativeDisplayManager_CaptureScreenPixelmap`） | normal，user_grant |
-| `ohos.permission.CONTROL_DEVICE` | 长截图滚轮注入等 | system_basic，manual_settings，API 26，PC/2in1 |
 | `ohos.permission.READ_PASTEBOARD` | 读剪贴板（贴剪贴板、F3 贴图） | system_basic，user_grant，受限 ACL；PC/2in1 所有应用可申请，首次默认允许 |
 | `ohos.permission.CUSTOM_SCREEN_RECORDING` | 录屏免每次隐私弹窗 | system_basic，manual_settings，PC/2in1 |
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.sign/sign-config.json5`，`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `.sign/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `.sign` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CONTROL_DEVICE`、`CUSTOM_SCREEN_RECORDING` 已在 AGC 提交 ACL 申请（审批中），批准后再声明进 `module.json5`。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
+受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.sign/sign-config.json5`，`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `.sign/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `.sign` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CUSTOM_SCREEN_RECORDING` 已在 AGC 提交 ACL 申请（审批中），批准后再声明进 `module.json5`。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
@@ -134,7 +133,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `image_save_file` | PNG/JPEG 用 `OH_ImagePackerNative`（`libimage_packer.so`），BMP 由 Zig 写 |
 | `image_save_dialog` | ArkTS 文件保存 picker（`picker.DocumentViewPicker`，挂在发起保存的窗口上），返回 URI 后 native 写 |
 | `pin_create` / `pin_toggle_all` / `pin_close_all` / `pin_clipboard` / `quick_save` | ArkTS 创建/管理 `FloatAbility` 贴图窗（置顶可切换）；native 渲染；移动用窗口 API；覆盖窗全屏不能移动，因此不提供 `pin_move_editor`，贴图编辑时的拖动由核心按空钩子禁用 |
-| `long_capture_start` | `OH_AVScreenCapture` 连续帧 + `OH_Input_InjectMouseEvent` 轴事件滚轮（`CONTROL_DEVICE`；没有该权限时用 `OH_Input_RequestInjection` 弹窗授权），拼接用核心 `stitcher.zig` |
+| `long_capture_start` | `OH_AVScreenCapture` 连续帧 + `OH_Input_InjectMouseEvent` 轴事件滚轮（用 `OH_Input_RequestInjection` 弹窗授权），拼接用核心 `stitcher.zig` |
 | `record_start` | `OH_AVScreenCapture`（`SetCaptureArea`）+ `libnative_media_venc.so` + `libnative_media_avmuxer.so` 写 MP4；GIF 用核心 `gif.zig`；录屏条由核心 `record_bar.zig` 自绘 |
 | `choose_color` | 两阶段，见第 5 节；颜色选择用 ArkTS 系统取色或自绘面板 |
 | `confirm_exit` | 两阶段，见第 5 节 |
@@ -148,7 +147,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 
 ## 7. NAPI 边界
 
-- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`pinCommand(windowId, command)`、`translate(text, language?)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
+- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`showPinMenu(windowId, x, y)`、`translate(text, language?)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json, id)`，需要结果的 op 带正整数 id，ArkTS 完成后调 `hostResult`，id 为 0 表示不要结果（通知或不关心成败的窗口操作）。op 清单以 `docs/ohos-napi-contract.md` 第 4 节为准。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
 - 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`native_media_core`、`native_media_codecbase`、`udmf`、`vulkan`。

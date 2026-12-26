@@ -56,12 +56,8 @@ export const action: (command: number) => boolean;
 /** 输入法文本；composing 为真表示预编辑（未提交）文本。 */
 export const textInput: (text: string, composing: boolean) => boolean;
 
-/**
- * 贴图窗的命令（贴图页面里的菜单与快捷键都走它）。command 取值：1 复制、2 另存为、
- * 3 编辑、4 识别文字、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、
- * 8 关闭这张贴图、9 关闭全部贴图、10 打开首选项、20..23 顺时针旋转、逆时针旋转、水平翻转、垂直翻转。
- */
-export const pinCommand: (windowId: number, command: number) => boolean;
+/** 在贴图窗口内显示原生菜单，x/y 是窗口内的 vp 坐标。 */
+export const showPinMenu: (windowId: number, x: number, y: number) => boolean;
 
 /**
  * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。

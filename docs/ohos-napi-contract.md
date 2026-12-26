@@ -8,7 +8,8 @@
 
 | 项 | 值 |
 | --- | --- |
-| 动态库 | `zig-out/lib/libsniplite.so`；`zig build ohos` 同时把它拷到 `ohos/entry/libs/arm64-v8a/`，HAP 里位于 `libs/arm64-v8a/` |
+| 动态库 | `zig-out/lib/libsniplite.so` 与依赖包产出的 `libnative_menu.so`；`zig build ohos` 把两者拷到 `ohos/entry/libs/arm64-v8a/`，HAP 里位于 `libs/arm64-v8a/` |
+| 依赖 | `build.zig.zon` 的 `.native_menu` 指向同级仓库 `../../arkui-native-menu`；构建前该仓库需存在并带 `build.zig.zon` 与 `native_menu_wrapper` 模块 |
 | NAPI 模块名 | `sniplite`。模块登记放在 `.init_array`，动态链接器加载库时调 `napi_module_register` |
 | ArkTS 导入 | `import sniplite from 'libsniplite.so'`，声明在 `ohos/entry/src/main/types/libsniplite/index.d.ts` |
 | 实现位置 | 导出表在 `src/platform/ohos/module.zig`，行为在 `src/platform/ohos/platform.zig`，宿主调用与进程状态在 `src/platform/ohos/state.zig` |
@@ -96,20 +97,9 @@ ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，nativ
 
 输入法交来的文本。`composing=true` 是预编辑（未提交）文本，核心没有这个状态，native 直接返回 `false`（不算错误，调用方可以不看返回值）；`composing=false` 送 `snip_core_on_text_input` 并返回 `true`。未启动返回 `false`。
 
-### pinCommand(windowId: number, command: number): boolean
+### showPinMenu(windowId: number, x: number, y: number): boolean
 
-贴图窗的菜单与快捷键命令，`windowId` 是该贴图窗的窗口编号。`command` 取：
-
-| command | 含义 | command | 含义 |
-| --- | --- | --- | --- |
-| 1 | 把贴图复制到剪贴板 | 7 | 切换这张贴图的置顶 |
-| 2 | 另存为（保存对话框） | 8 | 关闭这张贴图 |
-| 3 | 进入编辑（覆盖窗里的编辑器） | 9 | 关闭全部贴图 |
-| 4 | 识别文字（OCR 模块未接入时不可用） | 10 | 打开首选项 |
-| 5 | 恢复原始尺寸 | 20..23 | 顺时针旋转、逆时针旋转、水平翻转、垂直翻转 |
-| 6 | 切换贴图默认置顶（`pin_top`） | | |
-
-未启动、窗口编号不认识或命令编号不认识时返回 `false` 并写 hilog。旋转与翻转用核心的 `snip_core_pin_transform`，窗口按新宽高重画。
+在贴图窗口内显示原生菜单，`windowId` 是该贴图窗的窗口编号，`x`/`y` 是窗口内的 vp 坐标。菜单内容由 `pins.zig` 的 `menu_defs` 构造，点击菜单项后直接执行对应的贴图命令。未启动、窗口编号不认识或菜单创建失败时返回 `false` 并写 hilog。
 
 ### translate(text: string, language?: number): string
 
@@ -141,7 +131,7 @@ ArkTS 在页面交出 surface 与节点之后、显示窗口之前调用，nativ
 
 ### longProbe(displayId: number, left: number, top: number, right: number, bottom: number): boolean
 
-设备验证入口。用 OH_AVScreenCapture 连续抓帧送给核心 `snip_core_stitch_begin` / `snip_core_stitch_feed`，按权限状态注入滚轮（`OH_Input_InjectMouseEvent` 轴事件；没有 `CONTROL_DEVICE` 且弹窗未授权时先 `OH_Input_RequestInjection`）。不显示窗口。8 秒后自动收尾（取消 stitcher 并停采集）；核心 stitcher 先结束、连续两次滚动没有新增内容或授权被拒时也收尾。成功启动返回 `true`；核心未启动、参数非法、已有长截图会话或采集启动失败返回 `false` 并写 hilog。帧数、授权结果与拼接行数写 hilog。
+设备验证入口。用 OH_AVScreenCapture 连续抓帧送给核心 `snip_core_stitch_begin` / `snip_core_stitch_feed`，按权限状态注入滚轮（`OH_Input_InjectMouseEvent` 轴事件；弹窗未授权时先 `OH_Input_RequestInjection`）。不显示窗口。8 秒后自动收尾（取消 stitcher 并停采集）；核心 stitcher 先结束、连续两次滚动没有新增内容或授权被拒时也收尾。成功启动返回 `true`；核心未启动、参数非法、已有长截图会话或采集启动失败返回 `false` 并写 hilog。帧数、授权结果与拼接行数写 hilog。
 
 ## 3. 宿主对象与 host(op, json, id)
 
@@ -203,7 +193,7 @@ interface Host {
 
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；页面销毁走 `detachSurface`。
 - 窗口识别没有独立的 host op：`window.getAllMainWindowInfo()` 与 native 的 `OH_WindowManager_GetAllMainWindowInfo` 只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形。
-- 贴图窗的菜单：`pages/FloatWindow.ets` 在 `role=pin` 时给根节点绑 `bindContextMenu(..., RightClick)`，并在右上角放一个悬浮的「⋯」按钮（`bindMenu`，不依赖 native 节点上的右键事件）；菜单用系统 `Menu` 与 `MenuItem`（正文走 `content`，快捷键提示走 `labelInfo`），右键菜单与「⋯」按钮都通过 `ContextMenuOptions.systemMaterial` 设置 `uiMaterial.ImmersiveMaterial`（`ImmersiveStyle.THICK`）。`PIN_MENU_ITEMS` 共 13 项：1 复制、2 另存为、3 编辑、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、20..23 旋转与翻转、8 关闭、9 关闭全部、10 首选项；4 识别文字在 OCR 未接入时不显示。标题走标签表（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep pins on top by default`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`、`Preferences`）。点击调 `sniplite.pinCommand(windowId, command)`，返回 false 写 WARN。
+- 贴图窗的菜单由 `pins.zig` 在本进程内创建：右键由 native 的指针事件触发，右上角「⋯」按钮通过 `showPinMenu` 触发，两个入口使用同一份 `menu_defs`。菜单项 1 复制、2 另存为、3 编辑、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、20..23 旋转与翻转、8 关闭、9 关闭全部、10 首选项；4 识别文字在 OCR 未接入时不显示。标题走标签表（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep pins on top by default`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`、`Preferences`）。点击菜单项后按行号映射到 `menu_defs` 的 id，直接执行 `pins.command`。
 - 启动顺序：主页面 `start(host)` 成功后注册默认热键与状态栏，交出主窗口的 surface 与节点，然后查 `CUSTOM_SCREEN_CAPTURE`：没授予就 `requestPermissionsFromUser`；权限流程结束后最小化主窗口（主窗口只是 native 渲染的宿主，常驻的是托盘与全局快捷键），并弹一条 toast（已授予：标签 `拾影 is ready: Ctrl+Shift+A to capture`；未授予：`拾影 is ready, but screen capture permission is missing`），提示文字经 `translate` 取译文。页面再次显示（用户从任务栏或托盘召回）时重新最小化。
 
 ## 5. 时序
@@ -256,7 +246,7 @@ sequenceDiagram
 | attachSurface / setNode / detachSurface / windowReady | 已实现（T2 的 `compositor.zig` 经 SurfaceHolder 接 surface、建 XComponent 节点、建 Vulkan 交换链并在 commit 时呈现）；`kind=pin` 与 `kind=long` 的整帧来自 compositor 的 `paint` 回调，`kind=settings` 由 `settings_ui.zig` 经 `surface.present` → `state.present_frame`（`compositor.presentFrame`）送显 | T2、T6 |
 | host(op, json, id) 的调用与请求表 | 已实现（`state.callHost`、`state.resolveHostResult`） | — |
 | op 的 ArkTS 侧实现（第 4 节全部） | 已实现：`ohos/entry/src/main/ets/common/hostDispatch.ets` 分派，窗口在 `windowStore.ets`，picker 在 `pickers.ets`，快捷键在 `hotkeys.ets`，状态栏在 `statusbar.ets`，输入法节点在 `ImeCarrier.ets`，标签翻译在 `i18n.ets`（`translate` 导出） | T4 |
-| 贴图窗菜单（右键与「⋯」悬浮按钮）、托盘与贴图菜单的本地化文字、启动后最小化主窗口并弹提示 | 已实现（`pages/FloatWindow.ets`、`common/pinMenu.ets`、`common/statusbar.ets`、`common/i18n.ets`、`pages/Index.ets`）；`translate` 导出在 `module.zig` / `platform.zig`，标签行在 `src/platform/ohos/labels.tsv` | T4 |
+| 贴图窗菜单（右键与「⋯」悬浮按钮）、托盘与贴图菜单的本地化文字、启动后最小化主窗口并弹提示 | 已实现（`pages/FloatWindow.ets`、`src/platform/ohos/pins.zig`、`libnative_menu.so`、`common/statusbar.ets`、`common/i18n.ets`、`pages/Index.ets`）；`translate` 导出在 `module.zig` / `platform.zig`，标签行在 `src/platform/ohos/labels.tsv` | T4 |
 | ArkTS 外壳：EntryAbility、主窗页面、浮动窗页面、状态栏托盘（DeskTopExtensionKit `statusBarManager`） | 已实现（`ohos/entry/src/main/ets/`） | T4 |
 | 平台钩子 `now_ms`、`hdr_output` | 已实现（`clock_gettime(CLOCK_MONOTONIC)`；HDR 输出关闭，返回 `false`） | — |
 | 文本钩子 `text_measure` / `text_rasterize` / `list_fonts` | T3：OH_Drawing typography 输出 8 位 alpha mask，`fonts` op 回填字体族缓存 | `text.zig` |
@@ -287,7 +277,7 @@ sequenceDiagram
 ## 9. 构建与检查
 
 ```sh
-# 平台库（产物 zig-out/lib/libsniplite.so，并拷进 ohos/entry/libs/arm64-v8a/）
+# 平台库（需要同级 ../arkui-native-menu；产物 libsniplite.so 与 libnative_menu.so 都拷进 ohos/entry/libs/arm64-v8a/）
 zig build ohos
 
 # 导出表与实现位置

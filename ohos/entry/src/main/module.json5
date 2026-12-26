@@ -10,7 +10,7 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    // READ_PASTEBOARD 已由 AGC 调试 profile 的 acls.allowed-acls 放行；CONTROL_DEVICE、CUSTOM_SCREEN_RECORDING
+    // READ_PASTEBOARD 已由 AGC 调试 profile 的 acls.allowed-acls 放行；其他受限权限
     // 仍要等 ACL 批准后再补声明，否则安装报 9568289。申请流程见 docs/ohos-port-plan.md 第 5 节。
     "requestPermissions": [
       {
@@ -100,6 +100,17 @@
         "startWindowIcon": "$media:start_blank",
         "startWindowBackground": "$color:start_window_transparent",
         "exported": false
+      },
+      {
+        // 状态栏右键菜单由系统启动该 Ability；它立即退出，实际动作由 rightMenuClick 派发。
+        "name": "TrayMenuAbility",
+        "srcEntry": "./ets/entryability/TrayMenuAbility.ets",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:start_blank",
+        "startWindowBackground": "$color:start_window_transparent",
+        "exported": true
       },
       {
         // 覆盖窗、贴图窗、录屏条、长截图工具栏与预览条的宿主：multiton，每次建窗一个新实例，

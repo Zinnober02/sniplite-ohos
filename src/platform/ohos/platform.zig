@@ -586,10 +586,10 @@ pub fn windowReady(window_id: u32) bool {
     return compositor.windowReady(window_id);
 }
 
-// 贴图窗的命令：菜单与快捷键都走这里，命令编号见 docs/ohos-napi-contract.md 第 2 节。
-pub fn pinCommand(window_id: u32, code: u32) bool {
+// 贴图窗菜单由原生菜单库绘制，x/y 是窗口内的 vp 坐标。
+pub fn showPinMenu(window_id: u32, x: f32, y: f32) bool {
     if (!state.runtime.started) return false;
-    return pins.command(window_id, code);
+    return pins.showMenu(window_id, x, y);
 }
 
 // 菜单与托盘标签走核心的 i18n 标签表。language 为 0 用核心当前语言（按 拾影.ini 的设置）；

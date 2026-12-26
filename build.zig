@@ -155,11 +155,18 @@ pub fn build(b: *std.Build) void {
     // 4. 鸿蒙 NAPI 模块：静态链入核心，产出 zig-out/lib/libsniplite.so。
     const ohos_step = b.step("ohos", "Build the HarmonyOS NAPI module (libsniplite.so)");
     if (is_ohos) {
-        const ohos_lib = ohos_module(b, target, optimize, core_lib);
+        const ndk = ohos_ndk_dir(b) orelse @panic("鸿蒙目标需要 NDK：设置 OHOS_NDK_HOME、COMMAND_LINE_TOOL_PATH 或传 -Dohos-ndk");
+        const native_menu = b.dependency("native_menu", .{
+            .target = target,
+            .optimize = optimize,
+            .@"ohos-ndk" = native_menu_ndk(b, ndk),
+        });
+        const ohos_lib = ohos_module(b, target, optimize, core_lib, native_menu, ndk);
         ohos_step.dependOn(&b.addInstallArtifact(ohos_lib, .{}).step);
         // HAP 工程从 entry/libs/arm64-v8a 收集原生库。
         const stage = b.addUpdateSourceFiles();
         stage.addCopyFileToSource(ohos_lib.getEmittedBin(), "ohos/entry/libs/arm64-v8a/libsniplite.so");
+        stage.addCopyFileToSource(native_menu.artifact("native_menu").getEmittedBin(), "ohos/entry/libs/arm64-v8a/libnative_menu.so");
         ohos_step.dependOn(&stage.step);
     } else {
         ohos_step.dependOn(&b.addFail("The ohos step needs a HarmonyOS target: pass -Dtarget=aarch64-linux-ohos").step);
@@ -211,6 +218,31 @@ fn ohos_ndk_dir(b: *std.Build) ?[]const u8 {
     return null;
 }
 
+// 原生菜单组件用到了 API 26 的 CustomDialog 接口；老 SDK 的头文件没有这个接口。
+// 主工程仍按自己的 NDK 构建，依赖包优先用命令行工具包里的 SDK。
+fn native_menu_ndk(b: *std.Build, fallback: []const u8) []const u8 {
+    if (has_custom_dialog_callback(b, fallback)) return fallback;
+    if (b.graph.environ_map.get("COMMAND_LINE_TOOL_PATH")) |toolkit| {
+        const candidate = b.fmt("{s}/sdk/default/openharmony/native", .{toolkit});
+        if (has_custom_dialog_callback(b, candidate)) {
+            std.log.warn("原生菜单依赖需要 OH_ArkUI_CustomDialog_OpenDialogWithCallback，改用 {s}", .{candidate});
+            return candidate;
+        }
+    }
+    @panic("原生菜单依赖缺少 OH_ArkUI_CustomDialog_OpenDialogWithCallback；请让 OHOS_NDK_HOME 或 -Dohos-ndk 指向带该接口的 SDK");
+}
+
+fn has_custom_dialog_callback(b: *std.Build, root: []const u8) bool {
+    const header = std.Io.Dir.cwd().readFileAlloc(
+        b.graph.io,
+        b.fmt("{s}/sysroot/usr/include/arkui/native_dialog.h", .{root}),
+        b.allocator,
+        .limited(256 * 1024),
+    ) catch return false;
+    defer b.allocator.free(header);
+    return std.mem.indexOf(u8, header, "OH_ArkUI_CustomDialog_OpenDialogWithCallback") != null;
+}
+
 // 方案第 7 节的平台库清单。链接时只声明，哪些进入 NEEDED 由实际引用的符号决定。
 const ohos_system_libraries = [_][]const u8{
     "ace_napi.z",         "ace_ndk.z",            "hilog_ndk.z",            "native_window",
@@ -234,9 +266,10 @@ fn ohos_module(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.Optimize,
     core_lib: *std.Build.Step.Compile,
+    native_menu: *std.Build.Dependency,
+    ndk: []const u8,
 ) *std.Build.Step.Compile {
     const is_release = optimize != .debug;
-    const ndk = ohos_ndk_dir(b) orelse @panic("鸿蒙目标需要 NDK：设置 OHOS_NDK_HOME、COMMAND_LINE_TOOL_PATH 或传 -Dohos-ndk");
     const module_mod = b.createModule(.{
         .root_source_file = b.path("src/platform/ohos/module.zig"),
         .target = target,
@@ -252,8 +285,10 @@ fn ohos_module(
         .optimize = optimize,
     });
     module_mod.addImport("sniplite_types", types_mod);
+    module_mod.addImport("native_menu_wrapper", native_menu.module("native_menu_wrapper"));
     module_mod.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/sysroot/usr/lib/aarch64-linux-ohos", .{ndk}) });
     for (ohos_system_libraries) |name| module_mod.linkSystemLibrary(name, .{ .use_pkg_config = .no, .search_strategy = .paths_first });
+    module_mod.linkLibrary(native_menu.artifact("native_menu"));
     const lib = b.addLibrary(.{
         .name = "sniplite",
         .linkage = .dynamic,

@@ -2210,6 +2210,35 @@ pub fn forgetFrames() void {
             layer.dirty = null;
         }
     }
+    if (gpu) |*g| {
+        _ = vkDeviceWaitIdle(g.device);
+        var released: usize = 0;
+        for (&layers) |*layer| {
+            if (layer.visible) continue;
+            if (layer.cpu_owned) {
+                if (layer.cpu) |old| gpa.free(old);
+                layer.cpu = null;
+                layer.cpu_owned = false;
+            }
+            if (layer.texture.image != 0) destroyTexture(g, &layer.texture);
+            layer.texture = .{};
+            layer.dirty = null;
+            layer.frame = .{};
+            layer.touched = false;
+            released += 1;
+        }
+        const staging_capacity = g.staging_capacity;
+        if (g.staging_buffer != 0) {
+            vkUnmapMemory(g.device, g.staging_memory);
+            vkDestroyBuffer(g.device, g.staging_buffer, null);
+            vkFreeMemory(g.device, g.staging_memory, null);
+            g.staging_buffer = 0;
+            g.staging_memory = 0;
+            g.staging_mapped = undefined;
+            g.staging_capacity = 0;
+        }
+        std.log.info("抓屏结束释放图层缓存：{d} 个隐藏图层，staging {d} 字节", .{ released, staging_capacity });
+    }
 }
 
 fn ensureStaging(g: *Gpu, bytes: usize) bool {

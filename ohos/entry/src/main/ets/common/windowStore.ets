@@ -338,6 +338,8 @@ interface WindowBuild {
   revealAbility?: boolean;
   // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
   afterShown?: (win: window.Window, windowId: number) => Promise<void>;
+  // 显示后取消焦点：长截图工具栏与预览条不抢被采集应用的前台焦点。
+  nonFocusable?: boolean;
   // 显示之后的角色专属提示。
   onShown?: (windowId: number) => void;
 }
@@ -413,6 +415,10 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     // 先让 native 收下 surface 并把首帧画好，再显示窗口：显示时第一帧已经就绪，不闪空白帧。
     const surfaceId: string = await awaitPageSurface(windowId);
     const ready: boolean = sniplite.windowReady(windowId);
+    if (build.nonFocusable === true) {
+      await created.setWindowFocusable(false);
+      hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 显示前取消焦点', windowId);
+    }
     if (!keepHidden) {
       if (build.revealAbility === true && opened.context !== null) {
         await opened.context.showAbility();
@@ -428,6 +434,10 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       const afterShown: ((win: window.Window, windowId: number) => Promise<void>) | undefined = build.afterShown;
       if (afterShown !== undefined) {
         await afterShown(created, windowId);
+      }
+      if (build.nonFocusable === true) {
+        await created.setWindowFocusable(false);
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 显示后取消焦点', windowId);
       }
       const onShown: ((windowId: number) => void) | undefined = build.onShown;
       if (onShown !== undefined) {
@@ -626,6 +636,7 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       revealAbility: startupHidden,
       keepHidden: hidden,
       hideWithMinimize: role === 'pin' && hidden && !startupHidden,
+      nonFocusable: role === 'long',
       open: async (): Promise<OpenedWindow> => {
         const ready: Promise<FloatReady> = awaitFloatWindow(requestId, what);
         try {
@@ -725,6 +736,10 @@ export function registerSettingsAbility(context: common.UIAbilityContext): void 
 }
 
 // SettingsAbility 的主窗口就绪时由 onWindowStageCreate 交上来。
+export function currentSettingsAbilityContext(): common.UIAbilityContext | null {
+  return settingsAbilityContext;
+}
+
 export function settingsWindowReady(win: window.Window): void {
   const waiter: SettingsWaiter | null = settingsWaiter;
   if (waiter === null) {

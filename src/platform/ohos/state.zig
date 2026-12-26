@@ -65,6 +65,7 @@ pub extern "c" fn napi_get_cb_info(env: napi_env, info: napi_callback_info, argc
 pub extern "c" fn napi_typeof(env: napi_env, value: napi_value, result: *c_int) napi_status;
 pub extern "c" fn napi_get_value_string_utf8(env: napi_env, value: napi_value, buffer: ?[*]u8, size: usize, copied: *usize) napi_status;
 pub extern "c" fn napi_get_value_uint32(env: napi_env, value: napi_value, result: *u32) napi_status;
+pub extern "c" fn napi_get_value_double(env: napi_env, value: napi_value, result: *f64) napi_status;
 pub extern "c" fn napi_get_value_bool(env: napi_env, value: napi_value, result: *bool) napi_status;
 pub extern "c" fn napi_create_string_utf8(env: napi_env, utf8: [*]const u8, length: usize, result: *napi_value) napi_status;
 pub extern "c" fn napi_create_uint32(env: napi_env, value: u32, result: *napi_value) napi_status;

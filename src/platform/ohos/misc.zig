@@ -72,7 +72,7 @@ pub fn nudgeCursor(_: ?*anyopaque, display_index: i32, dx: i32, dy: i32) callcon
     if (ret == 0) return;
     if (ret == input_inject.input_permission_denied and !nudge_denied_warned) {
         nudge_denied_warned = true;
-        std.log.err("指针微调：没有 CONTROL_DEVICE 权限，系统拒绝了指针注入（返回 201）", .{});
+        std.log.err("指针微调：系统拒绝了指针注入（返回 201）", .{});
         return;
     }
     std.log.err("指针微调：注入指针移动到 ({d},{d}) 失败，返回 {d}", .{ x, y, ret });

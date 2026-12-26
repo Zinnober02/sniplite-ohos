@@ -9,6 +9,16 @@ page_hotkeys	Hotkeys	快捷键	快速鍵	ホットキー	단축키	Raccourcis	Ta
 page_permissions	Permissions	系统权限	系統權限	権限	권한	Accès	Zugriff	Permisos
 page_update	Update	更新	更新	更新	업데이트	Mise à jour	Update	Actualización
 page_about	About	关于	關於	情報	정보	À propos	Info	Acerca de
+perm_screen	Screen Recording	屏幕录制	螢幕錄製	画面収録	화면 기록	Enregistrement de l’écran	Bildschirmaufnahme	Grabación de pantalla
+perm_screen_desc	Required for screenshots, color picking, scrolling capture and recording.	截图、取色、滚动截图和录屏需要此权限。	必要。用於截圖、取色、捲動截圖及錄影。	必須。スクリーンショット、色の取得、スクロールキャプチャ、画面収録に使用します。	필수. 캡처, 색상 추출, 스크롤 캡처, 화면 녹화에 사용합니다.	Requis pour les captures, la pipette, le défilement et l’enregistrement.	Für Screenshots, Pipette, Scrollaufnahmen und Videos erforderlich.	Necesario para capturas, cuentagotas, capturas largas y grabaciones.
+perm_clipboard	Clipboard	剪贴板	剪貼簿	クリップボード	클립보드	Presse-papiers	Zwischenablage	Portapapeles
+perm_clipboard_desc	Used when reading clipboard images and text.	读取剪贴板图片和文字时需要此权限。	讀取剪貼簿圖片和文字時需要此權限。	クリップボードの画像とテキストを読み取るために使用します。	클립보드 이미지와 텍스트를 읽을 때 사용합니다.	Utilisé pour lire les images et le texte du presse-papiers.	Wird zum Lesen von Bildern und Text aus der Zwischenablage verwendet.	Se usa para leer imágenes y texto del portapapeles.
+perm_injection	Input Injection	输入注入	輸入注入	入力注入	입력 주입	Injection d’entrée	Eingabeinjektion	Inyección de entrada
+perm_injection_desc	Optional for automatic scrolling in scrolling capture.	长截图自动滚动需要此授权。	長截圖自動捲動需要此授權。	スクロールキャプチャの自動スクロールに使用します。	스크롤 캡처 자동 스크롤에 사용합니다.	Facultatif pour le défilement automatique des captures défilantes.	Optional für automatisches Scrollen bei Scrollaufnahmen.	Opcional para el desplazamiento automático en capturas largas.
+perm_allowed	Allowed	已授权	已授權	許可済み	허용됨	Autorisé	Erlaubt	Permitido
+perm_inactive	Inactive	未授权	未授權	未有効	비활성	Inactif	Inaktiv	Inactivo
+perm_allow	Allow…	前往授权…	前往授權…	許可…	허용…	Autoriser…	Erlauben…	Permitir…
+perm_manage	Manage…	管理…	管理…	管理…	관리…	Gérer…	Verwalten…	Gestionar…
 pref_language	Language	界面语言	介面語言	言語	언어	Langue	Sprache	Idioma
 pref_theme	Theme	外观主题	外觀主題	テーマ	테마	Thème	Design	Tema
 pref_auto_copy	Double-click to copy selection	双击选区自动复制到剪贴板	雙擊選取區域自動複製到剪貼簿	ダブルクリックで選択範囲をコピー	두 번 클릭해 선택 영역 복사	Double-cliquer pour copier la sélection	Auswahl mit Doppelklick kopieren	Doble clic para copiar la selección

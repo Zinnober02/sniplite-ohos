@@ -73,6 +73,13 @@ fn readU32(env: state.napi_env, value: state.napi_value) ?u32 {
     return out;
 }
 
+fn readF32(env: state.napi_env, value: state.napi_value) ?f32 {
+    if (kindOf(env, value) != state.napi_number) return null;
+    var out: f64 = 0.0;
+    if (state.napi_get_value_double(env, value, &out) != state.napi_ok) return null;
+    return @floatCast(out);
+}
+
 // 物理像素坐标：非负整数，且不超过 i32 上限。
 fn readCoord(env: state.napi_env, value: state.napi_value) ?i32 {
     const n = readU32(env, value) orelse return null;
@@ -240,15 +247,14 @@ fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv
     return booleanValue(env, platform.textInput(text, composing));
 }
 
-// pinCommand(windowId, command)：贴图窗的菜单与快捷键命令。command 取值见
-// docs/ohos-napi-contract.md 第 2 节：1 复制、2 另存为、3 编辑、4 识别文字、
-// 5 原始尺寸、6 默认置顶、7 置顶、8 关闭、9 关闭全部、10 打开设置、20..23 旋转与翻转。
-fn exportPinCommand(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
-    const args = readArgs(env, info) orelse return throwError(env, "pinCommand", "读取参数失败");
-    if (args.count != 2) return throwError(env, "pinCommand", "参数为 (windowId, command)");
-    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "pinCommand", "windowId 必须是非负整数");
-    const command = readU32(env, args.values[1]) orelse return throwError(env, "pinCommand", "command 必须是非负整数");
-    return booleanValue(env, platform.pinCommand(window_id, command));
+// showPinMenu(windowId, x, y)：在贴图窗内显示原生菜单，x/y 是窗口内的 vp 坐标。
+fn exportShowPinMenu(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "showPinMenu", "读取参数失败");
+    if (args.count != 3) return throwError(env, "showPinMenu", "参数为 (windowId, x, y)");
+    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "showPinMenu", "windowId 必须是非负整数");
+    const x = readF32(env, args.values[1]) orelse return throwError(env, "showPinMenu", "x 必须是数字");
+    const y = readF32(env, args.values[2]) orelse return throwError(env, "showPinMenu", "y 必须是数字");
+    return booleanValue(env, platform.showPinMenu(window_id, x, y));
 }
 
 // translate(text[, language])：把英文标签换成核心 i18n 的译文，返回字符串（不返回 boolean）。
@@ -369,7 +375,7 @@ const export_table = [_]state.napi_property_descriptor{
     method("hotkey", exportHotkey),
     method("action", exportAction),
     method("textInput", exportTextInput),
-    method("pinCommand", exportPinCommand),
+    method("showPinMenu", exportShowPinMenu),
     method("translate", exportTranslate),
     method("setSystem", exportSetSystem),
     method("openSettingsPage", exportOpenSettingsPage),

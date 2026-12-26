@@ -343,14 +343,24 @@ fn autoState() i32 {
 fn syncBar() bool {
     if (!coreStitcherAlive()) return false;
     _ = snip_core_stitch_bar(&ui.bar, -1, -1, null);
-    // 与 Windows、macOS 相同：拼接失配或达到尺寸上限后不再自动滚动。
-    if ((ui.bar.lost or ui.bar.full) and longshot.autoScroll()) {
+    // 达到尺寸上限后不再自动滚动；瞬态失配交给滚动无新增内容的计数处理。
+    if (ui.bar.full and longshot.autoScroll()) {
         longshot.setAutoScroll(false);
         ui.auto_stopped = false;
         std.log.info("长截图停止自动滚动：lost={} full={}", .{ ui.bar.lost, ui.bar.full });
     }
     ui.bar.automatic = autoState();
     return true;
+}
+
+// 引擎在注入前读取：达到上限或已经注入过且失配时停止；上一帧仍是混合边缘时跳过本次。
+pub fn autoStepBlocked(injected: bool) bool {
+    _ = injected;
+    return ui.bar.full;
+}
+
+pub fn autoStepSkipped() bool {
+    return ui.bar.partial;
 }
 
 fn samePaint(a: LongBar, b: LongBar) bool {
@@ -686,6 +696,7 @@ fn onInjectionDenied(_: ?*anyopaque) void {
     if (!ui.active) return;
     ui.injection_denied = true;
     std.log.warn("长截图滚轮注入不可用，状态区不再提供自动滚动", .{});
+    notify("error", tr(snip_core_translate("Automatic scrolling needs input injection authorization in Settings > Permissions")));
     refresh();
 }
 

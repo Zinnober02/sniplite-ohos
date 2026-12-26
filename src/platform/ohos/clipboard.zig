@@ -42,8 +42,8 @@ extern "c" fn OH_UdsPlainText_GetContent(plain_text: ?*UdsPlainText) ?[*:0]const
 extern "c" fn OH_UdsPixelMap_Create() ?*UdsPixelMap;
 extern "c" fn OH_UdsPixelMap_Destroy(pixel_map: ?*UdsPixelMap) void;
 extern "c" fn OH_UdsPixelMap_SetPixelMap(pixel_map: ?*UdsPixelMap, pixelmap: ?*PixelmapNative) c_int;
-// SDK 头文件把它声明成 OH_PixelmapNative*，实际是输出参数：把内部 pixelmap 指针写进调用方给的地址。
-extern "c" fn OH_UdsPixelMap_GetPixelMap(pixel_map: ?*UdsPixelMap, pixelmap: *anyopaque) void;
+// 第二参数是调用方提供的 OH_PixelmapNative 输出对象，函数把内部 PixelMap 写进这个对象。
+extern "c" fn OH_UdsPixelMap_GetPixelMap(pixel_map: ?*UdsPixelMap, pixelmap: *PixelmapNative) void;
 extern "c" fn OH_PixelmapInitializationOptions_Create(options: *?*PixelmapOptions) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_SetWidth(options: ?*PixelmapOptions, width: u32) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_SetHeight(options: ?*PixelmapOptions, height: u32) c_int;
@@ -51,6 +51,7 @@ extern "c" fn OH_PixelmapInitializationOptions_SetPixelFormat(options: ?*Pixelma
 extern "c" fn OH_PixelmapInitializationOptions_SetAlphaType(options: ?*PixelmapOptions, alpha_type: i32) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_Release(options: ?*PixelmapOptions) c_int;
 extern "c" fn OH_PixelmapNative_CreatePixelmap(data: [*]u8, data_len: usize, options: ?*PixelmapOptions, pixelmap: *?*PixelmapNative) c_int;
+extern "c" fn OH_PixelmapNative_CreateEmptyPixelmap(options: ?*PixelmapOptions, pixelmap: *?*PixelmapNative) c_int;
 extern "c" fn OH_PixelmapNative_Destroy(pixelmap: *?*PixelmapNative) c_int;
 
 const udmf_ok: c_int = 0;
@@ -287,14 +288,29 @@ pub fn readImage() ?state.ClipboardImage {
         };
         defer OH_UdsPixelMap_Destroy(uds);
         if (OH_UdmfRecord_GetPixelMap(record, uds) != udmf_ok) continue;
-        var pixelmap: ?*PixelmapNative = null;
-        OH_UdsPixelMap_GetPixelMap(uds, @ptrCast(&pixelmap));
-        const native = pixelmap orelse {
-            std.log.err("OH_UdsPixelMap_GetPixelMap 没有返回 PixelMap", .{});
+        var options: ?*PixelmapOptions = null;
+        if (OH_PixelmapInitializationOptions_Create(&options) != 0 or options == null) {
+            std.log.err("创建 PixelMap 输出选项失败", .{});
             return null;
-        };
-        // pixelmap 归 UDS 所有，等读完再随 UDS 一起销毁。
-        return readPixelmap(native);
+        }
+        defer _ = OH_PixelmapInitializationOptions_Release(options);
+        if (OH_PixelmapInitializationOptions_SetWidth(options, 1) != 0 or
+            OH_PixelmapInitializationOptions_SetHeight(options, 1) != 0 or
+            OH_PixelmapInitializationOptions_SetPixelFormat(options, pixel_format_bgra_8888) != 0 or
+            OH_PixelmapInitializationOptions_SetAlphaType(options, pixel_alpha_premul) != 0)
+        {
+            std.log.err("设置 PixelMap 输出选项失败", .{});
+            return null;
+        }
+        var pixelmap: ?*PixelmapNative = null;
+        const code = OH_PixelmapNative_CreateEmptyPixelmap(options, &pixelmap);
+        if (code != 0 or pixelmap == null) {
+            std.log.err("OH_PixelmapNative_CreateEmptyPixelmap 失败: {d}", .{code});
+            return null;
+        }
+        defer destroyPixelmap(pixelmap);
+        OH_UdsPixelMap_GetPixelMap(uds, pixelmap.?);
+        return readPixelmap(pixelmap.?);
     }
     std.log.info("剪贴板数据里没有 pixelMap 记录（共 {d} 条）", .{record_count});
     return null;
