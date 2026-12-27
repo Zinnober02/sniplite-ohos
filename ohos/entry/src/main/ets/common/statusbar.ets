@@ -60,6 +60,13 @@ const TRAY_MENU_SETTLE_MS: number = 100;
 
 const TRAY_TITLE: string = '拾影';
 
+// 录制中追加到托盘菜单的项：menuCode 由 rightMenuClick 交回，不走 TRAY_ACTIONS。
+const RECORD_PAUSE_CODE: string = 'record_pause';
+const RECORD_STOP_CODE: string = 'record_stop';
+// 与核心的 snip_core_record_status 取值一致：2 可继续，3 仅可停止。
+const RECORD_CAN_RESUME: number = 2;
+const RECORD_STOP_ONLY: number = 3;
+
 let trayAdded: boolean = false;
 let lastTooltip: string = '';
 
@@ -116,6 +123,14 @@ function onRightMenuClick(eventData: emitter.EventData): void {
     return;
   }
   const code: string = raw as string;
+  if (code === RECORD_PAUSE_CODE || code === RECORD_STOP_CODE) {
+    const stop: boolean = code === RECORD_STOP_CODE;
+    hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单 %{public}s 延迟 %{public}dms 处理（等菜单收起）', code, TRAY_MENU_SETTLE_MS);
+    setTimeout((): void => {
+      performRecordCommand(stop);
+    }, TRAY_MENU_SETTLE_MS);
+    return;
+  }
   const action: TrayAction | null = actionOfMenuCode(code);
   if (action === null) {
     hilog.error(LOG_DOMAIN, LOG_TAG, '状态栏右键菜单出现不认识的项：%{public}s', code);
@@ -143,23 +158,46 @@ async function loadIcons(context: common.UIAbilityContext): Promise<statusBarMan
   }
 }
 
-// 右键菜单：每项只在应用内触发事件（notifyOnly）。
+// 菜单项：只在应用内触发事件（notifyOnly）；系统仍会启动这个 Ability，入口指向立即退出的 TrayMenuAbility。
+function trayMenuItem(code: string, title: string): statusBarManager.StatusBarMenuItem {
+  const menuAction: statusBarManager.StatusBarMenuAction = {
+    abilityName: 'TrayMenuAbility',
+    moduleName: 'entry',
+    notifyOnly: true,
+  };
+  const item: statusBarManager.StatusBarMenuItem = {
+    title: title,
+    menuCode: code,
+    menuAction: menuAction,
+  };
+  return item;
+}
+
+// 托盘录制命令：暂停/继续按当前状态走，停止结束录制；失败时按当前状态重建菜单。
+function performRecordCommand(stop: boolean): void {
+  const sent: boolean = sniplite.recordCommand(stop);
+  if (!sent) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '状态栏菜单录制命令（stop=%{public}s）没有执行', stop ? 'true' : 'false');
+    refreshTrayMenu();
+    return;
+  }
+  hilog.info(LOG_DOMAIN, LOG_TAG, '状态栏菜单录制命令已派发（stop=%{public}s）', stop ? 'true' : 'false');
+}
+
+// 右键菜单：基础项之后，录制中追加暂停/继续与停止。
 function menuGroups(): statusBarManager.StatusBarGroupMenu[] {
   const items: statusBarManager.StatusBarMenuItem[] = [];
   for (let index = 0; index < TRAY_ACTIONS.length; index++) {
     const action: TrayAction = TRAY_ACTIONS[index];
-    // notifyOnly 只收 rightMenuClick 事件；系统仍会启动这个 Ability，入口指向立即退出的 TrayMenuAbility。
-    const menuAction: statusBarManager.StatusBarMenuAction = {
-      abilityName: 'TrayMenuAbility',
-      moduleName: 'entry',
-      notifyOnly: true,
-    };
-    const item: statusBarManager.StatusBarMenuItem = {
-      title: trayActionTitle(action),
-      menuCode: action.code,
-      menuAction: menuAction,
-    };
-    items.push(item);
+    items.push(trayMenuItem(action.code, trayActionTitle(action)));
+  }
+  const recordState: number = sniplite.recordState();
+  if (recordState > 0) {
+    if (recordState !== RECORD_STOP_ONLY) {
+      const pauseKey: string = recordState === RECORD_CAN_RESUME ? 'Resume Recording' : 'Pause Recording';
+      items.push(trayMenuItem(RECORD_PAUSE_CODE, label(pauseKey)));
+    }
+    items.push(trayMenuItem(RECORD_STOP_CODE, label('Stop Recording')));
   }
   const groups: statusBarManager.StatusBarGroupMenu[] = [items];
   return groups;

@@ -154,7 +154,7 @@ fn forgetUIContext(window_id: u32) void {
     }
 }
 
-const ActionKind = enum(u8) { text, delete_backward, delete_forward, enter, move_cursor };
+const ActionKind = enum(u8) { text, delete_backward, delete_forward, enter, move_cursor, set_selection };
 
 const Action = struct {
     next: ?*Action = null,
@@ -162,6 +162,8 @@ const Action = struct {
     text: ?[]u8 = null,
     count: i32 = 0,
     direction: c_int = 0,
+    start: i32 = 0,
+    end: i32 = 0,
     generation: u64 = 0,
 };
 
@@ -178,6 +180,9 @@ pub const Deliver = struct {
 };
 
 pub var deliver: Deliver = .{};
+
+// 字段编辑器按 UTF-16 下标接收输入法设置的选区；覆盖窗文字标注不注册它。
+pub var selection_handler: ?*const fn (window_id: u32, start: i32, end: i32) void = null;
 
 fn deliverText(utf8: []const u8) void {
     if (utf8.len == 0) return;
@@ -386,7 +391,10 @@ fn onMoveCursor(_: ?*TextEditorProxy, direction: c_int) callconv(.c) void {
     enqueue(.{ .kind = .move_cursor, .direction = direction, .generation = generation.load(.seq_cst) });
 }
 
-fn onSetSelection(_: ?*TextEditorProxy, _: i32, _: i32) callconv(.c) void {}
+fn onSetSelection(_: ?*TextEditorProxy, start: i32, end: i32) callconv(.c) void {
+    noteImeResponded();
+    enqueue(.{ .kind = .set_selection, .start = start, .end = end, .generation = generation.load(.seq_cst) });
+}
 
 fn onExtendAction(_: ?*TextEditorProxy, _: c_int) callconv(.c) void {}
 
@@ -510,9 +518,13 @@ fn applyAction(action: *const Action) void {
             var i: i32 = 0;
             while (i < action.count) : (i += 1) deliverKey(.backspace, 0x08);
         },
-        .delete_forward => deliverKey(.delete, 0x2E),
+        .delete_forward => {
+            var i: i32 = 0;
+            while (i < action.count) : (i += 1) deliverKey(.delete, 0x2E);
+        },
         .enter => deliverKey(.enter, 0x0D),
         .move_cursor => deliverDirection(action.direction),
+        .set_selection => if (selection_handler) |handler| handler(session.owner, action.start, action.end),
     }
 }
 

@@ -1268,7 +1268,7 @@ pub const LongBar = extern struct {
         return std.fmt.bufPrint(buf, "{d} × {d}", .{ width, b.rows }) catch "";
     }
 
-    pub fn layout(b: *LongBar, x: i32, y: i32, pixels: ?[*]u32, platform: *const types.Platform, dark: bool, lang: u32, ocr: bool, width: i32, height: i32) i32 {
+    pub fn layout(b: *LongBar, x: i32, y: i32, pixels: ?[*]u32, platform: *const types.Platform, dark: bool, lang: u32, ocr: bool, width: i32, height: i32, border: bool) i32 {
         const scale = b.scale;
         const side = px(30, scale);
         const pad = px(4, scale);
@@ -1280,6 +1280,12 @@ pub const LongBar = extern struct {
         const status = box(pad, pad, left - pad, side);
         const pal = UiPalette.from_theme(dark);
         const surf = if (pixels) |out| surface(out[0..@intCast(b.width * b.height)], box(0, 0, b.width, b.height), pal) else null;
+        if (surf) |s| if (!border) {
+            draw.fill_rect(&s, box(0, 0, b.width, 1), pal.bg);
+            draw.fill_rect(&s, box(0, b.height - 1, b.width, b.height), pal.bg);
+            draw.fill_rect(&s, box(0, 0, 1, b.height), pal.bg);
+            draw.fill_rect(&s, box(b.width - 1, 0, b.width, b.height), pal.bg);
+        };
         const automatic = b.automatic != 0 and !b.lost and !b.full;
         if (automatic and status.contains(x, y)) return @backingInt(Control.auto);
         const face = Button{ .inset = if (surf != null) px(2, scale) else 0 };

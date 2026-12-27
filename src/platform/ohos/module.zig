@@ -12,12 +12,16 @@ const state = @import("state.zig");
 const platform = @import("platform.zig");
 const longshot = @import("longshot.zig");
 const record = @import("record.zig");
+const pins = @import("pins.zig");
 
 // 与 ArkTS 侧 import 的库名一致：libsniplite.so 的模块名是 sniplite。
 const module_name: [*:0]const u8 = "sniplite";
 
 // 整个平台的日志都交给 hilog。
 pub const std_options: std.Options = .{ .logFn = state.logFn };
+
+// 等待识别的图像以 ArrayBuffer 交给 ArkTS（js_native_api.h）。
+extern "c" fn napi_create_arraybuffer(env: state.napi_env, byte_length: usize, data: *?*anyopaque, result: *state.napi_value) state.napi_status;
 
 const ArgList = struct {
     values: [8]state.napi_value = @splat(null),
@@ -247,16 +251,6 @@ fn exportTextInput(env: state.napi_env, info: state.napi_callback_info) callconv
     return booleanValue(env, platform.textInput(text, composing));
 }
 
-// showPinMenu(windowId, x, y)：在贴图窗内显示原生菜单，x/y 是窗口内的 vp 坐标。
-fn exportShowPinMenu(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
-    const args = readArgs(env, info) orelse return throwError(env, "showPinMenu", "读取参数失败");
-    if (args.count != 3) return throwError(env, "showPinMenu", "参数为 (windowId, x, y)");
-    const window_id = readU32(env, args.values[0]) orelse return throwError(env, "showPinMenu", "windowId 必须是非负整数");
-    const x = readF32(env, args.values[1]) orelse return throwError(env, "showPinMenu", "x 必须是数字");
-    const y = readF32(env, args.values[2]) orelse return throwError(env, "showPinMenu", "y 必须是数字");
-    return booleanValue(env, platform.showPinMenu(window_id, x, y));
-}
-
 // translate(text[, language])：把英文标签换成核心 i18n 的译文，返回字符串（不返回 boolean）。
 // language 省略或为 0 时用核心当前语言（拾影.ini 的设置）；否则是 config.Language 的编号。
 fn exportTranslate(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
@@ -348,6 +342,45 @@ fn exportStartupCapture(env: state.napi_env, info: state.napi_callback_info) cal
     return booleanValue(env, platform.startupCapture());
 }
 
+// recordState()：录制状态，0 无会话、-1 忙、1 可暂停、2 可继续、3 仅可停止。
+fn exportRecordState(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "recordState", "读取参数失败");
+    if (args.count != 0) return throwError(env, "recordState", "参数为空");
+    var out: state.napi_value = null;
+    if (state.napi_create_int32(env, platform.recordState(), &out) != state.napi_ok) {
+        return throwError(env, "recordState", "创建返回数字失败");
+    }
+    return out;
+}
+
+// recordCommand(stop)：托盘菜单的暂停/继续与停止入口，stop 为真结束录制。
+fn exportRecordCommand(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "recordCommand", "读取参数失败");
+    if (args.count != 1) return throwError(env, "recordCommand", "参数为 (stop)");
+    const stop = readBool(env, args.values[0]) orelse return throwError(env, "recordCommand", "stop 必须是布尔值");
+    return booleanValue(env, platform.recordCommand(stop));
+}
+
+// ocrPixels(token)：把等待识别的一张图像交给 ArkTS，返回 RGBA_8888 的 ArrayBuffer。
+// token 来自 native 发出的 ocr op；图像由 native 侧分配，这里复制进 ArrayBuffer 后释放。
+fn exportOcrPixels(env: state.napi_env, info: state.napi_callback_info) callconv(.c) state.napi_value {
+    const args = readArgs(env, info) orelse return throwError(env, "ocrPixels", "读取参数失败");
+    if (args.count != 1) return throwError(env, "ocrPixels", "参数为 (token)");
+    const token = readU32(env, args.values[0]) orelse return throwError(env, "ocrPixels", "token 必须是非负整数");
+    const pixels = pins.takeOcrImage(token) orelse return throwError(env, "ocrPixels", "没有等待识别的图像");
+    defer std.heap.c_allocator.free(pixels);
+    var data: ?*anyopaque = null;
+    var buffer: state.napi_value = null;
+    if (napi_create_arraybuffer(env, pixels.len, &data, &buffer) != state.napi_ok) {
+        return throwError(env, "ocrPixels", "创建 ArrayBuffer 失败");
+    }
+    if (pixels.len > 0) {
+        const dest: [*]u8 = @ptrCast(data orelse return throwError(env, "ocrPixels", "ArrayBuffer 没有数据区"));
+        @memcpy(dest[0..pixels.len], pixels);
+    }
+    return buffer;
+}
+
 // ---- 模块注册 -------------------------------------------------------------
 
 fn method(comptime name: [*:0]const u8, comptime callback: state.napi_callback) state.napi_property_descriptor {
@@ -375,12 +408,14 @@ const export_table = [_]state.napi_property_descriptor{
     method("hotkey", exportHotkey),
     method("action", exportAction),
     method("textInput", exportTextInput),
-    method("showPinMenu", exportShowPinMenu),
     method("translate", exportTranslate),
     method("setSystem", exportSetSystem),
     method("openSettingsPage", exportOpenSettingsPage),
     method("pinsHidden", exportPinsHidden),
     method("startupCapture", exportStartupCapture),
+    method("recordState", exportRecordState),
+    method("recordCommand", exportRecordCommand),
+    method("ocrPixels", exportOcrPixels),
     method("hostResult", exportHostResult),
     method("recordProbe", exportRecordProbe),
     method("longProbe", exportLongProbe),

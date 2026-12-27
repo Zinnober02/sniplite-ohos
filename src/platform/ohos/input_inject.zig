@@ -1,7 +1,7 @@
 //
 // input_inject.zig
 //
-// OH_Input 指针与滚轮注入的公共声明。
+// OH_Input 指针、滚轮与触摸滑动注入的公共声明。
 //
 
 const std = @import("std");
@@ -130,7 +130,12 @@ pub fn swipe(display_id: i32, x: i32, from_y: i32, to_y: i32, now_us: i64) i32 {
         OH_Input_SetTouchEventDisplayY(event, y);
         OH_Input_SetTouchEventActionTime(event, now_us + @as(i64, i) * 50_000);
         ret = OH_Input_InjectTouchEvent(event);
-        if (ret != 0) return ret;
+        if (ret != 0) {
+            OH_Input_SetTouchEventAction(event, touch_up);
+            OH_Input_SetTouchEventActionTime(event, now_us + @as(i64, i) * 50_000);
+            _ = OH_Input_InjectTouchEvent(event);
+            return ret;
+        }
         state.sleepMs(50);
     }
     state.sleepMs(200);

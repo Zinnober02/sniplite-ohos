@@ -811,7 +811,7 @@ pub export fn snip_core_stitch_detach() callconv(.c) void {
 }
 
 // Keep geometry and hit testing identical across native long capture panels.
-pub export fn snip_core_stitch_bar(bar: *toolbar.LongBar, x: i32, y: i32, pixels: ?[*]u32) callconv(.c) i32 {
+fn stitchBarLayout(bar: *toolbar.LongBar, x: i32, y: i32, pixels: ?[*]u32, border: bool) i32 {
     const state = &(core_state orelse return 0);
     const st = &(state.active_stitcher orelse return 0);
     bar.rows = @intCast(st.total_rows());
@@ -821,7 +821,15 @@ pub export fn snip_core_stitch_bar(bar: *toolbar.LongBar, x: i32, y: i32, pixels
     bar.paint_revision = st.paint_revision;
     bar.partial = st.partial;
     const ocr = state.session.has_ocr();
-    return bar.layout(x, y, pixels, &state.platform, state.cfg.is_dark(), snip_core_language(), ocr, @intCast(st.width), @intCast(st.height));
+    return bar.layout(x, y, pixels, &state.platform, state.cfg.is_dark(), snip_core_language(), ocr, @intCast(st.width), @intCast(st.height), border);
+}
+
+pub export fn snip_core_stitch_bar(bar: *toolbar.LongBar, x: i32, y: i32, pixels: ?[*]u32) callconv(.c) i32 {
+    return stitchBarLayout(bar, x, y, pixels, true);
+}
+
+pub export fn snip_core_stitch_bar_no_border(bar: *toolbar.LongBar, x: i32, y: i32, pixels: ?[*]u32) callconv(.c) i32 {
+    return stitchBarLayout(bar, x, y, pixels, false);
 }
 
 // Keep room for the controls and scale just the preview. The original rows
@@ -1259,7 +1267,12 @@ pub export fn snip_core_record_size(bar: *const record.Bar, scale: f32) callconv
 
 pub export fn snip_core_record_bar(bar: *const record.Bar, scale: f32, x: i32, y: i32, pixels: ?[*]u32) callconv(.c) i32 {
     const state = &(core_state orelse return 0);
-    return record_view.layout(bar, scale, x, y, pixels, &state.platform, &state.cfg, state.prefs.click_effects_available, null);
+    return record_view.layout(bar, scale, x, y, pixels, &state.platform, &state.cfg, state.prefs.click_effects_available, null, true);
+}
+
+pub export fn snip_core_record_bar_no_border(bar: *const record.Bar, scale: f32, x: i32, y: i32, pixels: ?[*]u32) callconv(.c) i32 {
+    const state = &(core_state orelse return 0);
+    return record_view.layout(bar, scale, x, y, pixels, &state.platform, &state.cfg, state.prefs.click_effects_available, null, false);
 }
 
 pub export fn snip_core_record_pointer(bar: *record.Bar, kind: types.PointerKind, hit: i32) callconv(.c) record.PointerResult {
@@ -1317,7 +1330,7 @@ pub export fn snip_core_record_status(bar: *const record.Bar) callconv(.c) i32 {
 pub export fn snip_core_record_hint(bar: *const record.Bar, scale: f32, shortcut: bool, center: *i32) callconv(.c) ?[*:0]const u8 {
     const state = &(core_state orelse return null);
     var hint = record_view.Hint{ .shortcut = shortcut };
-    _ = record_view.layout(bar, scale, -1, -1, null, &state.platform, &state.cfg, state.prefs.click_effects_available, &hint);
+    _ = record_view.layout(bar, scale, -1, -1, null, &state.platform, &state.cfg, state.prefs.click_effects_available, &hint, true);
     center.* = hint.center;
     return hint.text;
 }

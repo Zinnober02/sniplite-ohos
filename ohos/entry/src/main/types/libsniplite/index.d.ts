@@ -25,7 +25,7 @@ export const stop: () => boolean;
 
 /**
  * 页面交出一个 surfaceId 与所属窗口；surfaceId 由 ArkTS 起（同一窗口内唯一，形如 w<windowId>），
- * kind 为 main / overlay / pin / settings / record / long / confirm / color（与 createWindow 的 role 相同）。
+ * kind 为 main / overlay / pin / settings / record / long / guide / confirm / color（与 createWindow 的 role 相同）。
  * surface 本身由 native 建的节点经 SurfaceHolder 拿到，这里只登记元数据。
  */
 export const attachSurface: (surfaceId: string, windowId: number, displayId: number, kind: string) => boolean;
@@ -56,9 +56,6 @@ export const action: (command: number) => boolean;
 /** 输入法文本；composing 为真表示预编辑（未提交）文本。 */
 export const textInput: (text: string, composing: boolean) => boolean;
 
-/** 在贴图窗口内显示原生菜单，x/y 是窗口内的 vp 坐标。 */
-export const showPinMenu: (windowId: number, x: number, y: number) => boolean;
-
 /**
  * 标签翻译：传入核心 i18n 原生标签表里的英文原文，返回译文（不返回 boolean）。
  * language 省略或为 0 时用核心当前语言（拾影.ini 的设置）；否则是 core/config.zig 的
@@ -84,6 +81,24 @@ export const openSettingsPage: (page: number) => boolean;
 
 /** 贴图是否全部收起（托盘「显示/隐藏所有贴图」标题用）。 */
 export const pinsHidden: () => boolean;
+
+/**
+ * 录制状态：0 无会话，-1 忙（含保存对话框），1 可暂停，2 可继续，3 仅可停止。
+ * 托盘菜单按它在录制中追加暂停/继续与停止项。
+ */
+export const recordState: () => number;
+
+/**
+ * 托盘菜单的录制入口：stop 为真结束录制，否则按当前状态暂停或继续。
+ * 没有进行中的录制会话或当前状态不接受该操作时返回 false 并写 hilog。
+ */
+export const recordCommand: (stop: boolean) => boolean;
+
+/**
+ * 取出一次 OCR 请求的图像（RGBA_8888，行距等于宽度），返回 ArrayBuffer。
+ * token 来自 native 发出的 ocr op 的 json；没有等待中的图像时抛异常。
+ */
+export const ocrPixels: (token: number) => ArrayBuffer;
 
 /** 回复一个异步 op；id 未知或为 0 时返回 false。 */
 export const hostResult: (id: number, ok: boolean, json: string) => boolean;

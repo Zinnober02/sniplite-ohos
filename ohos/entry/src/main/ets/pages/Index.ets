@@ -5,6 +5,7 @@ import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import {
   clearActionSink,
+  clearWindowUiContext,
   forgetMainWindow,
   hasUiContext,
   mainWindowOrNull,
@@ -12,6 +13,7 @@ import {
   setActionSink,
   setMainWindow,
   setUiContext,
+  setWindowUiContext,
   uiContext,
 } from '../common/appState';
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
@@ -90,6 +92,7 @@ struct Index {
       setMainWindow(mainWindow);
       this.windowId = entry.windowId;
       this.displayId = entry.displayId;
+      setWindowUiContext(this.windowId, this.getUIContext());
       hilog.info(LOG_DOMAIN, LOG_TAG, '主窗口 %{public}d 在屏幕 %{public}d 上', this.windowId, this.displayId);
     }).catch((error: Object): void => {
       hilog.error(LOG_DOMAIN, LOG_TAG, '取主窗口失败：%{public}s', describeError(error));
@@ -229,6 +232,7 @@ struct Index {
       hilog.info(LOG_DOMAIN, LOG_TAG, 'sniplite.stop → %{public}s', stopped ? 'true' : 'false');
     }
     if (this.windowId !== 0) {
+      clearWindowUiContext(this.windowId);
       forgetWindow(this.windowId);
     }
     clearMainWindow();

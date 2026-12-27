@@ -16,6 +16,7 @@ fn tr(english: [*:0]const u8) []const u8 {
 }
 const ui_thread = @import("ui_thread.zig");
 const record = @import("record.zig");
+const guide = @import("guide.zig");
 
 // ---- 核心导出的 C ABI ------------------------------------------------------
 
@@ -63,6 +64,7 @@ const PointerResult = extern struct {
 extern "c" fn snip_core_record_init(bar: *RecordBar, as_gif: bool) void;
 extern "c" fn snip_core_record_size(bar: *const RecordBar, scale: f32) types.Size;
 extern "c" fn snip_core_record_bar(bar: *const RecordBar, scale: f32, x: i32, y: i32, pixels: ?[*]u32) i32;
+extern "c" fn snip_core_record_bar_no_border(bar: *const RecordBar, scale: f32, x: i32, y: i32, pixels: ?[*]u32) i32;
 extern "c" fn snip_core_record_pointer(bar: *RecordBar, kind: types.PointerKind, hit: i32) PointerResult;
 extern "c" fn snip_core_record_action(bar: *RecordBar, control: i32, now_ms: u64) i32;
 extern "c" fn snip_core_record_ack(bar: *RecordBar, ok: bool, now_ms: u64) bool;
@@ -91,6 +93,8 @@ fn nowMsU64() u64 {
 
 const control_start: i32 = 7;
 const control_cancel: i32 = 8;
+const control_pause: i32 = 10;
+const control_stop: i32 = 12;
 
 const fx_ignore: i32 = 0;
 const fx_redraw: i32 = 1;
@@ -110,7 +114,11 @@ const tick_redraw: i32 = 1;
 const tick_measure: i32 = 2;
 const tick_begin: i32 = 3;
 
+const phase_idle: u8 = 0;
+const phase_recording: u8 = 3;
+const phase_paused: u8 = 4;
 const phase_finalizing: u8 = 5;
+const phase_recovering: u8 = 6;
 
 const format_gif: i32 = 1;
 
@@ -207,6 +215,7 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     };
     ui.window_id = window_id;
     std.log.info("录屏控制条窗口已创建 windowId={d} rect=[{d},{d},{d},{d}]", .{ window_id, ui.window_rect.left, ui.window_rect.top, ui.window_rect.right, ui.window_rect.bottom });
+    if (!guide.show(ui.display_id, window_id, ui.region, guideStyle(), ui.scale)) std.log.warn("录屏区域边框子窗没有建出来", .{});
     refresh();
 }
 
@@ -250,6 +259,16 @@ fn clampToDisplay(x: i32, y: i32, w: i32, h: i32) types.Rect {
     return .{ .left = left, .top = top, .right = left + w, .bottom = top + h };
 }
 
+fn resizeForLayout() bool {
+    if (!computeBarSize()) return false;
+    const rect = clampToDisplay(ui.window_rect.left, ui.window_rect.top, ui.bar_w, ui.bar_h);
+    if (!rect.equals(ui.window_rect)) {
+        ui.window_rect = rect;
+        hostSetWindowRect(rect);
+    }
+    return true;
+}
+
 // 控制条优先放在选区下方，放不下改放上方，再夹到屏幕内。
 fn placeBar() types.Rect {
     const gap: i32 = 8;
@@ -261,8 +280,43 @@ fn placeBar() types.Rect {
     return clampToDisplay(x, y, ui.bar_w, ui.bar_h);
 }
 
+// 边框样式跟着录制阶段走：可调整时为粗条纹，倒计时与准备为细蓝边，录制中红边，暂停时橙色条纹。
+fn guideStyle() guide.Style {
+    return switch (ui.bar.phase) {
+        phase_idle => .edit,
+        phase_paused => .paused,
+        phase_recording, phase_recovering => .recording,
+        else => .armed,
+    };
+}
+
+fn syncGuide() void {
+    if (ui.bar.phase == phase_finalizing) {
+        guide.hide();
+        return;
+    }
+    guide.setStyle(guideStyle());
+}
+
+// 托盘菜单只在录制项的增删变化时刷新：0 没有录制项，1 可暂停，2 可继续，3 只能停止。
+var tray_status: i32 = 0;
+
+fn traySignature() i32 {
+    const status: i32 = if (ui.active) snip_core_record_status(&ui.bar) else 0;
+    return if (status > 0) status else 0;
+}
+
+fn notifyTrayState() void {
+    const status = traySignature();
+    if (status == tray_status) return;
+    tray_status = status;
+    if (!state.sendRefreshTray()) std.log.warn("调用宿主 op refreshTray 失败", .{});
+}
+
 fn refresh() void {
     if (!ui.active) return;
+    syncGuide();
+    notifyTrayState();
     if (state.record_refresh) |callback| {
         callback();
         return;
@@ -282,7 +336,16 @@ fn paintHandler(width: i32, height: i32, pixels: [*]u32) callconv(.c) bool {
         std.log.warn("控制条送显缓冲 {d}x{d} 小于布局 {d}x{d}", .{ width, height, ui.bar_w, ui.bar_h });
         return false;
     }
-    _ = snip_core_record_bar(&ui.bar, ui.scale, -1, -1, pixels);
+    _ = snip_core_record_bar_no_border(&ui.bar, ui.scale, -1, -1, pixels);
+    // 窗口表面比核心条高出的几行用条背景补齐，避免底部露出黑色。
+    if (height > ui.bar_h) {
+        const bg = pixels[0];
+        const row_width: usize = @intCast(width);
+        var row: usize = @intCast(ui.bar_h);
+        while (row < @as(usize, @intCast(height))) : (row += 1) {
+            @memset(pixels[row * row_width ..][0..row_width], bg);
+        }
+    }
     return true;
 }
 
@@ -332,6 +395,13 @@ fn pointerHandler(phase: types.PointerKind, x: i32, y: i32) callconv(.c) bool {
 
 fn keyHandler(key: types.KeyCode, is_down: bool, modifiers: u32) callconv(.c) bool {
     if (!ui.active) return false;
+    if (is_down and key == .p and modifiers == (types.MOD_CTRL | types.MOD_SHIFT)) {
+        if (ui.bar.live and ui.bar.phase != phase_finalizing) {
+            performAction(control_pause);
+            return true;
+        }
+        return false;
+    }
     if (key != .enter and key != .escape) return false;
     if (!is_down) return true;
     if (modifiers != 0) return false;
@@ -348,16 +418,10 @@ fn performAction(control: i32) void {
     switch (effect) {
         fx_ignore => return,
         fx_layout => {
-            if (!computeBarSize()) {
+            if (!resizeForLayout()) {
                 notifyError(tr(snip_core_translate("Could not lay out the recording bar")));
                 cleanupUi();
                 return;
-            }
-            // 格式切换可能改变控制条尺寸：保持左上角，只调整大小并夹到屏幕内。
-            const rect = clampToDisplay(ui.window_rect.left, ui.window_rect.top, ui.bar_w, ui.bar_h);
-            if (!rect.equals(ui.window_rect)) {
-                ui.window_rect = rect;
-                hostSetWindowRect(rect);
             }
         },
         fx_cursor, fx_mute, fx_redraw, fx_countdown => {},
@@ -427,114 +491,16 @@ fn onTick() void {
 
 // ---- 保存与收尾 --------------------------------------------------------------
 
-const SaveCopy = struct {
-    path: [state.max_path]u8,
-    len: usize,
-};
-
-fn baseName(path: []const u8) []const u8 {
-    var start: usize = 0;
-    for (path, 0..) |ch, i| {
-        if (ch == '/') start = i + 1;
-    }
-    return path[start..];
-}
-
-fn onSavePathResult(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
-    // 选择器关闭后录屏控制条才能收尾：它一直充当选择器的宿主窗口。
-    defer cleanupUi();
-    const allocator = std.heap.c_allocator;
-    const copy: *SaveCopy = @ptrCast(@alignCast(ctx orelse return));
-    defer allocator.destroy(copy);
-    if (!ok) {
-        std.log.info("用户取消另存或选择器失败：{s}（文件仍保存在沙箱）", .{json});
-        return;
-    }
-    const fd = openFdFromJson(json) orelse {
-        std.log.err("savePath 返回的 fd 无法解析：{s}", .{json});
-        return;
-    };
-    const src_path = copy.path[0..copy.len :0];
-    const src_fd = open(src_path.ptr, o_rdonly, @as(c_uint, 0));
-    if (src_fd < 0) {
-        std.log.err("打开待另存文件失败 {s}", .{copy.path[0..copy.len]});
-        _ = close(fd);
-        return;
-    }
-    defer _ = close(src_fd);
-    var buffer: [64 * 1024]u8 = undefined;
-    var total: u64 = 0;
-    while (true) {
-        const n = read(src_fd, &buffer, buffer.len);
-        if (n < 0) {
-            std.log.err("读取待另存文件失败", .{});
-            _ = close(fd);
-            return;
-        }
-        if (n == 0) break;
-        const chunk = buffer[0..@intCast(n)];
-        const written = write(fd, chunk.ptr, chunk.len);
-        if (written != @as(isize, @intCast(chunk.len))) {
-            std.log.err("写入另存文件失败 written={d}/{d}", .{ written, chunk.len });
-            _ = close(fd);
-            return;
-        }
-        total += chunk.len;
-    }
-    if (close(fd) != 0) std.log.warn("关闭另存文件失败", .{});
-    std.log.info("录屏已另存 {d} 字节", .{total});
-}
-
-fn openFdFromJson(json: []const u8) ?c_int {
-    var reply = state.parseReply(json) orelse return null;
-    defer reply.deinit();
-    const fd = reply.int("fd") orelse return null;
-    if (fd < 0 or fd > std.math.maxInt(c_int)) return null;
-    return @intCast(fd);
-}
-
-// 发起另存：选择器挂在录屏控制条窗口上，控制条要等保存结果回来再销毁。返回是否已发出请求。
-fn requestSaveCopy(path: []const u8) bool {
-    if (ui.window_id == 0) {
-        std.log.err("录屏另存没有可用的控制条窗口", .{});
-        return false;
-    }
-    const allocator = std.heap.c_allocator;
-    if (path.len >= state.max_path) {
-        std.log.err("另存路径过长", .{});
-        return false;
-    }
-    const copy = allocator.create(SaveCopy) catch {
-        std.log.err("另存上下文分配失败", .{});
-        return false;
-    };
-    @memcpy(copy.path[0..path.len], path);
-    copy.len = path.len;
-    copy.path[path.len] = 0;
-    var json_buf: [state.max_path + 96]u8 = undefined;
-    const name = baseName(path);
-    var quoted_buf: [512]u8 = undefined;
-    const quoted_name = state.jsonQuote(&quoted_buf, name) orelse {
-        allocator.destroy(copy);
-        std.log.err("另存文件名过长", .{});
-        return false;
-    };
-    const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, ui.window_id }) catch {
-        allocator.destroy(copy);
-        std.log.err("savePath 请求过长", .{});
-        return false;
-    };
-    if (!state.callHost("savePath", json, onSavePathResult, copy)) {
-        allocator.destroy(copy);
-        std.log.warn("调用宿主 op savePath 失败，文件保留在沙箱", .{});
-        return false;
-    }
-    return true;
-}
-
 fn recordStarted(_: ?*anyopaque) callconv(.c) void {
     if (!ui.active) return;
-    if (snip_core_record_started(&ui.bar, nowMsU64())) refresh();
+    if (snip_core_record_started(&ui.bar, nowMsU64())) {
+        if (!resizeForLayout()) {
+            notifyError(tr(snip_core_translate("Could not lay out the recording bar")));
+            cleanupUi();
+            return;
+        }
+        refresh();
+    }
 }
 
 fn recordFinished(_: ?*anyopaque, ok: bool, path: [*:0]const u8) callconv(.c) void {
@@ -549,7 +515,6 @@ fn recordFinished(_: ?*anyopaque, ok: bool, path: [*:0]const u8) callconv(.c) vo
         const line = std.fmt.bufPrint(&line_buf, "{s}   {s}", .{ text, path }) catch text;
         hostNotify(line, "info");
         std.log.info("录屏已保存：{s}", .{path});
-        if (requestSaveCopy(std.mem.span(path))) return;
     } else if (!ui.discard_requested) {
         hostNotify(tr(snip_core_translate("Recording failed")), "error");
         std.log.err("录屏保存失败", .{});
@@ -573,10 +538,12 @@ fn cleanupUi() void {
         thread.join();
         ui.ticker = null;
     }
+    guide.hide();
     hostDestroyWindow();
     record.cancel();
     ui.discard_requested = false;
     ui.warned_refresh = false;
+    notifyTrayState();
     std.log.info("录屏控制条会话结束", .{});
 }
 
@@ -587,6 +554,26 @@ pub fn hookStart(_: ?*anyopaque, display_index: i32, region: types.Rect, as_gif:
     if (!beginSession(display_index, region, as_gif)) {
         std.log.err("record_start 未建立录屏会话", .{});
     }
+}
+
+// 托盘菜单的暂停/继续与停止入口：stop 为真结束录制，否则按当前状态暂停或继续。
+pub fn command(stop: bool) bool {
+    if (!ui.active) {
+        std.log.warn("录屏命令：没有进行中的录制会话", .{});
+        return false;
+    }
+    const status = snip_core_record_status(&ui.bar);
+    if (status <= 0) {
+        std.log.warn("录屏命令：当前状态 {d} 不接受托盘操作", .{status});
+        return false;
+    }
+    if (!stop and status == 3) {
+        std.log.warn("录屏命令：当前状态只允许停止", .{});
+        return false;
+    }
+    std.log.info("托盘菜单录屏命令：{s}（状态 {d}）", .{ if (stop) "停止" else "暂停/继续", status });
+    performAction(if (stop) control_stop else control_pause);
+    return true;
 }
 
 // snip_platform_t.record_state：没有会话返回 0，否则返回核心状态（可为负）。
@@ -644,8 +631,7 @@ fn beginSession(display_index: i32, region: types.Rect, as_gif: bool) bool {
     ui.gen = next_gen;
     const thread = std.Thread.spawn(.{}, tickerThread, .{next_gen}) catch {
         std.log.err("录屏控制条定时线程创建失败", .{});
-        ui.active = false;
-        record.cancel();
+        cleanupUi();
         return false;
     };
     ui.ticker = thread;

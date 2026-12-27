@@ -39,7 +39,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | 应用名 | 拾影 |
 | bundleName | `com.zinnober.shiying` |
 | 模块 | `entry`，type entry，deviceTypes 仅 `2in1` |
-| 版本 | versionName 0.1.0，versionCode 2000001 |
+| 版本 | versionName 0.2.0，versionCode 2000002 |
 | 别名 | `libsniplite.so`（oh-package 本地依赖） |
 | 配置目录 | 默认应用沙箱 `filesDir`，配置文件 `拾影.ini`；设置页可改到用户选的目录（经目录 picker 并持久化授权），选择记在沙箱 `filesDir/configdir` 里。选中的目录与沙箱 `filesDir` 指向同一目录（inode 相同，经用户可见 appdata 路径选中）时按默认目录处理并清掉标记，避免经文件访问层改名被拒 |
 
@@ -60,6 +60,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 - 覆盖窗：`FloatAbility`（`launchType: multiton`）的主窗口，每次抓图按需创建一个实例。启动选项设 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`、`windowMode: AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN`、`windowCreateParams: { excludeFromDock: true, excludeFromRecent: true, needAnimation: false }`，不播放 Ability 打开动画与启动窗；全屏模式下跳过 `moveWindowTo` 与 `resize`。装好页面、收下 surface 并调用 `windowReady` 后用 `showWindow()` 显示，不经过最小化还原；窗口背景透明，显示后第一帧直接画整屏；不显示标题栏与 Dock（悬停热区也不显示），配合 `setWindowTopmost(true)`（`WINDOW_TOPMOST`）盖在其他应用与任务栏上方；`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键。抓屏读像素在行距紧凑时直接把 `OH_PixelmapNative_ReadPixels` 读进冻结帧缓冲，省掉临时缓冲与整屏拷贝。抓图结束时 `destroyWindow` 结束当前覆盖窗的 `FloatAbility`；销毁转场动画长度为 0，窗口直接消失。从覆盖窗里创建贴图窗时，贴图窗的 `FloatAbility` 等覆盖窗页面销毁后再启动，避免同一进程里新主窗口创建与全屏覆盖窗销毁同时进行时被系统串行拖慢。托盘菜单所有动作等待 100 毫秒让系统菜单收起（60 毫秒会把系统菜单淡出时的残影带进画面）。键盘与指针事件都能收到；不会因为新建对话框而移动位置。
 - 确认与取色对话框：覆盖窗的子窗（`Window.createSubWindowWithOptions`，`decorEnabled: false`，`isModal: false`，`windowRect` 给定最终矩形）；覆盖窗不存在时挂在常驻主窗口下。对话框只做覆盖窗的子窗，新建时不会触发系统挪动覆盖窗。
 - 设置窗：独立 `SettingsAbility` 的主窗口（带系统标题栏与关闭按钮，打开期间在 Dock 有图标，与 Windows 的偏好设置窗口一致；关闭或收起时结束 Ability）。启动选项设 `withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`，`module.json5` 里启动窗图标用 1x1 空白图标 `start_blank`、启动窗背景用透明色 `start_window_transparent`，打开时不显示大图标开屏；应用入口 `EntryAbility` 与常驻 `TrayAbility` 的启动窗也用同一套空白图标与透明背景，应用开屏不显示大图标。
+- 采集区域边框：录屏与长截图各建一个 `role="guide"` 的子窗，父窗口是录屏条或长截图工具栏；子窗用 `setWindowMaskWithAlpha` 裁出外圈，`setWindowTouchable(false)` 与 `setWindowFocusable(false)` 让输入透传并关闭焦点，native 的 `guide.zig` 只画外圈；阶段切换时同时更新子窗矩形与遮罩，会话结束时销毁。
 - 贴图窗、录屏条、长截图工具栏与预览条：`FloatAbility` 的主窗口，每个窗口一个实例；启动选项同样关掉打开动画与启动窗（`withAnimation: false`、`hideStartWindow: true`、`startWindowBackgroundColor: '#00000000'`、`windowCreateParams: { excludeFromDock: true, excludeFromRecent: true, needAnimation: false }`），`module.json5` 里启动窗图标用 1x1 空白图标 `start_blank`、启动窗背景用透明色 `start_window_transparent`，普通建窗直接显示（`showWindow()`）；贴图窗在托盘图标已注册时用 `processMode: ATTACH_TO_STATUS_BAR_ITEM` 与 `startupVisibility: STARTUP_HIDE` 以隐藏状态启动，再用宿主上下文的 `showAbility()` 拉回前台并立即 `setWindowFocusable(false)`，不抢之前窗口的焦点，用户点击贴图后仍能正常交互与打开菜单；托盘图标未注册时不带这两个参数，按普通窗口启动；`visible=false` 的隐藏贴图同样以 `STARTUP_HIDE` 启动并跳过显示，显示时 `showAbility()` 后同样取消可聚焦；用户按下指针时恢复可聚焦并再次 `showAbility()`，之后的 Esc、Space 与菜单键事件正常；已显示贴图收起用 `minimize()`，再次显示用 `showAbility()` 后取消可聚焦；托盘未注册时隐藏贴图建窗后立即 `minimize()` 收起，显示时同样用 `showAbility()`；启动选项带 `windowLeft/Top/Width/Height`（px）与 `minWindowWidth/Height`（vp，1），窗口矩形与目标不一致时退回 `setWindowLimits`、`moveWindowTo` 与 `resize`；创建时调用 `setWindowTransitionAnimation(WindowTransitionType.DESTROY, { config: { curve: LINEAR, duration: 0 }, opacity: 0 })`，关闭窗口的销毁转场长度为 0，贴图等小窗关闭直接消失；用 `setWindowTopmost`（`WINDOW_TOPMOST`）保持在其他应用窗口上方，`setWindowDecorVisible(false)` 与 `setWindowTitleButtonVisible(false, false, false)` 去掉系统标题栏与三键，启动选项的 `minWindowWidth/Height` 把最小尺寸降到 1 vp，以容纳贴图小窗、录屏条与长截图工具栏（工具栏 73 像素高被抬到 76 像素）。贴图页「保持置顶」通过 `setWindowTopmost` 切换。贴图窗的指针事件（拖动、角上缩放、滚轮缩放）用桌面坐标计算位移与锚点；`setWindowRect` 只在尺寸变化时调用 `resize`，只移动时仅 `moveWindowTo`，避免拖动时重复改尺寸。
 - 所有窗口先让 native 收下 surface 并画好首帧，再显示窗口，显示时第一帧已经就绪。
 - 窗口创建只能在 ArkTS 侧（NDK `window_manager` 没有建窗接口）；ArkTS 交 NodeContent，native 用 ArkUI NDK 建 XComponent 节点并从 SurfaceHolder 拿 OHNativeWindow；节点事件（touch/mouse/key/focus/axis）在 native 节点上注册。
@@ -140,14 +141,14 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `settings_show` | ArkTS 拉起 `SettingsAbility`，它的主窗口作为设置窗，核心 `preferences.zig` 自绘 |
 | `config_path` / `config_read` / `config_replace` | 当前配置目录（默认沙箱目录，可切到用户目录）+ `拾影.ini`，写入用临时文件改名 |
 | `request_quit` | ArkTS `terminateSelf` |
-| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器（抓图与长截图以最近输入窗口为宿主，贴图另存以贴图窗为宿主，录屏另存以录屏条为宿主并等选择器关闭再收尾）、指针移动注入、录屏状态 |
+| `tooltip_timer`、`save_panel`、`nudge_cursor`、`record_state` | 定时器置位（由 tick 驱动）、保存选择器（抓图与长截图以最近输入窗口为宿主，贴图另存以贴图窗为宿主）、指针移动注入、录屏状态 |
 | `hdr_output` | 返回 false：公开整屏截图接口只有 SDR PixelMap，核心按 SDR 保存与复制 8 位结果 |
 | `ocr_recognize_async` / `ocr_show_result` / `ocr_panel` | null（本轮不做） |
 | `snip_platform_t` 未列出的项 | 暂传 null，核心按空判定禁用 |
 
 ## 7. NAPI 边界
 
-- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`showPinMenu(windowId, x, y)`、`translate(text, language?)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
+- ArkTS → native：`import sniplite from 'libsniplite.so'`。导出清单与签名以 `docs/ohos-napi-contract.md` 第 2 节为准：`start(host)`、`stop()`、`attachSurface(surfaceId, windowId, displayId, kind)`、`setNode(surfaceId, nodeContent)`、`detachSurface(surfaceId)`、`windowReady(windowId)`、`hotkey(slot)`、`action(command)`、`textInput(text, composing)`、`translate(text, language?)`、`setSystem(language, dark)`、`openSettingsPage(page)`、`pinsHidden()`、`startupCapture()`、`recordState()`、`recordCommand(stop)`、`hostResult(id, ok, json)`、`recordProbe(...)`、`longProbe(...)`。
 - native → ArkTS：`start(host)` 传入 ArkTS 对象（napi_ref）；native 调 `host(op, json, id)`，需要结果的 op 带正整数 id，ArkTS 完成后调 `hostResult`，id 为 0 表示不要结果（通知或不关心成败的窗口操作）。op 清单以 `docs/ohos-napi-contract.md` 第 4 节为准。
 - 所有 native → ArkTS 调用只在 UI 线程进行（核心只在 UI 线程被调用）；跨线程的异步操作完成后用 `hostResult` 回到 UI 线程。
 - 平台库链接清单（Zig `linkSystemLibrary`）：`ace_napi.z`、`ace_ndk.z`、`hilog_ndk.z`、`native_window`、`native_window_manager`、`native_vsync`、`native_display_manager`、`native_drawing`、`native_buffer`、`pixelmap`、`image_packer`、`pasteboard`、`ohinput`、`native_avscreen_capture`、`native_media_venc`、`native_media_avmuxer`、`native_media_core`、`native_media_codecbase`、`udmf`、`vulkan`。

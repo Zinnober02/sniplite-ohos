@@ -64,6 +64,22 @@ export function cursorUiContext(): UIContext | null {
   return settingsUi !== null ? settingsUi : ui;
 }
 
+// 每个窗口页面的 UIContext：光标样式必须设在指针所在窗口的页面上。
+const windowUi: Map<number, UIContext> = new Map<number, UIContext>();
+
+export function setWindowUiContext(windowId: number, value: UIContext): void {
+  windowUi.set(windowId, value);
+}
+
+export function clearWindowUiContext(windowId: number): void {
+  windowUi.delete(windowId);
+}
+
+export function cursorUiContextFor(windowId: number): UIContext | null {
+  const found: UIContext | undefined = windowUi.get(windowId);
+  return found === undefined ? null : found;
+}
+
 // 托盘菜单与主进程同一个 UI 线程：动作经主页面装的 sink 派发给核心，
 // 核心还没启动时先记下最后一个动作，等核心启动后再派发。
 export type ActionSink = (command: number) => void;

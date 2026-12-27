@@ -13,6 +13,7 @@ const sys = @import("sys.zig");
 const text = @import("text.zig");
 const image_io = @import("image.zig");
 const native_menu = @import("native_menu_wrapper");
+const ui_thread = @import("ui_thread.zig");
 
 const allocator = std.heap.c_allocator;
 
@@ -25,6 +26,8 @@ const max_frame_pixels: usize = 16 * 1024 * 1024;
 
 // 角上用来缩放贴图的抓取边长（物理像素）。
 const grip: i32 = 8;
+// OHOS 轴值每个滚轮刻度约 30，贴图缩放与透明度按刻度累计。
+const wheel_notch_degrees: f32 = 30.0;
 
 // 核心导出的贴图与保存入口。
 extern "c" fn snip_core_pin_transform(dst: [*]u32, src: [*]const u32, width: i32, height: i32, op: u32) bool;
@@ -32,6 +35,7 @@ extern "c" fn snip_core_pin_zoom(current: f32, steps: i32, longest: i32) f32;
 extern "c" fn snip_core_pin_frame(view: types.Rect, width: i32, height: i32) types.Rect;
 extern "c" fn snip_core_pin_edit(frame: types.Rect) bool;
 extern "c" fn snip_core_pin_key(key: u32, modifiers: u32) u32;
+extern "c" fn snip_core_pin_label(command: u32, label: *[32]u8) void;
 extern "c" fn snip_core_pin_default(top: bool) void;
 extern "c" fn snip_core_pin_ocr(pixels: [*]const u32, width: i32, height: i32) bool;
 extern "c" fn snip_core_quick_save_display(display_id: i32, area: ?*const types.Rect) bool;
@@ -82,11 +86,15 @@ const Pin = struct {
     // 所在屏幕在桌面里的原点，用于把全局指针坐标换算成屏幕局部坐标。
     display_left: i32 = 0,
     display_top: i32 = 0,
+    // 所在屏幕的像素密度；菜单锚点与可用区域按它换算成屏幕 vp。
+    display_scale: f32 = 0.0,
     // 原图（后续变换后的图也存回这里），所有权归本表。
     image: []u32 = &.{},
     width: i32 = 0,
     height: i32 = 0,
     zoom: f32 = 1.0,
+    // 最近一次发给宿主的贴图光标样式编号；-1 表示还没发过。
+    cursor_style: i32 = -1,
     menu: ?native_menu.Menu = null,
     // 窗口在屏幕上的矩形。
     frame: types.Rect = .{},
@@ -100,6 +108,19 @@ const Pin = struct {
     drag_grip: Grip = .{},
     // 滚轮累计的小数余量。
     wheel_residual: f32 = 0.0,
+    // 图像透明度百分比（10..100），Ctrl/Alt+滚轮调整。
+    opacity: u8 = 100,
+    opacity_residual: f32 = 0.0,
+    // 状态徽标：文字、清除时刻与唯一编号。
+    badge: [96]u8 = @splat(0),
+    badge_len: usize = 0,
+    badge_waiting: bool = false,
+    badge_serial: u64 = 0,
+    badge_until_ms: f64 = 0.0,
+    // 菜单锚点；旋转与翻转子菜单是独立菜单对象，点击下标不会和父菜单混在一起。
+    menu_anchor: native_menu.Anchor = .{ .x = 0, .y = 0 },
+    submenu: ?native_menu.Menu = null,
+    pending_transform_row: ?usize = null,
     // 还有一个 setWindowRect 在等答复，以及最近一次发出的目标矩形。
     rect_pending: bool = false,
     rect_sent: types.Rect = .{},
@@ -109,19 +130,33 @@ const Pin = struct {
 
 var pins: [max_pins]?Pin = @splat(null);
 var next_generation: u32 = 0;
+var badge_serial_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(0);
 
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
 // 正在覆盖窗里编辑的贴图槽位；确认时替换图像，取消时恢复显示。
 var editing_pin: ?usize = null;
+// 贴图编辑时覆盖窗相对屏幕原点的位移（屏幕局部物理像素）。
+var edit_shift: types.Point = .{};
 
 // 托盘菜单显示「显示所有贴图」还是「隐藏所有贴图」。
 pub fn isHidden() bool {
     return hidden;
 }
 
+fn clearMenus(pin: *Pin) void {
+    if (pin.menu) |*menu| {
+        menu.deinit();
+        pin.menu = null;
+    }
+    if (pin.submenu) |*menu| {
+        menu.deinit();
+        pin.submenu = null;
+    }
+}
+
 fn freePin(pin: *Pin) void {
-    if (pin.menu) |*menu| menu.deinit();
+    clearMenus(pin);
     if (pin.image.len != 0) allocator.free(pin.image);
     pin.* = .{};
 }
@@ -269,6 +304,154 @@ fn clampCoord(value: f32, limit: usize) usize {
     const last: f32 = @floatFromInt(limit - 1);
     if (value >= last) return limit - 1;
     return @intFromFloat(value);
+}
+
+// 预乘 BGRA：按百分比缩放四个通道，alpha 与颜色一起变小。
+fn applyOpacity(pixels: []u32, percent: u8) void {
+    if (percent >= 100) return;
+    const factor: u32 = percent;
+    for (pixels) |*pixel| {
+        const value = pixel.*;
+        var out: u32 = 0;
+        inline for (0..4) |channel| {
+            const shift: u5 = @intCast(channel * 8);
+            const byte = (value >> shift) & 0xFF;
+            const scaled = (byte * factor + 50) / 100;
+            out |= (scaled & 0xFF) << shift;
+        }
+        pixel.* = out;
+    }
+}
+
+const badge_ms: u64 = 900;
+const badge_font_dip: f32 = 12.0;
+const badge_padding_dip: f32 = 6.0;
+const badge_background: u32 = 0x202020;
+const badge_text_argb: u32 = 0xFFFFFFFF;
+
+// 徽标定时器：每个贴图同一时间最多一个等待线程，重复设置只延后截止时刻。
+fn badgeWait(key: usize, delay_ms: u64) void {
+    state.sleepMs(delay_ms);
+    if (!ui_thread.post(badgeExpiredOnUi, @ptrFromInt(key))) {
+        std.log.err("贴图徽标定时器投递 UI 线程失败", .{});
+    }
+}
+
+fn badgeExpiredOnUi(data: ?*anyopaque) callconv(.c) void {
+    const raw = @intFromPtr(data orelse return);
+    const slot = raw & 0x7;
+    if (slot >= max_pins) return;
+    const serial: u64 = @intCast(raw >> 3);
+    const pin = if (pins[slot]) |*p| p else return;
+    if (!pin.badge_waiting or pin.badge_serial != serial) return;
+    const remaining = pin.badge_until_ms - state.monotonicMs();
+    if (remaining > 0.0) {
+        const delay_ms: u64 = @intFromFloat(@ceil(remaining));
+        const thread = std.Thread.spawn(.{}, badgeWait, .{ raw, delay_ms }) catch |err| {
+            std.log.err("贴图徽标定时器起线程失败（{t}），立即清除", .{err});
+            pin.badge_len = 0;
+            pin.badge_waiting = false;
+            refreshSlot(slot);
+            return;
+        };
+        thread.detach();
+        return;
+    }
+    pin.badge_len = 0;
+    pin.badge_waiting = false;
+    refreshSlot(slot);
+}
+
+fn clearBadge(pin: *Pin) void {
+    pin.badge_len = 0;
+    pin.badge_waiting = false;
+}
+
+fn setBadge(slot: usize, message: []const u8) void {
+    const pin = if (pins[slot]) |*p| p else return;
+    if (message.len == 0) return;
+    var len = message.len;
+    if (len >= pin.badge.len) {
+        len = pin.badge.len - 1;
+        while (len > 0 and (message[len] & 0xC0) == 0x80) len -= 1;
+    }
+    @memcpy(pin.badge[0..len], message[0..len]);
+    pin.badge[len] = 0;
+    pin.badge_len = len;
+    pin.badge_until_ms = state.monotonicMs() + @as(f64, @floatFromInt(badge_ms));
+    if (!pin.badge_waiting) {
+        pin.badge_waiting = true;
+        const serial = badge_serial_counter.fetchAdd(1, .monotonic) + 1;
+        pin.badge_serial = serial;
+        const key: usize = @intCast((serial << 3) | @as(u64, @intCast(slot)));
+        const thread = std.Thread.spawn(.{}, badgeWait, .{ key, badge_ms }) catch |err| {
+            std.log.err("贴图徽标定时器起线程失败（{t}），立即清除", .{err});
+            pin.badge_len = 0;
+            pin.badge_waiting = false;
+            refreshSlot(slot);
+            return;
+        };
+        thread.detach();
+    }
+    refreshSlot(slot);
+}
+
+// 把翻译后的「Opacity %d%%」替换成实际百分比；支持 %% 与 %d 两种占位。
+fn formatOpacity(out: *[64]u8, percent: u8) ?[]const u8 {
+    const format = tr(snip_core_translate("Opacity %d%%"));
+    var digits_buf: [4]u8 = undefined;
+    const digits = std.fmt.bufPrint(&digits_buf, "{d}", .{percent}) catch return null;
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < format.len) : (i += 1) {
+        if (format[i] == '%' and i + 1 < format.len) {
+            const spec = format[i + 1];
+            if (spec == 'd') {
+                if (n + digits.len >= out.len) return null;
+                @memcpy(out[n .. n + digits.len], digits);
+                n += digits.len;
+                i += 1;
+                continue;
+            }
+            if (spec == '%') {
+                if (n + 1 >= out.len) return null;
+                out[n] = '%';
+                n += 1;
+                i += 1;
+                continue;
+            }
+        }
+        if (n + 1 >= out.len) return null;
+        out[n] = format[i];
+        n += 1;
+    }
+    return out[0..n];
+}
+
+// 在贴图左上角画深底白字徽标，字号与留白跟屏幕密度走。
+fn drawBadge(pixels: [*]u32, width: i32, height: i32, message: []const u8, display_scale: f32) void {
+    const scale = if (display_scale > 0.0) display_scale else state.uiScale();
+    const font = types.Font{
+        .pixel_size = @max(1.0, badge_font_dip * scale),
+        .bold = false,
+        .monospace = false,
+        .italic = false,
+        .family = null,
+    };
+    const measured = text.measure(&font, message);
+    if (measured.width <= 0 or measured.height <= 0) return;
+    const pad: i32 = @intFromFloat(@round(badge_padding_dip * scale));
+    const pad_x = @max(1, pad);
+    const pad_y = @max(1, @divTrunc(pad, 2));
+    const badge_w = @min(width, measured.width + pad_x * 2);
+    const badge_h = @min(height, measured.height + pad_y * 2);
+    if (badge_w <= 0 or badge_h <= 0) return;
+    const frame = text.beginFrame(pixels, width, height) orelse return;
+    defer text.endFrame(frame);
+    text.fillRect(frame.canvas, 0, 0, @floatFromInt(badge_w), @floatFromInt(badge_h), badge_background);
+    const x = @max(0, @divTrunc(badge_w - measured.width, 2));
+    const y = @max(0, @divTrunc(badge_h - measured.height, 2));
+    _ = text.drawText(frame.canvas, &font, message, badge_text_argb, @floatFromInt(x), @floatFromInt(y), @floatFromInt(measured.width));
 }
 
 // ---- host op --------------------------------------------------------------
@@ -424,12 +607,6 @@ pub fn pinCreate(
         const image = copyImage(pixels_bgra, width, height, stride_pixels) orelse return false;
         allocator.free(pin.image);
         pin.image = image;
-        editing_pin = null;
-        pin.visible = !hidden;
-        if (pin.visible) {
-            _ = sendVisible(edit_slot, true);
-            refreshSlot(edit_slot);
-        }
         std.log.info("贴图 {d} 编辑结果已写回原贴图", .{edit_slot});
         return true;
     }
@@ -448,6 +625,7 @@ pub fn pinCreate(
         .display_bounds = display.bounds,
         .display_left = display.left,
         .display_top = display.top,
+        .display_scale = displayDensity(display_index),
         .image = image,
         .width = width,
         .height = height,
@@ -494,9 +672,8 @@ pub fn pinToggleAll(_: ?*anyopaque) callconv(.c) void {
         _ = sendVisible(slot, pin.visible);
         if (pin.visible) {
             refreshSlot(slot);
-        } else if (pin.menu) |*menu| {
-            menu.deinit();
-            pin.menu = null;
+        } else {
+            clearMenus(pin);
         }
     }
     if (hidden) {
@@ -517,6 +694,7 @@ pub fn pinCloseAll(_: ?*anyopaque) callconv(.c) void {
     }
     hidden = false;
     editing_pin = null;
+    edit_shift = .{};
     std.log.info("已关闭 {d} 个贴图窗", .{closed});
 }
 
@@ -805,6 +983,10 @@ fn onPaintDispatch(_: []const u8, window: u32, width: i32, height: i32, pixels: 
     const needed: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
     const dst = pixels[0..needed];
     scaleInto(dst, width, height, pin.image, pin.width, pin.height);
+    if (pin.opacity < 100) applyOpacity(dst, pin.opacity);
+    if (pin.badge_len != 0 and state.monotonicMs() < pin.badge_until_ms) {
+        drawBadge(pixels, width, height, pin.badge[0..pin.badge_len], pin.display_scale);
+    }
     return true;
 }
 
@@ -822,7 +1004,7 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
     switch (event.kind) {
         .down => {
             if (event.button == .right) {
-                const scale = state.uiScale();
+                const scale = if (pin.display_scale > 0.0) pin.display_scale else state.uiScale();
                 if (scale > 0.0) {
                     _ = showMenuForPin(pin, @as(f32, @floatFromInt(at.x - pin.frame.left)) / scale, @as(f32, @floatFromInt(at.y - pin.frame.top)) / scale);
                 }
@@ -839,9 +1021,11 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
                 pin.drag = .resize;
                 pin.drag_grip = corner;
             }
+            updateCursor(slot, at.x - pin.frame.left, at.y - pin.frame.top);
         },
         .double_click => closePin(slot),
         .move => {
+            updateCursor(slot, at.x - pin.frame.left, at.y - pin.frame.top);
             if (pin.drag == .none) return;
             const dx = at.x - pin.drag_start.x;
             const dy = at.y - pin.drag_start.y;
@@ -870,12 +1054,24 @@ pub fn onPointer(window_id: u32, event: *const types.PointerEvent) void {
             pin.drag = .none;
             // 松手时补一次窗口矩形，保证最终位置和缩放都已发出。
             if (!pin.frame.equals(pin.rect_sent)) _ = sendRect(slot);
+            updateCursor(slot, at.x - pin.frame.left, at.y - pin.frame.top);
             std.log.debug("贴图 {d} 停在 [{d},{d},{d},{d}]，缩放 {d}%", .{
                 slot, pin.frame.left, pin.frame.top, pin.frame.right, pin.frame.bottom, @as(i32, @intFromFloat(@round(pin.zoom * 100.0))),
             });
         },
         .wheel => {
-            const delta = pin.wheel_residual + event.wheel_delta_y;
+            if ((event.modifiers & (types.MOD_CTRL | types.MOD_ALT)) != 0) {
+                const delta = pin.opacity_residual + event.wheel_delta_y / wheel_notch_degrees;
+                const steps: i32 = @intFromFloat(@round(delta));
+                pin.opacity_residual = delta - @as(f32, @floatFromInt(steps));
+                if (steps == 0) return;
+                const next = std.math.clamp(@as(i32, @intCast(pin.opacity)) + steps * 10, 10, 100);
+                pin.opacity = @intCast(next);
+                var label_buf: [64]u8 = undefined;
+                if (formatOpacity(&label_buf, pin.opacity)) |label| setBadge(slot, label);
+                return;
+            }
+            const delta = pin.wheel_residual + event.wheel_delta_y / wheel_notch_degrees;
             const steps: i32 = @intFromFloat(@round(delta));
             pin.wheel_residual = delta - @as(f32, @floatFromInt(steps));
             if (steps == 0) return;
@@ -900,6 +1096,28 @@ fn gripAt(pin: *const Pin, x: i32, y: i32) Grip {
     if (left_side and bottom_side) return .{ .x = 1, .y = -1 };
     if (right_side and bottom_side) return .{ .x = -1, .y = -1 };
     return .{};
+}
+
+// 抓取角或移动区域对应的光标样式。
+fn cursorForGrip(g: Grip) types.Cursor {
+    if (g.x == 0 or g.y == 0) return .move;
+    return if (g.x == g.y) .resize_nwse else .resize_nesw;
+}
+
+// 贴图窗的光标按抓取角与移动区域切换；拖动过程中沿用按下时的方向。
+fn updateCursor(slot: usize, x: i32, y: i32) void {
+    const pin = if (pins[slot]) |*p| p else return;
+    if (pin.window_id == 0) return;
+    const cursor: types.Cursor = if (pin.drag == .move)
+        .move
+    else if (pin.drag == .resize)
+        cursorForGrip(pin.drag_grip)
+    else
+        cursorForGrip(gripAt(pin, x, y));
+    const style: i32 = @intFromEnum(cursor);
+    if (style == pin.cursor_style) return;
+    pin.cursor_style = style;
+    if (!state.sendCursor(pin.window_id, style)) std.log.warn("贴图 {d} 发出 cursor 失败", .{slot});
 }
 
 // 把窗口矩形挪到目标位置，并把窗口矩形 op 发出去。
@@ -931,6 +1149,11 @@ fn zoomTo(slot: usize, requested: f32, anchor: types.Point) void {
     pin.zoom = zoom;
     pin.frame = keepReachable(pin, pin.frame);
     _ = sendRect(slot);
+    var zoom_buf: [32]u8 = undefined;
+    const percent: i32 = @intFromFloat(@round(zoom * 100.0));
+    if (std.fmt.bufPrint(&zoom_buf, "{d}%", .{percent})) |label| {
+        setBadge(slot, label);
+    } else |_| {}
 }
 
 // 键盘：Esc 关闭，空格进入编辑，其他按键交给核心的贴图快捷键表。
@@ -966,13 +1189,22 @@ fn runCommand(slot: usize, code: u32) bool {
             };
             if (!copy(hooks.context, pin.image.ptr, pin.width, pin.height, pin.width)) {
                 std.log.err("贴图 {d} 复制到剪贴板失败", .{slot});
+                setBadge(slot, tr(snip_core_translate("Copy failed")));
                 return false;
             }
+            setBadge(slot, tr(snip_core_translate("Copied")));
             return true;
         },
         2 => {
             // 保存 picker 要挂在贴图窗上；宿主拿到窗口编号才能避开隐藏的常驻覆盖窗。
+            if (pin.window_id == 0) return false;
+            if (image_io.saveDialogPending()) {
+                std.log.warn("贴图 {d} 另存为：已经有保存对话框在等结果", .{slot});
+                return false;
+            }
+            image_io.setSaveDoneHandler(pinSaveDone, menuContext(pin.window_id));
             if (!image_io.savePinDialog(pin.window_id, pin.image.ptr, pin.width, pin.height, pin.width)) {
+                image_io.setSaveDoneHandler(null, null);
                 std.log.err("贴图 {d} 另存为没有打开保存对话框", .{slot});
                 return false;
             }
@@ -983,6 +1215,18 @@ fn runCommand(slot: usize, code: u32) bool {
             return false;
         },
     }
+}
+
+var save_dummy_pixel: u32 = 0;
+
+// 贴图另存为完成：清掉保存结果标记并显示徽标；失败沿用 image.zig 的提示。
+fn pinSaveDone(ok: bool, ctx: ?*anyopaque) void {
+    image_io.setSaveDoneHandler(null, null);
+    if (!ok) return;
+    // image.zig 在保存完成回调后提前返回，这里把留下的保存结果取走，避免下次另存为直接复用。
+    _ = image_io.imageSaveDialog(null, "", @as([*]const u32, @ptrCast(&save_dummy_pixel)), 0, 0, 0);
+    const slot = findSlotByWindow(menuWindow(ctx)) orelse return;
+    setBadge(slot, tr(snip_core_translate("Saved")));
 }
 
 // 空格键进入编辑：把贴图放进覆盖窗的编辑器，窗口先收起来。
@@ -1009,16 +1253,61 @@ fn editPin(slot: usize) void {
         std.log.err("贴图 {d} 进入编辑失败", .{slot});
         return;
     }
+    edit_shift = .{};
     editing_pin = slot;
     pin.visible = false;
     _ = sendVisible(slot, false);
 }
 
+// 覆盖窗内拖动贴图：按屏幕局部坐标移动覆盖窗，编辑框内的像素坐标保持不变。
+pub fn pinMoveEditor(_: ?*anyopaque, dx: i32, dy: i32) callconv(.c) bool {
+    const slot = editing_pin orelse return false;
+    const pin = if (pins[slot]) |*p| p else return false;
+    var overlay: u32 = 0;
+    var width: i32 = 0;
+    var height: i32 = 0;
+    for (state.display_infos[0..state.max_session_displays]) |info| {
+        if (info.id != pin.display_id or info.width <= 0 or info.height <= 0) continue;
+        overlay = info.overlay_window_id;
+        width = info.width;
+        height = info.height;
+        break;
+    }
+    if (overlay == 0 or width <= 0 or height <= 0) {
+        std.log.err("贴图 {d} 编辑：屏幕 {d} 没有可用的覆盖窗", .{ slot, pin.display_id });
+        return false;
+    }
+    const rect = types.Rect{ .left = dx, .top = dy, .right = dx + width, .bottom = dy + height };
+    if (!state.sendWindowRect(overlay, rect, null, null)) {
+        std.log.err("贴图 {d} 编辑：发出覆盖窗 setWindowRect 失败", .{slot});
+        return false;
+    }
+    edit_shift = .{ .x = dx, .y = dy };
+    return true;
+}
+
 // 覆盖窗结束时的编辑收尾：取消编辑就恢复原贴图显示，确认时已由 pinCreate 写回。
 pub fn pinEditEnd() void {
-    const slot = editing_pin orelse return;
+    const slot = editing_pin orelse {
+        edit_shift = .{};
+        return;
+    };
     editing_pin = null;
-    const pin = if (pins[slot]) |*p| p else return;
+    const pin = if (pins[slot]) |*p| p else {
+        edit_shift = .{};
+        return;
+    };
+    if (edit_shift.x != 0 or edit_shift.y != 0) {
+        const shifted = types.Rect{
+            .left = pin.frame.left + edit_shift.x,
+            .top = pin.frame.top + edit_shift.y,
+            .right = pin.frame.right + edit_shift.x,
+            .bottom = pin.frame.bottom + edit_shift.y,
+        };
+        pin.frame = keepReachable(pin, shifted);
+        _ = sendRect(slot);
+    }
+    edit_shift = .{};
     pin.visible = !hidden;
     if (pin.visible) {
         _ = sendVisible(slot, true);
@@ -1071,6 +1360,7 @@ pub fn transformPin(window_id: u32, op: u32) bool {
     const top = center_y - @divTrunc(sized.height(), 2);
     pin.frame = keepReachable(pin, .{ .left = left, .top = top, .right = left + sized.width(), .bottom = top + sized.height() });
     _ = sendRect(slot);
+    clearBadge(pin);
     refreshSlot(slot);
     return true;
 }
@@ -1100,6 +1390,11 @@ pub fn shutdown() void {
         if (entry.* == null) continue;
         dropPin(slot);
     }
+    for (&ocr_images) |*entry| {
+        const image = entry.* orelse continue;
+        entry.* = null;
+        allocator.free(image.pixels);
+    }
     hidden = false;
 }
 
@@ -1109,20 +1404,40 @@ pub fn shutdown() void {
 // 23 垂直翻转。贴图窗菜单与快捷键都走这里。
 const MenuDef = struct { id: u32, key: [*:0]const u8 };
 
+const transform_menu_id: u32 = 19;
+
 const menu_defs = [_]MenuDef{
     .{ .id = 1, .key = "Copy" },
     .{ .id = 2, .key = "Save as..." },
     .{ .id = 3, .key = "Edit\tSpace" },
+    .{ .id = 4, .key = "Recognize and copy" },
+    .{ .id = transform_menu_id, .key = "Rotate and flip" },
     .{ .id = 5, .key = "Original size" },
     .{ .id = 6, .key = "Keep pins on top by default" },
     .{ .id = 7, .key = "Keep this pin on top" },
+    .{ .id = 8, .key = "Close\tEsc" },
+    .{ .id = 9, .key = "Close All Pins" },
+    .{ .id = 10, .key = "Preferences" },
+};
+
+const transform_defs = [_]MenuDef{
     .{ .id = 20, .key = "Rotate right 90°" },
     .{ .id = 21, .key = "Rotate left 90°" },
     .{ .id = 22, .key = "Flip horizontally" },
     .{ .id = 23, .key = "Flip vertically" },
-    .{ .id = 8, .key = "Close\tEsc" },
-    .{ .id = 9, .key = "Close All Pins" },
-    .{ .id = 10, .key = "Preferences" },
+};
+
+const menu_padding_vp: f32 = 4.0;
+const menu_item_height_vp: f32 = 40.0;
+const menu_min_width_vp: f32 = 190.0;
+const menu_layout = native_menu.Layout{
+    .corner_radius = 20,
+    .min_width = menu_min_width_vp,
+    .padding = menu_padding_vp,
+    .item_height = menu_item_height_vp,
+    .item_padding_horizontal = 12,
+    .label_font_size = 16,
+    .label_info_font_size = 12,
 };
 
 const LabelParts = struct { label: []const u8, shortcut: []const u8 };
@@ -1153,18 +1468,83 @@ fn onMenuItemClick(context: ?*anyopaque, index: i32) callconv(.c) void {
     if (window_id == 0 or index < 0) return;
     const row: usize = @intCast(index);
     if (row >= menu_defs.len) return;
-    _ = command(window_id, menu_defs[row].id);
+    const def = menu_defs[row];
+    if (def.id == transform_menu_id) {
+        if (findSlotByWindow(window_id)) |slot| {
+            if (pins[slot]) |*pin| pin.pending_transform_row = row;
+        }
+        return;
+    }
+    _ = command(window_id, def.id);
 }
 
-// 锚点是窗口内 vp；菜单作为独立子窗显示，所以下面换算成屏幕 vp，并按整块屏幕限制位置。
-fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
-    if (pin.window_id == 0) return false;
-    const scale = state.uiScale();
-    if (scale <= 0.0) return false;
+fn onTransformItemClick(context: ?*anyopaque, index: i32) callconv(.c) void {
+    const window_id = menuWindow(context);
+    if (window_id == 0 or index < 0) return;
+    const row: usize = @intCast(index);
+    if (row >= transform_defs.len) return;
+    _ = command(window_id, transform_defs[row].id);
+}
+
+// 父菜单消失后清掉句柄；点了「旋转与翻转」就接着在右侧打开子菜单。
+fn onMenuDisappear(context: ?*anyopaque) callconv(.c) void {
+    const window_id = menuWindow(context);
+    if (window_id == 0) return;
+    const slot = findSlotByWindow(window_id) orelse return;
+    const pin = if (pins[slot]) |*p| p else return;
+    const scale = if (pin.display_scale > 0.0) pin.display_scale else state.uiScale();
+    var parent_width_vp: f32 = menu_min_width_vp;
     if (pin.menu) |*menu| {
+        var width_px: f32 = 0;
+        var height_px: f32 = 0;
+        menu.queryLayoutSize(&width_px, &height_px) catch {};
+        if (scale > 0.0 and width_px > 0.0) parent_width_vp = width_px / scale;
         menu.deinit();
         pin.menu = null;
     }
+    const row = pin.pending_transform_row orelse return;
+    pin.pending_transform_row = null;
+    openTransformMenu(slot, row, parent_width_vp);
+}
+
+fn onTransformMenuDisappear(context: ?*anyopaque) callconv(.c) void {
+    const window_id = menuWindow(context);
+    if (window_id == 0) return;
+    const slot = findSlotByWindow(window_id) orelse return;
+    const pin = if (pins[slot]) |*p| p else return;
+    if (pin.submenu) |*menu| {
+        menu.deinit();
+        pin.submenu = null;
+    }
+}
+
+fn openTransformMenu(slot: usize, row: usize, parent_width_vp: f32) void {
+    const pin = if (pins[slot]) |*p| p else return;
+    if (pin.window_id == 0) return;
+    if (pin.submenu) |*menu| {
+        menu.deinit();
+        pin.submenu = null;
+    }
+    const anchor = native_menu.Anchor{
+        .x = pin.menu_anchor.x + parent_width_vp,
+        .y = pin.menu_anchor.y + menu_padding_vp + @as(f32, @floatFromInt(row)) * menu_item_height_vp,
+        .available_width = pin.menu_anchor.available_width,
+        .available_height = pin.menu_anchor.available_height,
+        .subwindow = pin.menu_anchor.subwindow,
+    };
+    const menu = buildMenu(pin, &transform_defs, onTransformItemClick, onTransformMenuDisappear) orelse return;
+    pin.submenu = menu;
+    if (pin.submenu) |*sub| {
+        sub.show(anchor) catch |err| {
+            std.log.err("显示贴图旋转与翻转菜单失败：{s}", .{@errorName(err)});
+            sub.deinit();
+            pin.submenu = null;
+        };
+    }
+}
+
+fn buildMenu(pin: *const Pin, defs: []const MenuDef, on_click: *const fn (?*anyopaque, i32) callconv(.c) void, on_disappear: *const fn (?*anyopaque) callconv(.c) void) ?native_menu.Menu {
+    if (defs.len > menu_defs.len) return null;
     var labels: [menu_defs.len]?[:0]u8 = @splat(null);
     var infos: [menu_defs.len]?[:0]u8 = @splat(null);
     defer {
@@ -1172,16 +1552,22 @@ fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
         for (infos) |info| if (info) |value| allocator.free(value);
     }
     var items: [menu_defs.len]native_menu.Item = undefined;
-    for (menu_defs, 0..) |def, index| {
+    for (defs, 0..) |def, index| {
         const parts = splitLabel(std.mem.span(snip_core_translate(def.key)));
-        const label = duplicateZ(parts.label) orelse return false;
+        const label = duplicateZ(parts.label) orelse return null;
         labels[index] = label;
-        const info = duplicateZ(parts.shortcut) orelse return false;
+        var binding: [32]u8 = undefined;
+        var shortcut = parts.shortcut;
+        if (def.id == 1 or def.id == 2) {
+            snip_core_pin_label(def.id, &binding);
+            shortcut = std.mem.sliceTo(&binding, 0);
+        }
+        const info = duplicateZ(shortcut) orelse return null;
         infos[index] = info;
         items[index] = .{
             .label = label,
             .label_info = info,
-            .enabled = def.id != 5 or @abs(pin.zoom - 1.0) > 0.001,
+            .enabled = (def.id != 5 or @abs(pin.zoom - 1.0) > 0.001) and (def.id != 4 or sys.settings().ocr_enabled),
             .selected = switch (def.id) {
                 6 => sys.settings().pin_top,
                 7 => pin.topmost,
@@ -1189,13 +1575,24 @@ fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
             },
         };
     }
-    const menu = native_menu.Menu.init(&items, .{ .interactive = true }, .{}, .{
+    return native_menu.Menu.init(items[0..defs.len], .{ .interactive = true }, menu_layout, .{
         .context = menuContext(pin.window_id),
-        .on_item_click = onMenuItemClick,
+        .on_item_click = on_click,
+        .on_did_disappear = on_disappear,
     }) catch |err| {
         std.log.err("创建贴图菜单失败：{s}", .{@errorName(err)});
-        return false;
+        return null;
     };
+}
+
+// 锚点是窗口内 vp；菜单作为独立子窗显示，所以下面换算成屏幕 vp，并按整块屏幕限制位置。
+fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
+    if (pin.window_id == 0) return false;
+    const scale = if (pin.display_scale > 0.0) pin.display_scale else state.uiScale();
+    if (scale <= 0.0) return false;
+    clearMenus(pin);
+    pin.pending_transform_row = null;
+    const menu = buildMenu(pin, &menu_defs, onMenuItemClick, onMenuDisappear) orelse return false;
     pin.menu = menu;
     const display_bounds = if (pin.display_bounds.width() > 0 and pin.display_bounds.height() > 0)
         pin.display_bounds
@@ -1214,6 +1611,7 @@ fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
         .available_height = available_height,
         .subwindow = true,
     };
+    pin.menu_anchor = anchor;
     if (pin.menu) |*open| {
         open.show(anchor) catch |err| {
             std.log.err("显示贴图菜单失败：{s}", .{@errorName(err)});
@@ -1223,12 +1621,6 @@ fn showMenuForPin(pin: *Pin, anchor_x: f32, anchor_y: f32) bool {
         };
     }
     return true;
-}
-
-pub fn showMenu(window_id: u32, x_vp: f32, y_vp: f32) bool {
-    const slot = findSlotByWindow(window_id) orelse return false;
-    const pin = if (pins[slot]) |*p| p else return false;
-    return showMenuForPin(pin, x_vp, y_vp);
 }
 
 pub fn command(window_id: u32, code: u32) bool {
@@ -1270,15 +1662,138 @@ pub fn command(window_id: u32, code: u32) bool {
     }
 }
 
-// 识别贴图里的文字并复制到剪贴板：鸿蒙侧没有接 ocr_recognize_async 钩子，
-// 核心会直接返回失败，这里显式报错并提示。
+// 识别贴图里的文字并复制到剪贴板：核心经 ocr_recognize_async 交给 ArkTS 的 Core Vision Kit。
 fn recognizePin(window_id: u32) bool {
     const slot = findSlotByWindow(window_id) orelse return false;
     const pin = if (pins[slot]) |*p| p else return false;
-    if (snip_core_pin_ocr(pin.image.ptr, pin.width, pin.height)) return true;
-    std.log.err("贴图 {d} 识别文字：OCR 钩子没有接上（ocr_recognize_async 为空）", .{slot});
-    notifyFailure(tr(snip_core_translate("OCR unavailable")));
+    pin_ocr_slot = slot;
+    const accepted = snip_core_pin_ocr(pin.image.ptr, pin.width, pin.height);
+    pin_ocr_slot = null;
+    if (accepted) return true;
+    std.log.err("贴图 {d} 识别文字：识别请求没有发出", .{slot});
+    setBadge(slot, tr(snip_core_translate("OCR unavailable")));
     return false;
+}
+
+// ---- OCR：贴图文字识别 ------------------------------------------------------
+
+// 核心的识别回调：识别结果文本与是否成功。
+const OcrCallback = *const fn (text_utf8: [*]const u8, text_len: usize, ok: bool, user_data: ?*anyopaque) callconv(.c) void;
+
+// 等待 ArkTS 取走的识别图像（RGBA_8888），按令牌对应到一次识别请求。
+const OcrImage = struct { token: u32, pixels: []u8 };
+const max_ocr_images = 8;
+var ocr_images: [max_ocr_images]?OcrImage = @splat(null);
+var next_ocr_token: u32 = 1;
+
+// 一次识别请求：ArkTS 答复后把文本交回核心，贴图发起的失败要显示徽标。
+const OcrRequest = struct {
+    token: u32,
+    callback: OcrCallback,
+    user_data: ?*anyopaque,
+    slot: ?usize,
+    generation: u32,
+};
+
+// 贴图菜单发起的识别正在等结果时记录槽位，供失败时显示徽标。
+var pin_ocr_slot: ?usize = null;
+
+fn dropOcrImage(token: u32) void {
+    for (&ocr_images) |*entry| {
+        const image = entry.* orelse continue;
+        if (image.token != token) continue;
+        entry.* = null;
+        allocator.free(image.pixels);
+        return;
+    }
+}
+
+// 取出并移除一次识别请求的图像，调用方负责释放。
+pub fn takeOcrImage(token: u32) ?[]u8 {
+    for (&ocr_images) |*entry| {
+        const image = entry.* orelse continue;
+        if (image.token != token) continue;
+        entry.* = null;
+        return image.pixels;
+    }
+    return null;
+}
+
+fn ocrReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
+    const request: *OcrRequest = @ptrCast(@alignCast(ctx orelse return));
+    defer allocator.destroy(request);
+    dropOcrImage(request.token);
+    if (ok and json.len > 0) {
+        request.callback(json.ptr, json.len, true, request.user_data);
+        return;
+    }
+    std.log.err("贴图文字识别失败：{s}", .{if (json.len > 0) json else "识别没有返回文本"});
+    if (request.slot) |slot| {
+        if (pins[slot]) |*pin| {
+            if (pin.generation == request.generation) setBadge(slot, tr(snip_core_translate("OCR unavailable")));
+        }
+    }
+    request.callback("", 0, false, request.user_data);
+}
+
+// 平台钩子：把 BGRA 预乘图像转成 RGBA_8888，交给 ArkTS 的 Core Vision Kit 识别。
+pub fn ocrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
+    if (width <= 0 or height <= 0 or stride_pixels < width) return false;
+    const w: usize = @intCast(width);
+    const h: usize = @intCast(height);
+    const stride: usize = @intCast(stride_pixels);
+    const buffer = allocator.alloc(u8, w * h * 4) catch |err| {
+        std.log.err("贴图文字识别：分配 {d} 字节图像缓冲失败（{t}）", .{ w * h * 4, err });
+        return false;
+    };
+    for (0..h) |y| {
+        const row = pixels_bgra + y * stride;
+        const out = buffer[y * w * 4 ..][0 .. w * 4];
+        for (0..w) |x| {
+            const value = row[x];
+            out[x * 4 + 0] = @truncate(value >> 16);
+            out[x * 4 + 1] = @truncate(value >> 8);
+            out[x * 4 + 2] = @truncate(value);
+            out[x * 4 + 3] = @truncate(value >> 24);
+        }
+    }
+    const token = next_ocr_token;
+    next_ocr_token +%= 1;
+    if (next_ocr_token == 0) next_ocr_token = 1;
+    var stored = false;
+    for (&ocr_images) |*entry| {
+        if (entry.* != null) continue;
+        entry.* = .{ .token = token, .pixels = buffer };
+        stored = true;
+        break;
+    }
+    if (!stored) {
+        allocator.free(buffer);
+        std.log.err("贴图文字识别：等待识别的图像超过 {d} 张", .{max_ocr_images});
+        return false;
+    }
+    const slot = if (user_data == null) pin_ocr_slot else null;
+    var generation: u32 = 0;
+    if (slot) |s| {
+        if (pins[s]) |*pin| generation = pin.generation;
+    }
+    const request = allocator.create(OcrRequest) catch {
+        dropOcrImage(token);
+        return false;
+    };
+    request.* = .{ .token = token, .callback = callback, .user_data = user_data, .slot = slot, .generation = generation };
+    var json_buffer: [128]u8 = undefined;
+    const json = std.fmt.bufPrint(&json_buffer, "{{\"token\":{d},\"width\":{d},\"height\":{d}}}", .{ token, width, height }) catch {
+        allocator.destroy(request);
+        dropOcrImage(token);
+        return false;
+    };
+    if (!state.callHost("ocr", json, ocrReply, request)) {
+        allocator.destroy(request);
+        dropOcrImage(token);
+        return false;
+    }
+    return true;
 }
 
 // 贴图默认置顶的开关写回配置（菜单里的「默认置顶」），之后新建的贴图沿用这个设置。

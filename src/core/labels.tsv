@@ -286,3 +286,4 @@ rec_saved_gap	%s (partial audio: %s)	%s（部分录音：%s）	%s（部分錄音
 rec_saved_audio	%s (audio: %s)	%s（音轨：%s）	%s（音軌：%s）	%s（音声：%s）	%s (오디오: %s)	%s (audio : %s)	%s (Audio: %s)	%s (audio: %s)
 rec_saved	Recording saved	录屏已保存	螢幕錄影已儲存	録画を保存しました	녹화 저장됨	Enregistrement sauvegardé	Aufnahme gespeichert	Grabación guardada
 rec_interrupted	Recording interrupted. Clip saved	录屏中断，已保存录制内容	錄影中斷，已儲存錄製內容	録画が中断されました。録画済みの映像を保存しました	녹화가 중단되어 녹화한 영상을 저장했습니다	Enregistrement interrompu. Vidéo enregistrée	Aufnahme unterbrochen. Video gespeichert	Grabación interrumpida. Vídeo guardado
+nudge_auth	Arrow-key nudging requires input injection permission	方向键微调需要允许输入注入授权	方向鍵微調需要允許輸入注入授權	矢印キーの微調整には入力注入の許可が必要です	방향키 미세 조정에는 입력 주입 권한이 필요합니다	Le déplacement par les flèches nécessite l’autorisation d’injection d’entrée	Das Verschieben mit den Pfeiltasten erfordert die Berechtigung zur Eingabeinjektion	El ajuste con las flechas requiere permiso de inyección de entrada

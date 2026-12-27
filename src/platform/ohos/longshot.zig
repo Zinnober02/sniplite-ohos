@@ -1,7 +1,7 @@
 //
 // longshot.zig
 //
-// 长截图采集与滚轮注入。
+// 长截图采集与触摸滑动注入。
 //
 
 const std = @import("std");
@@ -9,7 +9,7 @@ const types = @import("sniplite_types");
 const state = @import("state.zig");
 const ui_thread = @import("ui_thread.zig");
 const input_inject = @import("input_inject.zig");
-// 界面（工具栏、预览条、导出与退出确认）在 longshot_ui.zig；本文件只管采集与滚轮注入。
+// 界面（工具栏、预览条、导出与退出确认）在 longshot_ui.zig；本文件只管采集与滚动注入。
 const longshot_ui = @import("longshot_ui.zig");
 
 // ---- 核心导出的 C ABI ------------------------------------------------------
@@ -181,6 +181,7 @@ const Session = struct {
     disconnected: bool = false,
     deadline_ms: f64 = 0,
     ticker: ?std.Thread = null,
+    swipe_thread: ?std.Thread = null,
     listener: Listener = .{},
 };
 
@@ -188,7 +189,7 @@ const Session = struct {
 var session: Session = .{};
 var generation: std.atomic.Value(u32) = .init(0);
 
-const EventKind = enum { state_change, capture_error, tick, injection_status };
+const EventKind = enum { state_change, capture_error, tick, injection_status, swipe_result };
 
 const Event = struct {
     gen: u32,
@@ -203,8 +204,7 @@ const Frame = struct {
     pixels: []u32,
 };
 
-fn postEvent(kind: EventKind, code: i32) void {
-    const gen = generation.load(.acquire);
+fn postEventFor(gen: u32, kind: EventKind, code: i32) void {
     const allocator = std.heap.c_allocator;
     const event = allocator.create(Event) catch {
         std.log.err("长截图事件分配失败", .{});
@@ -215,6 +215,10 @@ fn postEvent(kind: EventKind, code: i32) void {
         allocator.destroy(event);
         std.log.err("长截图事件投递到 UI 线程失败", .{});
     }
+}
+
+fn postEvent(kind: EventKind, code: i32) void {
+    postEventFor(generation.load(.acquire), kind, code);
 }
 
 // ---- 采集回调（OH_AVScreenCapture 的线程）---------------------------------
@@ -356,14 +360,7 @@ fn feedFrame(frame: *Frame) void {
     }
 }
 
-// ---- 滚轮注入（UI 线程）---------------------------------------------------
-
-// 注入一次滚轮：一条 begin/update/end 轴序列，每个刻度 15 度，向下滚动为正。
-fn injectWheel(notches: u32) i32 {
-    const center_x = session.region.left + @divTrunc(session.region.width(), 2);
-    const center_y = session.region.top + @divTrunc(session.region.height(), 2);
-    return input_inject.scrollWheel(@intCast(session.display_id), center_x, center_y, notches);
-}
+// ---- 滚动注入（UI 线程）---------------------------------------------------
 
 fn injectionAuthorizedCallback(status: i32) callconv(.c) void {
     const text = switch (status) {
@@ -378,13 +375,38 @@ fn injectionAuthorizedCallback(status: i32) callconv(.c) void {
 
 // 注入不可用：停自动滚动并通知宿主；验证入口直接收尾。
 fn injectionUnavailable(reason: []const u8) void {
-    std.log.warn("滚轮注入不可用（{s}），停止自动滚动", .{reason});
+    std.log.warn("滚动注入不可用（{s}），停止自动滚动", .{reason});
     session.auto_scroll = false;
     if (session.probe) {
         abortProbe();
         return;
     }
     if (session.listener.onInjectionDenied) |callback| callback(session.listener.ctx);
+}
+
+// 触摸滑动线程结束后回到 UI 线程处理授权与失败计数。
+fn onSwipeResult(ret: i32) void {
+    if (ret == 0) {
+        if (session.inject_failures != 0) std.log.info("触摸滑动注入恢复正常", .{});
+        session.inject_failures = 0;
+        if (!session.injected) {
+            session.injected = true;
+            std.log.info("触摸滑动注入成功", .{});
+        }
+        return;
+    }
+    if (ret == input_inject.input_permission_denied) {
+        std.log.warn("触摸滑动注入没有权限，改为申请注入授权", .{});
+        session.inject_authorized = false;
+        session.inject_requested = false;
+        requestInjection();
+        return;
+    }
+    session.inject_failures += 1;
+    std.log.err("触摸滑动注入失败 ret={d}（第 {d} 次）", .{ ret, session.inject_failures });
+    if (session.inject_failures >= 5) {
+        injectionUnavailable("连续注入失败");
+    }
 }
 
 // 没有注入授权时申请弹窗授权。
@@ -443,6 +465,7 @@ fn tickAuthorization() void {
 }
 
 const SwipeJob = struct {
+    gen: u32,
     display: i32,
     x: i32,
     from_y: i32,
@@ -453,6 +476,7 @@ const SwipeJob = struct {
 fn swipeJob(job: SwipeJob) void {
     const ret = input_inject.swipe(job.display, job.x, job.from_y, job.to_y, job.now_us);
     if (ret != 0) std.log.err("触摸滑动注入失败 ret={d}", .{ret});
+    postEventFor(job.gen, .swipe_result, ret);
 }
 
 fn scrollStep() void {
@@ -460,22 +484,24 @@ fn scrollStep() void {
     const center_x = session.region.left + @divTrunc(session.region.width(), 2);
     const center_y = session.region.top + @divTrunc(session.region.height(), 2);
     const job = SwipeJob{
+        .gen = generation.load(.acquire),
         .display = @intCast(session.display_id),
         .x = center_x,
-        .from_y = center_y - @divTrunc(step_px, 2),
-        .to_y = center_y + @divTrunc(step_px, 2),
+        .from_y = center_y + @divTrunc(step_px, 2),
+        .to_y = center_y - @divTrunc(step_px, 2),
         .now_us = @intFromFloat(state.monotonicMs() * 1000.0),
     };
+    if (session.swipe_thread) |thread| {
+        thread.join();
+        session.swipe_thread = null;
+    }
     const thread = std.Thread.spawn(.{}, swipeJob, .{job}) catch {
         std.log.err("触摸滑动线程创建失败", .{});
         session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
         return;
     };
-    thread.detach();
-    if (!session.injected) {
-        session.injected = true;
-        std.log.info("触摸滑动注入已派发：displayId={d} x={d} y={d}->{d}", .{ session.display_id, job.x, job.from_y, job.to_y });
-    }
+    session.swipe_thread = thread;
+    std.log.info("触摸滑动注入已派发：displayId={d} x={d} y={d}->{d}", .{ session.display_id, job.x, job.from_y, job.to_y });
     session.next_scroll_ms = state.monotonicMs() + scroll_interval_ms;
 }
 
@@ -504,6 +530,10 @@ fn stopSession(cancel_core: bool) void {
     if (session.ticker) |thread| {
         thread.join();
         session.ticker = null;
+    }
+    if (session.swipe_thread) |thread| {
+        thread.join();
+        session.swipe_thread = null;
     }
     stopCapture();
     session = .{};
@@ -626,12 +656,13 @@ fn handleEvent(data: ?*anyopaque) callconv(.c) void {
             captureLost();
         },
         .tick => onUiTick(),
+        .swipe_result => onSwipeResult(event.code),
         .injection_status => {
             switch (event.code) {
                 injection_authorized => {
                     session.inject_authorized = true;
                     session.inject_requested = false;
-                    std.log.info("注入授权已通过，开始滚轮注入", .{});
+                    std.log.info("注入授权已通过，开始滚动注入", .{});
                 },
                 injection_unauthorized => {
                     injectionUnavailable("用户拒绝了注入授权");
@@ -793,7 +824,7 @@ pub fn sessionLive() bool {
     return session.active and !session.disconnected;
 }
 
-// 设备验证入口：不显示窗口，抓帧送核心 stitcher 并注入滚轮，8 秒后自动收尾。
+// 设备验证入口：不显示窗口，抓帧送核心 stitcher 并注入触摸滑动，8 秒后自动收尾。
 pub fn probe(display_id: u64, left: i32, top: i32, right: i32, bottom: i32) bool {
     if (!state.runtime.started) {
         std.log.err("longProbe: 核心未启动", .{});

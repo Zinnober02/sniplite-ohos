@@ -20,6 +20,7 @@ extern "c" fn snip_core_output_dir(recording: bool) [*:0]const u8;
 extern "c" fn snip_core_file_stem(date: *const [6]u16, out: [*]u8, capacity: usize) bool;
 extern "c" fn snip_core_file_suffix(index: u32, out: *[5]u8) bool;
 extern "c" fn snip_core_set_output_dir(recording: bool, path: [*:0]const u8) bool;
+extern "c" fn snip_core_set_last_dir(path: [*:0]const u8) void;
 extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
 
 // ---- OH_ImagePackerNative -------------------------------------------------
@@ -296,11 +297,13 @@ fn saveNamed(path: [:0]const u8, format: types.ImageFormat, pixels: [*]const u32
 
 // ---- 保存对话框（异步） ----------------------------------------------------
 
-// 另存为对话框：先把按默认格式编码好的字节写进沙箱临时文件，等 savePath 返回 fd 后拷贝。
+// 另存为对话框：先保留一份像素副本，等 savePath 返回所选格式与 fd 后再编码到临时文件并拷贝。
 var save_pending: bool = false;
 var save_result_ready: bool = false;
 var save_result_ok: bool = false;
-var save_format: types.ImageFormat = .png;
+var save_pixels: ?[]u32 = null;
+var save_width: i32 = 0;
+var save_height: i32 = 0;
 var save_temp_path: [path_cap]u8 = @splat(0);
 var save_temp_len: usize = 0;
 var save_trigger: dialogs.SavedInput = .none;
@@ -345,6 +348,43 @@ fn removeTemp() void {
     save_temp_len = 0;
 }
 
+fn clearSavePixels() void {
+    if (save_pixels) |pixels| std.heap.c_allocator.free(pixels);
+    save_pixels = null;
+    save_width = 0;
+    save_height = 0;
+}
+
+fn abortSave(notify_error: bool) void {
+    removeTemp();
+    clearSavePixels();
+    if (notify_error) notify("error", std.mem.span(snip_core_translate("Save failed")));
+    if (save_done_handler) |handler| handler(false, save_done_ctx);
+}
+
+// 另存为成功的唯一目录记忆入口，写进核心的 last_dir。
+fn rememberLastDir(directory: []const u8) void {
+    if (directory.len == 0 or directory.len >= state.max_path) {
+        std.log.warn("另存为目录为空或过长，跳过 last_dir 记录：{d} 字节", .{directory.len});
+        return;
+    }
+    if (directory[0] != '/') {
+        std.log.warn("另存为目录不是绝对路径，跳过 last_dir 记录：{s}", .{directory});
+        return;
+    }
+    var buffer: [state.max_path]u8 = @splat(0);
+    @memcpy(buffer[0..directory.len], directory);
+    snip_core_set_last_dir(buffer[0..directory.len :0].ptr);
+    std.log.info("另存为目录已记住：{s}", .{directory});
+}
+
+fn formatFromSuffixName(name: []const u8) ?types.ImageFormat {
+    if (std.ascii.eqlIgnoreCase(name, "png")) return .png;
+    if (std.ascii.eqlIgnoreCase(name, "jpg") or std.ascii.eqlIgnoreCase(name, "jpeg")) return .jpeg;
+    if (std.ascii.eqlIgnoreCase(name, "bmp")) return .bmp;
+    return null;
+}
+
 fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     save_pending = false;
     if (!ok) {
@@ -357,52 +397,86 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
             cancelled = error_reply.boolean("cancelled") orelse false;
         }
         if (!cancelled) notify("error", std.mem.span(snip_core_translate("Save failed")));
-        removeTemp();
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(false);
         return;
     }
-    const Reply = struct { fd: i64, uri: ?[]const u8 = null };
+    const Reply = struct {
+        fd: i64,
+        uri: ?[]const u8 = null,
+        suffixIndex: ?i64 = null,
+        suffix: ?[]const u8 = null,
+        directory: ?[]const u8 = null,
+    };
     var arena = std.heap.ArenaAllocator.init(std.heap.c_allocator);
     defer arena.deinit();
     const reply = std.json.parseFromSliceLeaky(Reply, arena.allocator(), json, .{ .ignore_unknown_fields = true }) catch |err| {
         std.log.err("savePath 结果无法解析（{s}）: {s}", .{ @errorName(err), json });
-        removeTemp();
-        notify("error", std.mem.span(snip_core_translate("Save failed")));
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(true);
         return;
     };
     if (reply.fd < 0 or reply.fd > std.math.maxInt(i32)) {
         std.log.err("savePath 返回非法 fd: {d}", .{reply.fd});
-        removeTemp();
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(true);
         return;
     }
     const uri = reply.uri orelse "";
-    // 用户改了扩展名就说明所选格式与已编码内容不一致，显式失败而不是写错格式。
-    if (formatFromSuffix(uri)) |chosen| {
-        if (chosen != save_format) {
-            std.log.err("保存目标扩展名与编码格式不一致: 已编码 {s}，URI={s}", .{ @tagName(save_format), uri });
+    // 保存对话框的格式选择优先，suffixIndex 是 fileSuffixChoices 的下标。
+    var chosen: ?types.ImageFormat = if (reply.suffix) |suffix| formatFromSuffixName(suffix) else null;
+    if (chosen == null) {
+        if (reply.suffixIndex) |index| {
+            chosen = switch (index) {
+                0 => .png,
+                1 => .jpeg,
+                else => null,
+            };
+        }
+    }
+    if (chosen == null) chosen = formatFromSuffix(uri);
+    const format = chosen orelse {
+        std.log.err("保存对话框没有给出 PNG/JPEG 格式选择：suffixIndex={d} suffix={s} uri={s}", .{ reply.suffixIndex orelse -1, reply.suffix orelse "", uri });
+        _ = close(@intCast(reply.fd));
+        abortSave(true);
+        return;
+    };
+    // 用户改了扩展名就说明所选格式与文件后缀不一致，显式失败避免写错格式。
+    if (formatFromSuffix(uri)) |from_uri| {
+        if (from_uri != format) {
+            std.log.err("保存目标扩展名与所选格式不一致: 所选 {s}，URI={s}", .{ @tagName(format), uri });
             _ = close(@intCast(reply.fd));
-            removeTemp();
-            notify("error", std.mem.span(snip_core_translate("Save failed")));
-            if (save_done_handler) |handler| handler(false, save_done_ctx);
+            abortSave(true);
             return;
         }
     }
-    if (save_temp_len == 0) {
-        std.log.err("savePath 返回时没有已编码的临时文件", .{});
+    const pixels = save_pixels orelse {
+        std.log.err("savePath 返回时没有待保存的像素副本", .{});
         _ = close(@intCast(reply.fd));
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(true);
+        return;
+    };
+    const temp = tempPath() orelse {
+        _ = close(@intCast(reply.fd));
+        abortSave(true);
+        return;
+    };
+    const temp_fd = open(temp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_uint, 0o600));
+    if (temp_fd < 0) {
+        std.log.err("无法创建临时图像文件 {s}: errno={d}", .{ temp, errno() });
+        _ = close(@intCast(reply.fd));
+        abortSave(true);
         return;
     }
-    const temp = save_temp_path[0..save_temp_len :0];
+    const encoded = encodeToFd(temp_fd, format, pixels.ptr, save_width, save_height, save_width);
+    const temp_closed = close(temp_fd) == 0;
+    if (!encoded or !temp_closed) {
+        _ = close(@intCast(reply.fd));
+        abortSave(true);
+        return;
+    }
     const source_fd = open(temp.ptr, 0, @as(c_uint, 0));
     if (source_fd < 0) {
         std.log.err("无法打开临时图像文件 {s}: errno={d}", .{ temp, errno() });
         _ = close(@intCast(reply.fd));
-        removeTemp();
-        notify("error", std.mem.span(snip_core_translate("Save failed")));
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(true);
         return;
     }
     var buf: [64 * 1024]u8 = undefined;
@@ -428,11 +502,12 @@ fn savePathResult(ok: bool, json: []const u8, _: ?*anyopaque) void {
     removeTemp();
     if (!copy_ok or !closed) {
         std.log.err("保存到目标失败: {s}", .{uri});
-        notify("error", std.mem.span(snip_core_translate("Save failed")));
-        if (save_done_handler) |handler| handler(false, save_done_ctx);
+        abortSave(true);
         return;
     }
-    std.log.info("已另存为 {d} 字节: {s}", .{ copied, uri });
+    clearSavePixels();
+    rememberLastDir(reply.directory orelse "");
+    std.log.info("已另存为 {d} 字节（{s}）: {s}", .{ copied, @tagName(format), uri });
     notify("info", std.mem.span(snip_core_translate("Saved")));
     save_result_ready = true;
     save_result_ok = true;
@@ -489,7 +564,6 @@ fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width
     }
     const settings = sys.settings();
     const format: types.ImageFormat = if (settings.save_jpeg) .jpeg else .png;
-    save_format = format;
     var stem_buf: [96]u8 = undefined;
     const given = std.mem.span(default_name_utf8);
     var stem: []const u8 = undefined;
@@ -519,26 +593,26 @@ fn startSaveDialog(default_name_utf8: [*:0]const u8, pixels: [*]const u32, width
     // 保存 picker 挂在发起保存的窗口上，窗口编号由调用方明确给出。
     var json_buf: [1200]u8 = undefined;
     const json = std.fmt.bufPrint(&json_buf, "{{\"suggestedName\":{s},\"windowId\":{d}}}", .{ quoted_name, host_window_id }) catch return false;
-    const temp = tempPath() orelse return false;
-    const temp_fd = open(temp.ptr, O_WRONLY | O_CREAT | O_TRUNC, @as(c_uint, 0o600));
-    if (temp_fd < 0) {
-        std.log.err("无法创建临时图像文件 {s}: errno={d}", .{ temp, errno() });
-        return false;
-    }
-    const encoded = encodeToFd(temp_fd, format, pixels, width, height, stride_pixels);
-    const temp_closed = close(temp_fd) == 0;
-    if (!encoded or !temp_closed) {
-        removeTemp();
+    const w: usize = @intCast(width);
+    const h: usize = @intCast(height);
+    const stride: usize = @intCast(stride_pixels);
+    const copy = std.heap.c_allocator.alloc(u32, w * h) catch {
+        std.log.err("另存为像素副本分配失败: {d}x{d}", .{ width, height });
         notify("error", std.mem.span(snip_core_translate("Save failed")));
         return false;
-    }
+    };
+    for (0..h) |y| @memcpy(copy[y * w ..][0..w], pixels[y * stride ..][0..w]);
+    clearSavePixels();
+    save_pixels = copy;
+    save_width = width;
+    save_height = height;
     save_trigger = if (replay) dialogs.savedInput() else .none;
     save_from_pin = !replay;
     save_pending = true;
     if (!state.callHost("savePath", json, savePathResult, null)) {
         save_pending = false;
         save_from_pin = false;
-        removeTemp();
+        clearSavePixels();
         std.log.err("savePath op 发送失败", .{});
         return false;
     }
@@ -669,7 +743,8 @@ pub fn pickConfigDir(window_id: u32) bool {
 
 // 核心停止时清掉未结算状态与临时文件。
 pub fn reset() void {
-    if (save_pending) removeTemp();
+    removeTemp();
+    clearSavePixels();
     save_pending = false;
     save_result_ready = false;
     save_from_pin = false;

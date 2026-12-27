@@ -8,6 +8,9 @@ const std = @import("std");
 const types = @import("sniplite_types");
 const state = @import("state.zig");
 const surface = @import("surface.zig");
+const ui_thread = @import("ui_thread.zig");
+const clipboard = @import("clipboard.zig");
+const ime = @import("ime.zig");
 // 选目录走 image.zig（它负责 pickFolder op、权限激活与 snip_core_set_output_dir）。
 const image = @import("image.zig");
 // 配置目录与配置文件的位置（动作 2、3 显示给用户）。
@@ -95,6 +98,10 @@ var field_focused: bool = false;
 var draft: [1024]u8 = undefined;
 var draft_len: usize = 0;
 var draft_field: u32 = 0;
+var draft_cursor: usize = 0;
+var draft_anchor: usize = 0;
+var scroll_x: f32 = 0.0;
+var field_dragging: bool = false;
 var text_hook_warned: bool = false;
 
 // 其他模块改了核心设置（例如快捷键注册失败标记）后要求重画画布。
@@ -136,7 +143,12 @@ pub fn reset() void {
     field_focused = false;
     draft_len = 0;
     draft_field = 0;
+    draft_cursor = 0;
+    draft_anchor = 0;
+    scroll_x = 0.0;
+    field_dragging = false;
     text_hook_warned = false;
+    ime.selection_handler = handleImeSelection;
 }
 
 // ---- 屏幕参数 --------------------------------------------------------------
@@ -173,21 +185,26 @@ fn sendVisible(shown: bool) bool {
 }
 
 
-// imeCaret：把输入法接收节点挪到字段位置。字段没聚焦时收回。
-fn sendImeCaret(visible_now: bool) void {
+// 设置窗字段改走原生输入法客户端，字段位置即输入法光标矩形。
+fn showFieldIme() void {
     if (window_id == 0) {
-        std.log.warn("设置窗：窗口编号还没有就绪，跳过 imeCaret", .{});
+        std.log.warn("设置窗：窗口编号还没有就绪，跳过输入法绑定", .{});
         return;
     }
     const rect = screenFieldRect();
-    var buffer: [192]u8 = undefined;
-    // windowId 是给 ArkTS 的提示：设置窗的输入法节点应该落在设置窗页面里。
-    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"visible\":{s}}}", .{
-        window_id, display_id, rect.left, rect.top, rect.right, rect.bottom, if (visible_now) "true" else "false",
-    }) catch return;
-    if (!state.callHost("imeCaret", json, null, null)) {
-        std.log.err("发出 imeCaret 失败：{s}", .{json});
-    }
+    if (rect.is_empty()) return;
+    ime.show(window_id, display_id, rect);
+    syncImeContext();
+}
+
+fn hideFieldIme() void {
+    if (window_id == 0) return;
+    ime.hide(window_id);
+}
+
+// 把字段文字与选区交给输入法，候选窗与组字状态跟得上编辑结果。
+fn syncImeContext() void {
+    ime.setContext(draft[0..draft_len], draft_cursor, draft_anchor);
 }
 
 // 通知走 notify 通知类 op（ArkTS 侧不需要答复）。
@@ -349,8 +366,9 @@ fn releaseWindow() void {
     snip_core_prefs_blur();
     if (field_focused) {
         field_focused = false;
-        sendImeCaret(false);
     }
+    hideFieldIme();
+    field_dragging = false;
     window_id = 0;
     visible = false;
     animating = false;
@@ -443,47 +461,106 @@ pub fn animationActive() bool {
     return visible and animating;
 }
 
-// 字段文字由平台画：核心的画布只画字段底框。
-fn drawFieldText(pixels: []u32, width: i32, height: i32, scale: f32) void {
-    const rect = snip_core_prefs_field_rect();
-    if (rect.right <= rect.left or rect.bottom <= rect.top) return;
-    const clipped = rect.intersect(.{ .right = width, .bottom = height });
-    if (clipped.is_empty()) return;
-    if (draft_len == 0) return;
-    const hooks = state.hooks orelse {
-        warnTextHookOnce("平台钩子表没有挂上，字段文字画不出来");
-        return;
-    };
-    const measure = hooks.text_measure orelse {
-        warnTextHookOnce("text_measure 还没有实现，字段文字画不出来");
-        return;
-    };
-    const rasterize = hooks.text_rasterize orelse {
-        warnTextHookOnce("text_rasterize 还没有实现，字段文字画不出来");
-        return;
-    };
-    const font = types.Font{
+fn fieldFont(scale: f32) types.Font {
+    return .{
         .pixel_size = 14.0 * scale,
         .bold = false,
         .monospace = false,
         .italic = false,
         .family = null,
     };
-    const inset: i32 = @max(2, @divTrunc(clipped.height(), 6));
-    const mask_w = clipped.width() - inset;
-    const measured = measure(hooks.context, &font, draft[0..draft_len].ptr, draft_len);
-    const mask_h = @min(@max(measured.height, 1), clipped.height());
-    if (mask_w <= 0 or mask_h <= 0) return;
-    const mask = allocator.alloc(u8, @as(usize, @intCast(mask_w)) * @as(usize, @intCast(mask_h))) catch {
-        std.log.err("设置窗：分配字段文字掩码失败", .{});
+}
+
+// 字段文字区：底框去掉左右内边距，裁剪到画布范围内。
+fn fieldContentRect(width: i32, height: i32) ?types.Rect {
+    const rect = snip_core_prefs_field_rect();
+    const clipped = rect.intersect(.{ .left = 0, .top = 0, .right = width, .bottom = height });
+    if (clipped.is_empty()) return null;
+    const inset = @max(2, @divTrunc(clipped.height(), 6));
+    const left = clipped.left + inset;
+    const right = clipped.right - inset;
+    if (right <= left) return null;
+    return .{ .left = left, .top = clipped.top, .right = right, .bottom = clipped.bottom };
+}
+
+fn measureFieldText(font: *const types.Font, text: []const u8) ?types.Size {
+    if (text.len == 0) return .{};
+    const hooks = state.hooks orelse return null;
+    const measure = hooks.text_measure orelse return null;
+    return measure(hooks.context, font, text.ptr, text.len);
+}
+
+fn prefixWidth(font: *const types.Font, end: usize) ?i32 {
+    const clamped = @min(end, draft_len);
+    if (clamped == 0) return 0;
+    const measured = measureFieldText(font, draft[0..clamped]) orelse return null;
+    return measured.width;
+}
+
+// 字段文字由平台画：核心的画布只画字段底框，这里画选区、文字与光标。
+fn drawFieldText(pixels: []u32, width: i32, height: i32, scale: f32) void {
+    const content = fieldContentRect(width, height) orelse return;
+    if (draft_len == 0 and !field_focused) return;
+    const hooks = state.hooks orelse {
+        warnTextHookOnce("平台钩子表没有挂上，字段文字画不出来");
         return;
     };
-    defer allocator.free(mask);
-    @memset(mask, 0);
-    rasterize(hooks.context, &font, draft[0..draft_len].ptr, draft_len, mask.ptr, mask_w, mask_h, mask_w);
-    // 文字颜色跟主题走：深色主题浅字，浅色主题深字。
-    const color: u32 = if (snip_core_is_dark_theme()) 0xFFEEEFEE else 0xFF202221;
-    blendMask(pixels, width, clipped.left + inset, clipped.top + @divTrunc(clipped.height() - mask_h, 2), mask, mask_w, mask_h, mask_w, color);
+    if (hooks.text_measure == null) {
+        warnTextHookOnce("text_measure 还没有实现，字段文字画不出来");
+        return;
+    }
+    const rasterize = hooks.text_rasterize orelse {
+        warnTextHookOnce("text_rasterize 还没有实现，字段文字画不出来");
+        return;
+    };
+    const font = fieldFont(scale);
+    const total = measureFieldText(&font, draft[0..draft_len]) orelse return;
+    const content_w: f32 = @floatFromInt(content.width());
+    if (field_focused) {
+        const cursor_w = prefixWidth(&font, draft_cursor) orelse 0;
+        const cursor_x: f32 = @floatFromInt(cursor_w);
+        if (cursor_x < scroll_x) scroll_x = cursor_x;
+        if (cursor_x > scroll_x + content_w) scroll_x = cursor_x - content_w;
+    } else {
+        scroll_x = 0.0;
+    }
+    const total_w: f32 = @floatFromInt(total.width);
+    const max_scroll = @max(0.0, total_w - content_w);
+    scroll_x = @min(@max(scroll_x, 0.0), max_scroll);
+    const text_top = content.top + @divTrunc(content.height() - total.height, 2);
+    // 选区先画，文字随后叠在上面。
+    const sel = selectionRange();
+    if (field_focused and sel.start != sel.end) {
+        const start_w = prefixWidth(&font, sel.start) orelse 0;
+        const end_w = prefixWidth(&font, sel.end) orelse 0;
+        const sel_left = content.left + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(start_w)) - scroll_x)));
+        const sel_right = content.left + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(end_w)) - scroll_x)));
+        if (sel_right > sel_left) {
+            const sel_color: u32 = if (snip_core_is_dark_theme()) 0x704A90D9 else 0x603A7FD9;
+            fillRectBlend(pixels, width, content, sel_left, content.top + 1, sel_right, content.bottom - 1, sel_color);
+        }
+    }
+    if (draft_len > 0 and total.width > 0 and total.height > 0) {
+        const mask_w = total.width;
+        const mask_h = @min(@max(total.height, 1), content.height());
+        const mask = allocator.alloc(u8, @as(usize, @intCast(mask_w)) * @as(usize, @intCast(mask_h))) catch {
+            std.log.err("设置窗：分配字段文字掩码失败", .{});
+            return;
+        };
+        defer allocator.free(mask);
+        @memset(mask, 0);
+        rasterize(hooks.context, &font, draft[0..draft_len].ptr, draft_len, mask.ptr, mask_w, mask_h, mask_w);
+        const color: u32 = if (snip_core_is_dark_theme()) 0xFFEEEFEE else 0xFF202221;
+        const draw_left = content.left - @as(i32, @intFromFloat(@round(scroll_x)));
+        blendMaskClipped(pixels, width, draw_left, text_top, mask, mask_w, mask_h, mask_w, color, content);
+    }
+    if (field_focused) {
+        const cursor_w = prefixWidth(&font, draft_cursor) orelse 0;
+        const caret_x = content.left + @as(i32, @intFromFloat(@round(@as(f32, @floatFromInt(cursor_w)) - scroll_x)));
+        const caret_inset = @max(1, @divTrunc(content.height(), 6));
+        const color: u32 = if (snip_core_is_dark_theme()) 0xFFEEEFEE else 0xFF202221;
+        fillRectBlend(pixels, width, content, caret_x, content.top + caret_inset, caret_x + 2, content.bottom - caret_inset, color);
+    }
 }
 
 fn warnTextHookOnce(message: []const u8) void {
@@ -492,33 +569,65 @@ fn warnTextHookOnce(message: []const u8) void {
     std.log.err("设置窗：{s}", .{message});
 }
 
-// 把 8 位 alpha 掩码按颜色叠到 BGRA 画布上。
-fn blendMask(dst: []u32, dst_stride: i32, left: i32, top: i32, mask: []const u8, w: i32, h: i32, mask_stride: i32, color: u32) void {
+fn blendChannel(behind: u32, over: u32, alpha: u32) u32 {
+    return (behind * (255 - alpha) + over * alpha + 127) / 255;
+}
+
+// 把 8 位 alpha 掩码按颜色叠到 BGRA 画布上，只写 clip 内的像素。
+fn blendMaskClipped(dst: []u32, dst_stride: i32, left: i32, top: i32, mask: []const u8, w: i32, h: i32, mask_stride: i32, color: u32, clip: types.Rect) void {
     const stride: usize = @intCast(dst_stride);
     const mstride: usize = @intCast(mask_stride);
     const red: u32 = (color >> 16) & 0xFF;
     const green: u32 = (color >> 8) & 0xFF;
     const blue: u32 = color & 0xFF;
-    for (0..@as(usize, @intCast(h))) |y| {
-        const row = @as(usize, @intCast(top)) + y;
-        if (row >= dst_stride) return;
+    const color_alpha: u32 = (color >> 24) & 0xFF;
+    const y0 = @max(0, clip.top - top);
+    const y1 = @min(h, clip.bottom - top);
+    const x0 = @max(0, clip.left - left);
+    const x1 = @min(w, clip.right - left);
+    if (x0 >= x1 or y0 >= y1) return;
+    const dst_height = dst.len / @as(usize, @intCast(stride));
+    for (@as(usize, @intCast(y0))..@as(usize, @intCast(y1))) |y| {
+        const row_i = top + @as(i32, @intCast(y));
+        if (row_i < 0 or @as(usize, @intCast(row_i)) >= dst_height) continue;
         const mask_row = y * mstride;
-        const dst_row = row * stride + @as(usize, @intCast(left));
-        for (0..@as(usize, @intCast(w))) |x| {
+        const dst_row = @as(usize, @intCast(row_i)) * stride;
+        for (@as(usize, @intCast(x0))..@as(usize, @intCast(x1))) |x| {
+            const col_i = left + @as(i32, @intCast(x));
+            if (col_i < 0 or col_i >= dst_stride) continue;
             const alpha = mask[mask_row + x];
             if (alpha == 0) continue;
-            const at = dst_row + x;
-            if (at >= dst.len) return;
+            const at = dst_row + @as(usize, @intCast(col_i));
+            if (at >= dst.len) continue;
             const under = dst[at];
-            const mix = struct {
-                fn channel(behind: u32, over: u32, a: u32) u32 {
-                    return (behind * (255 - a) + over * a + 127) / 255;
-                }
-            };
-            const a: u32 = alpha;
-            const b = mix.channel(under & 0xFF, blue, a);
-            const g = mix.channel((under >> 8) & 0xFF, green, a);
-            const r = mix.channel((under >> 16) & 0xFF, red, a);
+            const a: u32 = @as(u32, alpha) * color_alpha / 255;
+            const b = blendChannel(under & 0xFF, blue, a);
+            const g = blendChannel((under >> 8) & 0xFF, green, a);
+            const r = blendChannel((under >> 16) & 0xFF, red, a);
+            dst[at] = (under & 0xFF000000) | (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
+// 纯色矩形按 alpha 叠到 BGRA 画布上，选区与光标共用。
+fn fillRectBlend(dst: []u32, dst_stride: i32, clip: types.Rect, left: i32, top: i32, right: i32, bottom: i32, color: u32) void {
+    const rect = (types.Rect{ .left = left, .top = top, .right = right, .bottom = bottom }).intersect(clip);
+    if (rect.is_empty()) return;
+    const stride: usize = @intCast(dst_stride);
+    const alpha: u32 = (color >> 24) & 0xFF;
+    if (alpha == 0) return;
+    const red: u32 = (color >> 16) & 0xFF;
+    const green: u32 = (color >> 8) & 0xFF;
+    const blue: u32 = color & 0xFF;
+    for (@as(usize, @intCast(rect.top))..@as(usize, @intCast(rect.bottom))) |row_i| {
+        const row = row_i * stride;
+        for (@as(usize, @intCast(rect.left))..@as(usize, @intCast(rect.right))) |col_i| {
+            const at = row + col_i;
+            if (at >= dst.len) continue;
+            const under = dst[at];
+            const b = blendChannel(under & 0xFF, blue, alpha);
+            const g = blendChannel((under >> 8) & 0xFF, green, alpha);
+            const r = blendChannel((under >> 16) & 0xFF, red, alpha);
             dst[at] = (under & 0xFF000000) | (r << 16) | (g << 8) | b;
         }
     }
@@ -540,18 +649,25 @@ fn onResizeDispatch(_: []const u8, window: u32, surface_id: []const u8, width: i
     _ = render(false, null);
 }
 
-fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, _: u32) bool {
+fn onPointerDispatch(_: []const u8, window: u32, phase: types.PointerKind, x: i32, y: i32, button: types.Button, wheel: f32, modifiers: u32) bool {
     // 设置窗里右键没有动作，直接吃掉。
     if (button == .right) return true;
     if (!ownsWindow(window)) return false;
     if (!visible) return false;
     switch (phase) {
         .move => {
+            if (field_dragging and field_focused) {
+                draft_cursor = cursorAtX(x);
+                syncImeContext();
+                _ = render(false, null);
+                return false;
+            }
             if (snip_core_prefs_hover(x, y)) _ = render(false, null);
             updateCursor(x, y);
         },
-        .down, .double_click => onPress(x, y),
+        .down, .double_click => onPress(x, y, phase, modifiers),
         .up => {
+            field_dragging = false;
             _ = snip_core_prefs_mouse(.up, x, y, 0.0, state.monotonicMs());
             refreshPermissions();
             _ = render(false, null);
@@ -577,8 +693,8 @@ fn updateCursor(x: i32, y: i32) void {
     if (!state.callHost("cursor", json, null, null)) std.log.err("发出 cursor 失败：{s}", .{json});
 }
 
-// 按下：先交给画布，画布给出动作时执行动作，否则处理字段焦点。
-fn onPress(x: i32, y: i32) void {
+// 按下：先交给画布，画布给出动作时执行动作，否则处理字段焦点与光标位置。
+fn onPress(x: i32, y: i32, phase: types.PointerKind, modifiers: u32) void {
     const action = snip_core_prefs_mouse(.down, x, y, 0.0, state.monotonicMs());
     if (action != 0) {
         handleAction(action);
@@ -587,7 +703,19 @@ fn onPress(x: i32, y: i32) void {
     }
     const rect = snip_core_prefs_field_rect();
     if (snip_core_prefs_field() != 0 and !rect.is_empty() and rect.contains(x, y)) {
+        if (draft_field != snip_core_prefs_field()) resetFieldDraft();
         focusField();
+        if (phase == .double_click) {
+            draft_anchor = 0;
+            draft_cursor = draft_len;
+            field_dragging = false;
+        } else {
+            const pos = cursorAtX(x);
+            draft_cursor = pos;
+            if (modifiers & types.MOD_SHIFT == 0) draft_anchor = pos;
+            field_dragging = true;
+        }
+        syncImeContext();
     } else if (field_focused) {
         blurField();
     }
@@ -601,14 +729,17 @@ fn focusField() void {
     if (draft_field != field) resetFieldDraft();
     if (field_focused) return;
     field_focused = true;
-    sendImeCaret(true);
+    std.log.info("设置窗：字段获得焦点 field={d}，{d} 字节", .{ field, draft_len });
+    showFieldIme();
 }
 
 // 字段失去焦点：收回输入法，草稿保留到下次聚焦或重置。
 fn blurField() void {
     if (!field_focused) return;
     field_focused = false;
-    sendImeCaret(false);
+    field_dragging = false;
+    std.log.info("设置窗：字段失去焦点", .{});
+    hideFieldIme();
 }
 
 // 没有在编辑字段时，草稿跟着核心里的当前值走（例如刚用目录选择器换了路径）。
@@ -617,6 +748,9 @@ fn syncDraft() void {
     if (field == 0) {
         draft_len = 0;
         draft_field = 0;
+        draft_cursor = 0;
+        draft_anchor = 0;
+        scroll_x = 0.0;
         return;
     }
     const text = std.mem.span(snip_core_prefs_field_text());
@@ -629,58 +763,44 @@ fn resetFieldDraft() void {
     const field = snip_core_prefs_field();
     draft_field = field;
     draft_len = 0;
+    draft_cursor = 0;
+    draft_anchor = 0;
+    scroll_x = 0.0;
+    field_dragging = false;
     if (field == 0) return;
     const text = std.mem.span(snip_core_prefs_field_text());
     const copied = @min(text.len, draft.len - 1);
     @memcpy(draft[0..copied], text[0..copied]);
     draft_len = copied;
+    draft_cursor = draft_len;
+    draft_anchor = draft_len;
 }
 
 // 设置窗失去系统焦点时收起字段编辑，避免输入法文本继续写进草稿。
 pub fn onWindowFocus(window: u32, focused: bool) void {
-    if (focused or !ownsWindow(window) or !field_focused) return;
+    if (focused or !ownsWindow(window)) return;
     snip_core_prefs_blur();
     blurField();
+    hideFieldIme();
     _ = render(false, null);
 }
 
 // 输入法交来的文本：字段聚焦时进草稿，返回 true 表示已经收下。
 pub fn onText(text: []const u8) bool {
     if (!field_focused or text.len == 0) return false;
-    if (draft_len + text.len >= draft.len) {
+    if (!insertText(text)) {
         std.log.warn("设置窗：字段输入已达 {d} 字节上限", .{draft.len - 1});
         return true;
     }
-    @memcpy(draft[draft_len..][0..text.len], text);
-    draft_len += text.len;
     _ = render(false, null);
     return true;
 }
 
-// 键盘：字段聚焦时处理 Esc、Enter 与退格，其余交给核心的快捷键录制。
+// 键盘：字段聚焦时处理编辑键，其余交给核心的快捷键录制。
 pub fn onKey(window: u32, virtual_key: u32, modifiers: u32, is_down: bool) bool {
     if (window_id == 0 or window != window_id) return false;
     if (!is_down) return false;
-    if (field_focused) {
-        switch (virtual_key) {
-            27 => {
-                resetFieldDraft();
-                blurField();
-                _ = render(false, null);
-                return true;
-            },
-            13 => {
-                applyField();
-                return true;
-            },
-            8 => {
-                dropLastCodepoint();
-                _ = render(false, null);
-                return true;
-            },
-            else => {},
-        }
-    }
+    if (field_focused and handleFieldKey(virtual_key, modifiers)) return true;
     if (snip_core_prefs_key(virtual_key, modifiers)) {
         _ = render(false, null);
         return true;
@@ -700,13 +820,263 @@ fn onKeyDispatch(_: []const u8, window: u32, event: *const types.KeyEvent) bool 
     return onKey(window, event.virtual_key, event.modifiers, event.is_down);
 }
 
+const TextSelection = struct { start: usize, end: usize };
 
-// 退格删一个 UTF-8 码点。
-fn dropLastCodepoint() void {
-    if (draft_len == 0) return;
-    var at = draft_len - 1;
+fn selectionRange() TextSelection {
+    const start = @min(@min(draft_cursor, draft_anchor), draft_len);
+    const end = @min(@max(draft_cursor, draft_anchor), draft_len);
+    return .{ .start = start, .end = end };
+}
+
+fn prevBoundary(pos: usize) usize {
+    if (pos == 0 or draft_len == 0) return 0;
+    var at = @min(pos, draft_len) - 1;
     while (at > 0 and (draft[at] & 0xC0) == 0x80) at -= 1;
-    draft_len = at;
+    return at;
+}
+
+fn nextBoundary(pos: usize) usize {
+    if (pos >= draft_len) return draft_len;
+    var at = pos + 1;
+    while (at < draft_len and (draft[at] & 0xC0) == 0x80) at += 1;
+    return at;
+}
+
+fn clampBoundary(pos: usize) usize {
+    const clamped = @min(pos, draft_len);
+    if (clamped < draft_len and (draft[clamped] & 0xC0) == 0x80) return prevBoundary(clamped);
+    return clamped;
+}
+
+fn isSpaceByte(byte: u8) bool {
+    return byte == ' ' or byte == '\t' or byte == '\r' or byte == '\n';
+}
+
+fn setCursor(pos: usize, extend: bool) void {
+    const clamped = clampBoundary(pos);
+    draft_cursor = clamped;
+    if (!extend) draft_anchor = clamped;
+    syncImeContext();
+}
+
+fn moveByCodepoint(left: bool, extend: bool) void {
+    setCursor(if (left) prevBoundary(draft_cursor) else nextBoundary(draft_cursor), extend);
+}
+
+fn moveByWord(left: bool, extend: bool) void {
+    var pos = draft_cursor;
+    if (left) {
+        while (pos > 0 and isSpaceByte(draft[prevBoundary(pos)])) pos = prevBoundary(pos);
+        while (pos > 0 and !isSpaceByte(draft[prevBoundary(pos)])) pos = prevBoundary(pos);
+    } else {
+        while (pos < draft_len and !isSpaceByte(draft[pos])) pos = nextBoundary(pos);
+        while (pos < draft_len and isSpaceByte(draft[pos])) pos = nextBoundary(pos);
+    }
+    setCursor(pos, extend);
+}
+
+fn deleteSelection() bool {
+    const sel = selectionRange();
+    if (sel.start == sel.end) return false;
+    const tail = draft_len - sel.end;
+    if (tail > 0) std.mem.copyForwards(u8, draft[sel.start..][0..tail], draft[sel.end..draft_len]);
+    draft_len -= sel.end - sel.start;
+    draft_cursor = sel.start;
+    draft_anchor = sel.start;
+    return true;
+}
+
+fn deleteBackward() void {
+    if (deleteSelection()) return;
+    if (draft_cursor == 0) return;
+    const from = prevBoundary(draft_cursor);
+    const tail = draft_len - draft_cursor;
+    if (tail > 0) std.mem.copyForwards(u8, draft[from..][0..tail], draft[draft_cursor..draft_len]);
+    draft_len -= draft_cursor - from;
+    draft_cursor = from;
+    draft_anchor = from;
+}
+
+fn deleteForward() void {
+    if (deleteSelection()) return;
+    if (draft_cursor >= draft_len) return;
+    const to = nextBoundary(draft_cursor);
+    const tail = draft_len - to;
+    if (tail > 0) std.mem.copyForwards(u8, draft[draft_cursor..][0..tail], draft[to..draft_len]);
+    draft_len -= to - draft_cursor;
+    draft_anchor = draft_cursor;
+}
+
+fn insertText(text: []const u8) bool {
+    const sel = selectionRange();
+    const removed = sel.end - sel.start;
+    if (draft_len - removed + text.len >= draft.len) return false;
+    const tail = draft_len - sel.end;
+    if (tail > 0) std.mem.copyBackwards(u8, draft[sel.start + text.len ..][0..tail], draft[sel.end..draft_len]);
+    @memcpy(draft[sel.start..][0..text.len], text);
+    draft_len = draft_len - removed + text.len;
+    draft_cursor = sel.start + text.len;
+    draft_anchor = draft_cursor;
+    syncImeContext();
+    return true;
+}
+
+fn copySelection() void {
+    const sel = selectionRange();
+    if (sel.start == sel.end) return;
+    if (!clipboard.writeText(draft[sel.start..sel.end])) {
+        std.log.err("设置窗：复制字段选区到剪贴板失败", .{});
+    }
+}
+
+fn cutSelection() void {
+    const sel = selectionRange();
+    if (sel.start == sel.end) return;
+    copySelection();
+    _ = deleteSelection();
+    syncImeContext();
+}
+
+fn pasteClipboard() void {
+    const text = clipboard.readText() orelse {
+        std.log.info("设置窗：剪贴板没有可粘贴的文本", .{});
+        return;
+    };
+    defer allocator.free(text);
+    if (!insertText(text)) {
+        std.log.warn("设置窗：粘贴内容超出字段 {d} 字节上限", .{draft.len - 1});
+    }
+}
+
+fn handleFieldKey(virtual_key: u32, modifiers: u32) bool {
+    const shift = modifiers & types.MOD_SHIFT != 0;
+    const ctrl = modifiers & types.MOD_CTRL != 0;
+    const alt = modifiers & types.MOD_ALT != 0;
+    switch (virtual_key) {
+        27 => {
+            resetFieldDraft();
+            blurField();
+            _ = render(false, null);
+            return true;
+        },
+        13 => {
+            applyField();
+            return true;
+        },
+        8 => {
+            deleteBackward();
+            syncImeContext();
+            _ = render(false, null);
+            return true;
+        },
+        0x2E => {
+            deleteForward();
+            syncImeContext();
+            _ = render(false, null);
+            return true;
+        },
+        0x25 => {
+            if (ctrl) moveByWord(true, shift) else moveByCodepoint(true, shift);
+            _ = render(false, null);
+            return true;
+        },
+        0x27 => {
+            if (ctrl) moveByWord(false, shift) else moveByCodepoint(false, shift);
+            _ = render(false, null);
+            return true;
+        },
+        0x24 => {
+            setCursor(0, shift);
+            _ = render(false, null);
+            return true;
+        },
+        0x23 => {
+            setCursor(draft_len, shift);
+            _ = render(false, null);
+            return true;
+        },
+        0x41 => {
+            if (ctrl and !alt) {
+                draft_anchor = 0;
+                draft_cursor = draft_len;
+                syncImeContext();
+                _ = render(false, null);
+                return true;
+            }
+        },
+        0x43 => {
+            if (ctrl and !alt) {
+                copySelection();
+                return true;
+            }
+        },
+        0x56 => {
+            if (ctrl and !alt) {
+                pasteClipboard();
+                _ = render(false, null);
+                return true;
+            }
+        },
+        0x58 => {
+            if (ctrl and !alt) {
+                cutSelection();
+                _ = render(false, null);
+                return true;
+            }
+        },
+        else => return false,
+    }
+    return false;
+}
+
+// 点击位置对应的最近 UTF-8 码点边界。
+fn cursorAtX(x: i32) usize {
+    const size = canvasSize();
+    const content = fieldContentRect(size.width, size.height) orelse return draft_cursor;
+    const hooks = state.hooks orelse return draft_cursor;
+    if (hooks.text_measure == null) return draft_cursor;
+    const font = fieldFont(layout_scale);
+    const target: f32 = @as(f32, @floatFromInt(x - content.left)) + scroll_x;
+    if (target <= 0) return 0;
+    var pos: usize = 0;
+    var prev_width: f32 = 0;
+    while (pos < draft_len) {
+        const next = nextBoundary(pos);
+        const measured = measureFieldText(&font, draft[0..next]) orelse return draft_cursor;
+        const width: f32 = @floatFromInt(measured.width);
+        if (width >= target) {
+            if (target - prev_width <= width - target) return pos;
+            return next;
+        }
+        prev_width = width;
+        pos = next;
+    }
+    return draft_len;
+}
+
+// 输入法按 UTF-16 下标设置选区，这里换成草稿的 UTF-8 字节偏移。
+fn byteAtUtf16Index(units: i32) usize {
+    if (units <= 0) return 0;
+    var index: usize = 0;
+    var count: i32 = 0;
+    while (index < draft_len) {
+        const length = std.unicode.utf8ByteSequenceLength(draft[index]) catch break;
+        if (index + length > draft_len) break;
+        const codepoint = std.unicode.utf8Decode(draft[index..][0..length]) catch break;
+        const width: i32 = if (codepoint >= 0x10000) 2 else 1;
+        if (count + width > units) return index;
+        count += width;
+        index += length;
+    }
+    return draft_len;
+}
+
+fn handleImeSelection(window: u32, start: i32, end: i32) void {
+    if (!ownsWindow(window) or !field_focused) return;
+    draft_anchor = byteAtUtf16Index(start);
+    draft_cursor = byteAtUtf16Index(end);
+    syncImeContext();
+    _ = render(false, null);
 }
 
 // ---- 画布动作 --------------------------------------------------------------
@@ -771,10 +1141,26 @@ fn permissionRequestReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
     refresh();
 }
 
+const InjectionAuthEvent = struct { status: i32 };
+
+fn handleInjectionAuthEvent(data: ?*anyopaque) callconv(.c) void {
+    const event: *InjectionAuthEvent = @ptrCast(@alignCast(data orelse return));
+    defer allocator.destroy(event);
+    snip_core_prefs_set_permission_status(2, true, event.status == input_inject.injection_authorized);
+    refresh();
+}
+
 fn injectionAuthCallback(status: i32) callconv(.c) void {
     std.log.info("设置窗：输入注入授权状态 {d}", .{status});
-    snip_core_prefs_set_permission_status(2, true, status == input_inject.injection_authorized);
-    refresh();
+    const event = allocator.create(InjectionAuthEvent) catch {
+        std.log.err("设置窗：输入注入授权事件分配失败", .{});
+        return;
+    };
+    event.* = .{ .status = status };
+    if (!ui_thread.post(handleInjectionAuthEvent, event)) {
+        allocator.destroy(event);
+        std.log.err("设置窗：输入注入授权事件投递失败", .{});
+    }
 }
 
 fn requestInjection() void {
@@ -796,7 +1182,7 @@ fn requestInjection() void {
     refresh();
 }
 
-// 执行画布动作；鸿蒙不支持的更新与 OCR 动作给出提示。
+// 执行画布动作；鸿蒙不支持的更新动作给出提示。
 fn handleAction(action: u32) void {
     switch (action) {
         act_permission_screen => requestPermission(0, "screen"),
@@ -840,10 +1226,8 @@ fn handleAction(action: u32) void {
             std.log.warn("设置窗：鸿蒙版由应用市场更新，动作 {d} 不适用", .{action});
             notifyFailure(t(snip_core_translate("Update the HarmonyOS version from AppGallery")));
         },
-        act_install_ocr, act_remove_ocr => {
-            std.log.warn("设置窗：鸿蒙版没有接 OCR 模块，动作 {d} 不可用", .{action});
-            notifyFailure(t(snip_core_translate("Text recognition is not available in the HarmonyOS version")));
-        },
+        // 鸿蒙的文字识别由系统 Core Vision Kit 提供，设置页不提供安装与卸载。
+        act_install_ocr, act_remove_ocr => std.log.warn("设置窗：文字识别由系统提供，动作 {d} 不适用", .{action}),
         else => std.log.err("设置窗：不认识的动作编号 {d}", .{action}),
     }
 }

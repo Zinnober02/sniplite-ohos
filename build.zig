@@ -247,7 +247,8 @@ fn has_custom_dialog_callback(b: *std.Build, root: []const u8) bool {
 const ohos_system_libraries = [_][]const u8{
     "ace_napi.z",         "ace_ndk.z",            "hilog_ndk.z",            "native_window",
     "native_window_manager", "native_vsync",       "native_display_manager", "native_drawing",
-    "native_buffer",      "pixelmap",             "image_packer",           "pasteboard",
+    "native_buffer",      "pixelmap",             "image_packer",           "image_source",
+    "pasteboard",
     // SDK 26 的封装库叫 libnative_media_avmuxer.so，方案第 7 节写作 native_media_muxer。
     "ohinput",            "native_avscreen_capture", "native_media_venc",    "native_media_avmuxer",
     // 覆盖窗文字标注的输入法客户端走 IME Kit 的 NDK 接口。

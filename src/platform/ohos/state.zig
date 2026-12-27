@@ -69,6 +69,7 @@ pub extern "c" fn napi_get_value_double(env: napi_env, value: napi_value, result
 pub extern "c" fn napi_get_value_bool(env: napi_env, value: napi_value, result: *bool) napi_status;
 pub extern "c" fn napi_create_string_utf8(env: napi_env, utf8: [*]const u8, length: usize, result: *napi_value) napi_status;
 pub extern "c" fn napi_create_uint32(env: napi_env, value: u32, result: *napi_value) napi_status;
+pub extern "c" fn napi_create_int32(env: napi_env, value: i32, result: *napi_value) napi_status;
 pub extern "c" fn napi_define_properties(env: napi_env, object: napi_value, count: usize, descriptors: [*]const napi_property_descriptor) napi_status;
 pub extern "c" fn napi_get_undefined(env: napi_env, result: *napi_value) napi_status;
 pub extern "c" fn napi_get_boolean(env: napi_env, value: bool, result: *napi_value) napi_status;
@@ -456,6 +457,18 @@ pub fn sendCreateWindow(role: []const u8, display_id: u64, rect: ?types.Rect, im
     return callHost("createWindow", json, handler, ctx);
 }
 
+// createWindow 的子窗版本：parentWindowId 指向已经创建的主窗口。
+pub fn sendCreateChildWindow(role: []const u8, parent_window_id: u32, display_id: u64, rect: types.Rect, mask_thickness: i32, immersive: bool, topmost: bool, visible: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [320]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"role\":\"{s}\",\"parentWindowId\":{d},\"displayId\":{d},\"rect\":[{d},{d},{d},{d}],\"maskThickness\":{d},\"immersive\":{s},\"topmost\":{s},\"visible\":{s}}}", .{
+        role, parent_window_id, display_id, rect.left, rect.top, rect.right, rect.bottom, mask_thickness, if (immersive) "true" else "false", if (topmost) "true" else "false", if (visible) "true" else "false",
+    }) catch {
+        std.log.err("createWindow 请求超出 {d} 字节缓冲（role={s}）", .{ buffer.len, role });
+        return false;
+    };
+    return callHost("createWindow", json, handler, ctx);
+}
+
 pub fn sendDestroyWindow(window_id: u32, handler: ?HostHandler, ctx: ?*anyopaque) bool {
     var buffer: [64]u8 = undefined;
     const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d}}}", .{window_id}) catch return false;
@@ -466,6 +479,13 @@ pub fn sendWindowRect(window_id: u32, rect: types.Rect, handler: ?HostHandler, c
     var buffer: [128]u8 = undefined;
     const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}]}}", .{ window_id, rect.left, rect.top, rect.right, rect.bottom }) catch return false;
     return callHost("setWindowRect", json, handler, ctx);
+}
+
+// 引导窗阶段切换：按新的边框厚度重建窗口遮罩。
+pub fn sendWindowMask(window_id: u32, rect: types.Rect, mask_thickness: i32) bool {
+    var buffer: [160]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"rect\":[{d},{d},{d},{d}],\"maskThickness\":{d}}}", .{ window_id, rect.left, rect.top, rect.right, rect.bottom, mask_thickness }) catch return false;
+    return callHost("setWindowMask", json, null, null);
 }
 
 pub fn sendWindowVisible(window_id: u32, visible: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
@@ -480,7 +500,28 @@ pub fn sendWindowTopmost(window_id: u32, topmost: bool, handler: ?HostHandler, c
     return callHost("setWindowTopmost", json, handler, ctx);
 }
 
+pub fn sendWindowTouchable(window_id: u32, touchable: bool, handler: ?HostHandler, ctx: ?*anyopaque) bool {
+    var buffer: [128]u8 = undefined;
+    const json = std.fmt.bufPrint(&buffer, "{{\"windowId\":{d},\"touchable\":{s}}}", .{ window_id, if (touchable) "true" else "false" }) catch return false;
+    return callHost("setWindowTouchable", json, handler, ctx);
+}
+
 // 通知类 op：文本超出引号缓冲或 host 不可用时只写 hilog，调用方不关心结果。
+// cursor：通知类 op，windowId 缺省时按设置窗或主窗口处理（设置页的旧调用不带窗口编号）。
+pub fn sendCursor(window_id: u32, style: i32) bool {
+    var buffer: [128]u8 = undefined;
+    const json = if (window_id != 0)
+        std.fmt.bufPrint(&buffer, "{{\"style\":{d},\"windowId\":{d}}}", .{ style, window_id }) catch return false
+    else
+        std.fmt.bufPrint(&buffer, "{{\"style\":{d}}}", .{style}) catch return false;
+    return callHost("cursor", json, null, null);
+}
+
+// refreshTray：通知类 op，请 ArkTS 按当前录制状态重建托盘菜单。
+pub fn sendRefreshTray() bool {
+    return callHost("refreshTray", "{}", null, null);
+}
+
 pub fn sendNotify(level: []const u8, text: []const u8) bool {
     var quoted_buffer: [512]u8 = undefined;
     const quoted = jsonQuote(&quoted_buffer, text) orelse {
@@ -695,6 +736,9 @@ pub var record_refresh: ?*const fn () callconv(.c) void = null;
 
 // 要求马上重画并送显长截图工具栏 / 预览条（kind = long）；compositor.init 填上。
 pub var long_refresh: ?*const fn () callconv(.c) void = null;
+
+// 要求马上重画并送显采集区域边框窗（kind = guide）；compositor.init 填上。
+pub var guide_refresh: ?*const fn () callconv(.c) void = null;
 
 
 

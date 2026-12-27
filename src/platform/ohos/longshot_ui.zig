@@ -17,6 +17,7 @@ const ui_thread = @import("ui_thread.zig");
 const dialogs = @import("dialogs.zig");
 const image = @import("image.zig");
 const longshot = @import("longshot.zig");
+const guide = @import("guide.zig");
 
 // ---- 核心导出的 C ABI ------------------------------------------------------
 
@@ -37,6 +38,7 @@ const LongBar = extern struct {
 };
 
 extern "c" fn snip_core_stitch_bar(bar: *LongBar, x: i32, y: i32, pixels: ?[*]u32) i32;
+extern "c" fn snip_core_stitch_bar_no_border(bar: *LongBar, x: i32, y: i32, pixels: ?[*]u32) i32;
 extern "c" fn snip_core_stitch_preview(out_bgra: ?[*]u32, thumb_w: i32, thumb_h: i32) bool;
 extern "c" fn snip_core_stitch_finish(output_mode: i32, display_index: i32, frame: types.Rect) bool;
 extern "c" fn snip_core_stitch_can_leave(source: types.ExitSource) bool;
@@ -97,7 +99,7 @@ const Ui = struct {
     saving: bool = false,
     // 连续滚动没有新增内容后自动滚动停下（核心的状态区显示「手动滚动」）。
     auto_stopped: bool = false,
-    // 滚轮注入不可用（授权被拒或没有权限）。
+    // 滚动注入不可用（授权被拒或没有权限）。
     injection_denied: bool = false,
     bar: LongBar = initial_bar,
     // 最近一次重画时的状态，用来判定帧驱动要不要再出帧。
@@ -111,6 +113,11 @@ const Ui = struct {
     region: types.Rect = .{},
     toolbar_rect: types.Rect = .{},
     toolbar_window: u32 = 0,
+    dragging: bool = false,
+    drag_origin_x: i32 = 0,
+    drag_origin_y: i32 = 0,
+    drag_window_x: i32 = 0,
+    drag_window_y: i32 = 0,
     // 空矩形表示这次没有预览条。
     preview_rect: types.Rect = .{},
     preview_window: u32 = 0,
@@ -199,9 +206,11 @@ fn onWindowCreated(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
             std.log.info("长截图工具栏窗口已创建 windowId={d} rect=[{d},{d},{d},{d}]", .{
                 window_id, ui.toolbar_rect.left, ui.toolbar_rect.top, ui.toolbar_rect.right, ui.toolbar_rect.bottom,
             });
+            if (!guide.show(ui.display_id, window_id, ui.region, .scrolling, ui.scale)) std.log.warn("长截图区域边框子窗没有建出来", .{});
         },
         .preview => {
             ui.preview_window = window_id;
+            if (!state.sendWindowTouchable(window_id, false, null, null)) std.log.warn("长截图预览条设置点击穿透失败", .{});
             std.log.info("长截图预览条窗口已创建 windowId={d} rect=[{d},{d},{d},{d}]", .{
                 window_id, ui.preview_rect.left, ui.preview_rect.top, ui.preview_rect.right, ui.preview_rect.bottom,
             });
@@ -389,7 +398,15 @@ fn paintToolbar(width: i32, height: i32, pixels: [*]u32) bool {
     }
     const total: usize = @as(usize, @intCast(width)) * @as(usize, @intCast(height));
     @memset(pixels[0..total], 0xFF000000);
-    _ = snip_core_stitch_bar(&ui.bar, -1, -1, pixels);
+    _ = snip_core_stitch_bar_no_border(&ui.bar, -1, -1, pixels);
+    if (height > ui.bar.height) {
+        const bg = pixels[0];
+        const row_width: usize = @intCast(width);
+        var row: usize = @intCast(ui.bar.height);
+        while (row < @as(usize, @intCast(height))) : (row += 1) {
+            @memset(pixels[row * row_width ..][0..row_width], bg);
+        }
+    }
     return true;
 }
 
@@ -401,6 +418,22 @@ fn pointerHandler(_: []const u8, window: u32, phase: types.PointerKind, x: i32, 
     switch (phase) {
         .move => {
             if (ui.busy or !syncBar()) return false;
+            if (ui.dragging) {
+                const screen_x = ui.toolbar_rect.left + x;
+                const screen_y = ui.toolbar_rect.top + y;
+                const dx = screen_x - ui.drag_origin_x;
+                const dy = screen_y - ui.drag_origin_y;
+                const max_x = @max(0, ui.display_width - ui.bar.width);
+                const max_y = @max(0, ui.display_height - ui.bar.height);
+                const left = std.math.clamp(ui.drag_window_x + dx, 0, max_x);
+                const top = std.math.clamp(ui.drag_window_y + dy, 0, max_y);
+                const rect = types.Rect{ .left = left, .top = top, .right = left + ui.bar.width, .bottom = top + ui.bar.height };
+                if (!rect.equals(ui.toolbar_rect)) {
+                    ui.toolbar_rect = rect;
+                    _ = state.sendWindowRect(ui.toolbar_window, rect, null, null);
+                }
+                return true;
+            }
             const hit = snip_core_stitch_bar(&ui.bar, x, y, null);
             if (hit == ui.bar.hover) return false;
             ui.bar.hover = hit;
@@ -410,10 +443,21 @@ fn pointerHandler(_: []const u8, window: u32, phase: types.PointerKind, x: i32, 
             if (ui.busy or button != .left or !syncBar()) return false;
             ui.bar.down = snip_core_stitch_bar(&ui.bar, x, y, null);
             ui.bar.hover = ui.bar.down;
+            if (ui.bar.down == 0) {
+                ui.dragging = true;
+                ui.drag_origin_x = ui.toolbar_rect.left + x;
+                ui.drag_origin_y = ui.toolbar_rect.top + y;
+                ui.drag_window_x = ui.toolbar_rect.left;
+                ui.drag_window_y = ui.toolbar_rect.top;
+            }
             refresh();
         },
         .up => {
             if (ui.busy or !syncBar()) return false;
+            if (ui.dragging) {
+                ui.dragging = false;
+                return true;
+            }
             const hit = snip_core_stitch_bar(&ui.bar, x, y, null);
             const pressed = ui.bar.down;
             ui.bar.down = 0;
@@ -433,7 +477,12 @@ fn keyHandler(_: []const u8, window: u32, event: *const types.KeyEvent) bool {
     if (!ui.active or ui.busy) return false;
     const own_window = window == ui.toolbar_window or (window != 0 and window == ui.preview_window);
     if (!own_window) return false;
-    if (!event.is_down or event.modifiers != 0) return false;
+    if (!event.is_down) return false;
+    if (event.modifiers == types.MOD_CTRL and event.key == .s) {
+        runCommand(command_save);
+        return true;
+    }
+    if (event.modifiers != 0) return false;
     switch (event.key) {
         .escape => leaveSession(.esc),
         .enter => runCommand(command_copy),
@@ -625,6 +674,7 @@ fn endSession(cancel_core: bool) void {
     ui.busy = false;
     ui.saving = false;
     stopTicker();
+    guide.hide();
     const toolbar = ui.toolbar_window;
     const preview = ui.preview_window;
     ui.toolbar_window = 0;
@@ -691,11 +741,11 @@ fn onAutoStopped(_: ?*anyopaque) void {
     refresh();
 }
 
-// 滚轮注入不可用：状态区不再提供自动滚动。
+// 滚动注入不可用：状态区不再提供自动滚动。
 fn onInjectionDenied(_: ?*anyopaque) void {
     if (!ui.active) return;
     ui.injection_denied = true;
-    std.log.warn("长截图滚轮注入不可用，状态区不再提供自动滚动", .{});
+    std.log.warn("长截图滚动注入不可用，状态区不再提供自动滚动", .{});
     notify("error", tr(snip_core_translate("Automatic scrolling needs input injection authorization in Settings > Permissions")));
     refresh();
 }
@@ -710,6 +760,7 @@ pub fn windowHandlers() state.WindowHandlers {
 // 核心停止或重新启动时清掉界面状态：窗口与 surface 由 ArkTS 与 compositor 各自收回去。
 pub fn reset() void {
     stopTicker();
+    guide.hide();
     dialogs.setConfirmDoneHandler(null, null);
     image.setSaveDoneHandler(null, null);
     ui = .{};

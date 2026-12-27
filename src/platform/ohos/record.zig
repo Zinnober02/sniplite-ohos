@@ -122,6 +122,7 @@ extern "c" fn OH_AVScreenCapture_StopScreenCapture(capture: ?*OH_AVScreenCapture
 extern "c" fn OH_AVScreenCapture_PauseScreenCapture(capture: ?*OH_AVScreenCapture) i32;
 extern "c" fn OH_AVScreenCapture_ResumeScreenCapture(capture: ?*OH_AVScreenCapture) i32;
 extern "c" fn OH_AVScreenCapture_Release(capture: ?*OH_AVScreenCapture) i32;
+extern "c" fn snip_core_record_dimensions(width: i32, height: i32, gif: bool) types.Size;
 
 extern "c" fn OH_AVBuffer_GetAddr(buffer: ?*OH_AVBuffer) ?[*]u8;
 extern "c" fn OH_AVBuffer_GetNativeBuffer(buffer: ?*OH_AVBuffer) ?*OH_NativeBuffer;
@@ -204,6 +205,7 @@ const av_output_format_mpeg_4: i32 = 2;
 const av_pixel_format_nv12: i32 = 2;
 const bitrate_mode_cbr: i32 = 0;
 const buffer_flag_eos: u32 = 1 << 0;
+const buffer_flag_codec_data: u32 = 1 << 3;
 
 const probe_bitrate: u32 = 8_000_000;
 const probe_fps: i32 = 30;
@@ -438,15 +440,20 @@ fn encoderOutput(codec: ?*OH_AVCodec, index: u32, buffer: ?*OH_AVBuffer, user_da
         return;
     }
     const raw_pts = attr.pts;
-    if (!engine.first_pts_seen) {
-        engine.first_pts_seen = true;
-        engine.last_timestamp = raw_pts;
-        engine.last_encode_pts = 0;
+    if (attr.flags & buffer_flag_codec_data != 0) {
+        // 编码器会先输出一份 codec 配置；它不参与首帧时间戳的归一化。
         attr.pts = 0;
     } else {
-        engine.last_encode_pts += @divTrunc(raw_pts - engine.last_timestamp, 1000);
-        engine.last_timestamp = raw_pts;
-        attr.pts = engine.last_encode_pts;
+        if (!engine.first_pts_seen) {
+            engine.first_pts_seen = true;
+            engine.last_timestamp = raw_pts;
+            engine.last_encode_pts = 0;
+            attr.pts = 0;
+        } else {
+            engine.last_encode_pts += @divTrunc(raw_pts - engine.last_timestamp, 1000);
+            engine.last_timestamp = raw_pts;
+            attr.pts = engine.last_encode_pts;
+        }
     }
     if (OH_AVBuffer_SetBufferAttr(buf, &attr) != 0) {
         std.log.err("设置编码器输出缓冲 PTS 失败", .{});
@@ -650,6 +657,7 @@ fn createCapture(user_data: ?*anyopaque, surface: ?*OHNativeWindow) ?*OH_AVScree
         std.log.err("OH_AVScreenCapture_Create 失败", .{});
         return null;
     };
+    const capture_size = snip_core_record_dimensions(engine.region.width(), engine.region.height(), surface == null);
     const config = OH_AVScreenCaptureConfig{
         .captureMode = capture_mode_specified_screen,
         .dataType = data_type_original_stream,
@@ -664,8 +672,8 @@ fn createCapture(user_data: ?*anyopaque, surface: ?*OHNativeWindow) ?*OH_AVScree
                 .displayId = engine.display_id,
                 .missionIDs = null,
                 .missionIDsLen = 0,
-                .videoFrameWidth = engine.region.width(),
-                .videoFrameHeight = engine.region.height(),
+                .videoFrameWidth = capture_size.width,
+                .videoFrameHeight = capture_size.height,
                 .videoSource = video_source_surface_rgba,
             },
             .videoEncInfo = .{ .videoCodec = video_codec_h264, .videoBitrate = @intCast(@min(engine.bitrate, 100_000_000)), .videoFrameRate = engine.fps },
@@ -692,7 +700,7 @@ fn createCapture(user_data: ?*anyopaque, surface: ?*OHNativeWindow) ?*OH_AVScree
             return null;
         }
     }
-    var area = OH_Rect{ .x = engine.region.left, .y = engine.region.top, .width = engine.region.width(), .height = engine.region.height() };
+    var area = OH_Rect{ .x = engine.region.left, .y = engine.region.top, .width = capture_size.width, .height = capture_size.height };
     const area_ret = OH_AVScreenCapture_SetCaptureArea(capture, engine.display_id, &area);
     if (area_ret != 0) {
         std.log.err("OH_AVScreenCapture_SetCaptureArea 失败 ret={d}", .{area_ret});
@@ -713,7 +721,8 @@ fn startMp4() bool {
         return false;
     };
     const mime: [*:0]const u8 = "video/avc";
-    const track_format = OH_AVFormat_CreateVideoFormat(mime, engine.region.width(), engine.region.height()) orelse {
+    const video_size = snip_core_record_dimensions(engine.region.width(), engine.region.height(), false);
+    const track_format = OH_AVFormat_CreateVideoFormat(mime, video_size.width, video_size.height) orelse {
         std.log.err("OH_AVFormat_CreateVideoFormat 失败", .{});
         return false;
     };
@@ -722,8 +731,8 @@ fn startMp4() bool {
         std.log.err("设置封装轨道帧率失败", .{});
         return false;
     }
-    if (!OH_AVFormat_SetIntValue(track_format, OH_MD_KEY_WIDTH, engine.region.width()) or
-        !OH_AVFormat_SetIntValue(track_format, OH_MD_KEY_HEIGHT, engine.region.height()) or
+    if (!OH_AVFormat_SetIntValue(track_format, OH_MD_KEY_WIDTH, video_size.width) or
+        !OH_AVFormat_SetIntValue(track_format, OH_MD_KEY_HEIGHT, video_size.height) or
         !OH_AVFormat_SetStringValue(track_format, OH_MD_KEY_CODEC_MIME, mime))
     {
         std.log.err("设置封装轨道参数失败", .{});
@@ -745,8 +754,8 @@ fn startMp4() bool {
         return false;
     };
     defer OH_AVFormat_Destroy(format);
-    if (!OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, engine.region.width()) or
-        !OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, engine.region.height()) or
+    if (!OH_AVFormat_SetIntValue(format, OH_MD_KEY_WIDTH, video_size.width) or
+        !OH_AVFormat_SetIntValue(format, OH_MD_KEY_HEIGHT, video_size.height) or
         !OH_AVFormat_SetIntValue(format, OH_MD_KEY_PIXEL_FORMAT, av_pixel_format_nv12) or
         !OH_AVFormat_SetDoubleValue(format, OH_MD_KEY_FRAME_RATE, @floatFromInt(engine.fps)) or
         !OH_AVFormat_SetIntValue(format, OH_MD_KEY_VIDEO_ENCODE_BITRATE_MODE, bitrate_mode_cbr) or

@@ -12,6 +12,7 @@ const sys = @import("sys.zig");
 const longshot = @import("longshot.zig");
 const record = @import("record.zig");
 const record_ui = @import("record_ui.zig");
+const guide = @import("guide.zig");
 // 长截图界面（工具栏、预览条、导出与退出确认）。
 const longshot_ui = @import("longshot_ui.zig");
 const ui_thread = @import("ui_thread.zig");
@@ -50,6 +51,8 @@ extern "c" fn snip_core_set_system(language: u32, dark: bool) void;
 extern "c" fn snip_core_hotkey_label(slot: u32, out: *[32]u8) void;
 extern "c" fn snip_core_hotkey_errors(unavailable: u32) void;
 extern "c" fn snip_core_prefs_set_page(page: u32) void;
+extern "c" fn snip_core_ocr_state(status: c_int) void;
+extern "c" fn snip_core_overlay_cursor(display: i32, x: i32, y: i32, marker_width: *i32) types.Cursor;
 
 
 // 核心持有的钩子表。进程内只有一份，start 装配，stop 之后核心不再使用它。
@@ -223,6 +226,7 @@ pub fn start() bool {
         .pin_toggle_all = pins.pinToggleAll,
         .pin_clipboard = pins.pinClipboard,
         .pin_close_all = pins.pinCloseAll,
+        .ocr_recognize_async = pins.ocrRecognizeAsync,
         .quick_save = pins.quickSave,
         .default_hotkey = defaultHotkey,
         .config_path = config.configPathHook,
@@ -250,6 +254,8 @@ pub fn start() bool {
         dialogs.reset();
         return false;
     }
+    // 鸿蒙的文字识别由系统 Core Vision Kit 提供，没有可安装或卸载的模块。
+    snip_core_ocr_state(4);
     tray_visible = true;
     // 自动保存落在应用沙箱的 files 目录（核心的 pictures 目录）。
     snip_core_set_pictures(@ptrCast(&state.runtime.files_dir));
@@ -388,6 +394,8 @@ pub fn stop() void {
     state.dialog_refresh = null;
     state.record_refresh = null;
     state.long_refresh = null;
+    state.guide_refresh = null;
+    guide.shutdown();
     state.window_handlers = @splat(null);
     surface.reset();
 }
@@ -399,6 +407,23 @@ pub fn stop() void {
 
 pub var last_pointer_event: types.PointerEvent = .{};
 pub var last_key_event: types.KeyEvent = .{};
+
+// 覆盖窗指针移动或按键后按核心给出的光标意图切换系统光标；同一窗口同样式不重复发送。
+var overlay_cursor_style: i32 = -1;
+var overlay_cursor_window: u32 = 0;
+
+pub fn updateOverlayCursor(window_id: u32, display_index: i32, x: i32, y: i32) void {
+    if (!state.runtime.started or window_id == 0) return;
+    var marker_width: i32 = 0;
+    const kind = snip_core_overlay_cursor(display_index, x, y, &marker_width);
+    const style: i32 = @intFromEnum(kind);
+    if (style == overlay_cursor_style and window_id == overlay_cursor_window) return;
+    overlay_cursor_style = style;
+    overlay_cursor_window = window_id;
+    if (!state.sendCursor(window_id, style)) {
+        std.log.warn("发出 cursor 失败：窗口 {d} 样式 {d}", .{ window_id, style });
+    }
+}
 
 pub fn onPointer(event: types.PointerEvent) void {
     last_pointer_event = event;
@@ -527,6 +552,16 @@ pub fn action(command: u32) bool {
     return true;
 }
 
+// 录制状态（0 无会话、-1 忙、1 可暂停、2 可继续、3 仅可停止），托盘菜单按它增删录制项。
+pub fn recordState() i32 {
+    return record_ui.hookState();
+}
+
+// 托盘菜单的暂停/继续与停止入口：ending 为真结束录制，否则按当前状态暂停或继续。
+pub fn recordCommand(ending: bool) bool {
+    return record_ui.command(ending);
+}
+
 // 输入法交来的文本。composing 为真表示预编辑（未提交）文本，核心没有对应状态，
 // 这里返回 false 表示未处理；提交文本直接送核心。设置窗的路径字段在编辑时截留这段文本。
 pub fn textInput(utf8: []const u8, composing: bool) bool {
@@ -548,6 +583,7 @@ fn bindKindHandlers() void {
     _ = state.registerWindowHandlers(settings_ui.windowHandlers());
     _ = state.registerWindowHandlers(record_ui.windowHandlers());
     _ = state.registerWindowHandlers(longshot_ui.windowHandlers());
+    _ = state.registerWindowHandlers(guide.windowHandlers());
     _ = state.registerWindowHandlers(.{ .kind = "overlay", .closed = imeWindowClosed });
     // 长截图工具栏与预览条靠 long_refresh 出帧：compositor.init 为空就是挂漏了，写一行 hilog。
     if (state.long_refresh == null) std.log.err("state.long_refresh 还没有登记，长截图窗口无法送显", .{});
@@ -584,12 +620,6 @@ pub fn detachSurface(surface_id: []const u8) bool {
 // 窗口已显示：native 记录窗口就绪，之后才向它提交帧。
 pub fn windowReady(window_id: u32) bool {
     return compositor.windowReady(window_id);
-}
-
-// 贴图窗菜单由原生菜单库绘制，x/y 是窗口内的 vp 坐标。
-pub fn showPinMenu(window_id: u32, x: f32, y: f32) bool {
-    if (!state.runtime.started) return false;
-    return pins.showMenu(window_id, x, y);
 }
 
 // 菜单与托盘标签走核心的 i18n 标签表。language 为 0 用核心当前语言（按 拾影.ini 的设置）；

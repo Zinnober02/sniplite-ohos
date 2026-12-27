@@ -15,8 +15,11 @@ const UdmfData = opaque {};
 const UdmfRecord = opaque {};
 const UdsPlainText = opaque {};
 const UdsPixelMap = opaque {};
+const UdsFileUri = opaque {};
 pub const PixelmapNative = opaque {};
 const PixelmapOptions = opaque {};
+const ImageSource = opaque {};
+const DecodingOptions = opaque {};
 
 extern "c" fn OH_Pasteboard_Create() ?*Pasteboard;
 extern "c" fn OH_Pasteboard_Destroy(pasteboard: ?*Pasteboard) void;
@@ -35,6 +38,7 @@ extern "c" fn OH_UdmfRecord_Destroy(record: ?*UdmfRecord) void;
 extern "c" fn OH_UdmfRecord_AddPlainText(record: ?*UdmfRecord, plain_text: ?*UdsPlainText) c_int;
 extern "c" fn OH_UdmfRecord_AddPixelMap(record: ?*UdmfRecord, pixel_map: ?*UdsPixelMap) c_int;
 extern "c" fn OH_UdmfRecord_GetPixelMap(record: ?*UdmfRecord, pixel_map: ?*UdsPixelMap) c_int;
+extern "c" fn OH_UdmfRecord_GetFileUri(record: ?*UdmfRecord, file_uri: ?*UdsFileUri) c_int;
 extern "c" fn OH_UdsPlainText_Create() ?*UdsPlainText;
 extern "c" fn OH_UdsPlainText_Destroy(plain_text: ?*UdsPlainText) void;
 extern "c" fn OH_UdsPlainText_SetContent(plain_text: ?*UdsPlainText, content: [*:0]const u8) c_int;
@@ -44,6 +48,16 @@ extern "c" fn OH_UdsPixelMap_Destroy(pixel_map: ?*UdsPixelMap) void;
 extern "c" fn OH_UdsPixelMap_SetPixelMap(pixel_map: ?*UdsPixelMap, pixelmap: ?*PixelmapNative) c_int;
 // 第二参数是调用方提供的 OH_PixelmapNative 输出对象，函数把内部 PixelMap 写进这个对象。
 extern "c" fn OH_UdsPixelMap_GetPixelMap(pixel_map: ?*UdsPixelMap, pixelmap: *PixelmapNative) void;
+extern "c" fn OH_UdsFileUri_Create() ?*UdsFileUri;
+extern "c" fn OH_UdsFileUri_Destroy(file_uri: ?*UdsFileUri) void;
+extern "c" fn OH_UdsFileUri_GetFileUri(file_uri: ?*UdsFileUri) ?[*:0]const u8;
+extern "c" fn OH_UdsFileUri_GetFileType(file_uri: ?*UdsFileUri) ?[*:0]const u8;
+extern "c" fn OH_ImageSourceNative_CreateFromUri(uri: [*]u8, uri_size: usize, source: *?*ImageSource) c_int;
+extern "c" fn OH_ImageSourceNative_CreatePixelmap(source: ?*ImageSource, options: ?*DecodingOptions, pixelmap: *?*PixelmapNative) c_int;
+extern "c" fn OH_ImageSourceNative_Release(source: ?*ImageSource) c_int;
+extern "c" fn OH_DecodingOptions_Create(options: *?*DecodingOptions) c_int;
+extern "c" fn OH_DecodingOptions_SetPixelFormat(options: ?*DecodingOptions, pixel_format: i32) c_int;
+extern "c" fn OH_DecodingOptions_Release(options: ?*DecodingOptions) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_Create(options: *?*PixelmapOptions) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_SetWidth(options: ?*PixelmapOptions, width: u32) c_int;
 extern "c" fn OH_PixelmapInitializationOptions_SetHeight(options: ?*PixelmapOptions, height: u32) c_int;
@@ -117,6 +131,11 @@ fn writeTextImpl(text: []const u8) bool {
     }
     std.log.info("剪贴板写入文本 {d} 字节", .{text.len});
     return true;
+}
+
+// 设置页字段复制与剪切共用同一套写入实现。
+pub fn writeText(text: []const u8) bool {
+    return writeTextImpl(text);
 }
 
 // 由 BGRA 像素（alpha 预乘）创建 PixelMap，剪贴板写入与 PNG/JPEG 编码共用。
@@ -268,7 +287,7 @@ pub fn readImage() ?state.ClipboardImage {
         return null;
     };
     defer OH_Pasteboard_Destroy(pasteboard);
-    if (!OH_Pasteboard_HasData(pasteboard) or !OH_Pasteboard_HasType(pasteboard, "pixelMap")) {
+    if (!OH_Pasteboard_HasData(pasteboard)) {
         std.log.info("剪贴板没有图像数据", .{});
         return null;
     }
@@ -279,15 +298,21 @@ pub fn readImage() ?state.ClipboardImage {
     };
     defer OH_UdmfData_Destroy(data);
     const record_count = OH_UdmfData_GetRecordCount(data);
+    const count: c_uint = @intCast(@max(0, record_count));
+    // 先找 pixelMap，再退回文件 URI：同一份剪贴板可能同时带两种表示。
     var index: c_uint = 0;
-    while (index < @as(c_uint, @intCast(@max(0, record_count)))) : (index += 1) {
+    while (index < count) : (index += 1) {
         const record = OH_UdmfData_GetRecord(data, index) orelse continue;
         const uds = OH_UdsPixelMap_Create() orelse {
             std.log.err("创建 PixelMap UDS 失败", .{});
             return null;
         };
+        const got_pixelmap = OH_UdmfRecord_GetPixelMap(record, uds) == udmf_ok;
+        if (!got_pixelmap) {
+            OH_UdsPixelMap_Destroy(uds);
+            continue;
+        }
         defer OH_UdsPixelMap_Destroy(uds);
-        if (OH_UdmfRecord_GetPixelMap(record, uds) != udmf_ok) continue;
         var options: ?*PixelmapOptions = null;
         if (OH_PixelmapInitializationOptions_Create(&options) != 0 or options == null) {
             std.log.err("创建 PixelMap 输出选项失败", .{});
@@ -312,8 +337,75 @@ pub fn readImage() ?state.ClipboardImage {
         OH_UdsPixelMap_GetPixelMap(uds, pixelmap.?);
         return readPixelmap(pixelmap.?);
     }
+    index = 0;
+    while (index < count) : (index += 1) {
+        const record = OH_UdmfData_GetRecord(data, index) orelse continue;
+        const file_uri = OH_UdsFileUri_Create() orelse {
+            std.log.err("创建文件 URI UDS 失败", .{});
+            return null;
+        };
+        const got_uri = OH_UdmfRecord_GetFileUri(record, file_uri) == udmf_ok;
+        if (!got_uri) {
+            OH_UdsFileUri_Destroy(file_uri);
+            continue;
+        }
+        defer OH_UdsFileUri_Destroy(file_uri);
+        const uri_ptr = OH_UdsFileUri_GetFileUri(file_uri) orelse {
+            std.log.warn("剪贴板文件 URI 记录没有 URI 字符串", .{});
+            continue;
+        };
+        const uri = std.mem.span(uri_ptr);
+        const file_type = if (OH_UdsFileUri_GetFileType(file_uri)) |ptr| std.mem.span(ptr) else "";
+        if (!looksLikeImageUri(file_type, uri)) {
+            std.log.info("剪贴板文件 URI 不是图片（类型 {s}）：{s}", .{ file_type, uri });
+            continue;
+        }
+        if (readFileUriImage(uri)) |image| return image;
+    }
     std.log.info("剪贴板数据里没有 pixelMap 记录（共 {d} 条）", .{record_count});
     return null;
+}
+
+// 文件 URI 记录的类型可能是 general.image，也可能只有扩展名可判。
+fn looksLikeImageUri(file_type: []const u8, uri: []const u8) bool {
+    if (std.mem.startsWith(u8, file_type, "general.image") or std.mem.startsWith(u8, file_type, "image/")) return true;
+    const tail = if (std.mem.indexOfAny(u8, uri, "?#")) |mark| uri[0..mark] else uri;
+    const dot = std.mem.lastIndexOfScalar(u8, tail, '.') orelse return false;
+    const ext = tail[dot + 1 ..];
+    return std.ascii.eqlIgnoreCase(ext, "png") or std.ascii.eqlIgnoreCase(ext, "jpg") or
+        std.ascii.eqlIgnoreCase(ext, "jpeg") or std.ascii.eqlIgnoreCase(ext, "bmp") or
+        std.ascii.eqlIgnoreCase(ext, "gif") or std.ascii.eqlIgnoreCase(ext, "webp");
+}
+
+// 用 ImageSource 解码文件 URI，再走统一的 PixelMap 读取得到预乘 BGRA。
+fn readFileUriImage(uri: []const u8) ?state.ClipboardImage {
+    var source: ?*ImageSource = null;
+    const created = OH_ImageSourceNative_CreateFromUri(@constCast(uri.ptr), uri.len, &source);
+    if (created != 0 or source == null) {
+        std.log.err("OH_ImageSourceNative_CreateFromUri 失败: {d}（{s}）", .{ created, uri });
+        return null;
+    }
+    defer _ = OH_ImageSourceNative_Release(source);
+    var options: ?*DecodingOptions = null;
+    if (OH_DecodingOptions_Create(&options) != 0 or options == null) {
+        std.log.err("创建解码选项失败", .{});
+        return null;
+    }
+    defer _ = OH_DecodingOptions_Release(options);
+    const format_code = OH_DecodingOptions_SetPixelFormat(options, pixel_format_bgra_8888);
+    if (format_code != 0) {
+        std.log.err("OH_DecodingOptions_SetPixelFormat 失败: {d}", .{format_code});
+        return null;
+    }
+    var pixelmap: ?*PixelmapNative = null;
+    const decoded = OH_ImageSourceNative_CreatePixelmap(source, options, &pixelmap);
+    if (decoded != 0 or pixelmap == null) {
+        std.log.err("OH_ImageSourceNative_CreatePixelmap 失败: {d}（{s}）", .{ decoded, uri });
+        return null;
+    }
+    defer destroyPixelmap(pixelmap);
+    std.log.info("剪贴板文件 URI 解码为图像：{s}", .{uri});
+    return readPixelmap(pixelmap.?);
 }
 
 // 剪贴板里的 PixelMap 交给统一读取函数换成预乘 BGRA。

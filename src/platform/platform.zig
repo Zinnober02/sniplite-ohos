@@ -241,6 +241,7 @@ pub const KeyCode = enum(c_int) {
     num_9 = 28,
     r = 29,
     g = 30,
+    p = 31,
 };
 
 // Normalized keyboard event sent to core.

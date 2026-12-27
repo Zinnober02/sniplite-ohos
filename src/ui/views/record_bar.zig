@@ -126,7 +126,7 @@ pub fn total_height(b: *const Bar, scale: f32) i32 {
     return px(30, scale) + 2 * px(4, scale) + if (b.missing_audio != 0) px(22, scale) else @as(i32, 0);
 }
 
-pub fn layout(b: *const Bar, scale: f32, x: i32, y: i32, pixels: ?[*]u32, platform: *const types.Platform, cfg: *const config.Config, click_effects: bool, tip: ?*Hint) i32 {
+pub fn layout(b: *const Bar, scale: f32, x: i32, y: i32, pixels: ?[*]u32, platform: *const types.Platform, cfg: *const config.Config, click_effects: bool, tip: ?*Hint, border: bool) i32 {
     const fmt = switch (b.format) {
         .gif => "GIF",
         .wmv => "WMV",
@@ -173,6 +173,12 @@ pub fn layout(b: *const Bar, scale: f32, x: i32, y: i32, pixels: ?[*]u32, platfo
     const pal = UiPalette.from_theme(cfg.is_dark());
     const height = total_height(b, scale);
     const s = surface(out[0..@intCast(width * height)], box(0, 0, width, height), pal);
+    if (!border) {
+        draw.fill_rect(&s, box(0, 0, width, 1), pal.bg);
+        draw.fill_rect(&s, box(0, height - 1, width, height), pal.bg);
+        draw.fill_rect(&s, box(0, 0, 1, height), pal.bg);
+        draw.fill_rect(&s, box(width - 1, 0, width, height), pal.bg);
+    }
     for (sep[0..n]) |sx| draw.fill_rect(&s, box(sx, px(10, scale), 1, px(18, scale)), pal.sep);
     status(b, &s, platform, scale, @divTrunc(h, 2), fmt, l, pal);
     var buf: [256]u8 = undefined;

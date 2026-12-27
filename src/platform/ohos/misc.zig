@@ -11,6 +11,11 @@ const input_inject = @import("input_inject.zig");
 const ui_thread = @import("ui_thread.zig");
 
 extern "c" fn snip_core_show_tooltip() callconv(.c) void;
+extern "c" fn snip_core_translate(english: [*:0]const u8) [*:0]const u8;
+
+fn tr(english: [*:0]const u8) []const u8 {
+    return std.mem.span(snip_core_translate(english));
+}
 
 // ---- 退出请求 --------------------------------------------------------------
 
@@ -43,6 +48,10 @@ pub fn savePanel(_: ?*anyopaque, opening: bool) callconv(.c) void {
 
 var nudge_denied_warned: bool = false;
 
+fn nudgeAuthCallback(status: i32) callconv(.c) void {
+    std.log.info("指针微调：输入注入授权状态 {d}", .{status});
+}
+
 // 把系统指针在屏幕上移动 (dx, dy) 个物理像素（方向键微调选区用）。
 pub fn nudgeCursor(_: ?*anyopaque, display_index: i32, dx: i32, dy: i32) callconv(.c) void {
     const pointer = sys.pointerLocation() orelse {
@@ -73,6 +82,8 @@ pub fn nudgeCursor(_: ?*anyopaque, display_index: i32, dx: i32, dy: i32) callcon
     if (ret == input_inject.input_permission_denied and !nudge_denied_warned) {
         nudge_denied_warned = true;
         std.log.err("指针微调：系统拒绝了指针注入（返回 201）", .{});
+        _ = input_inject.requestInjection(nudgeAuthCallback);
+        _ = state.sendNotify("error", tr("Arrow-key nudging requires input injection permission"));
         return;
     }
     std.log.err("指针微调：注入指针移动到 ({d},{d}) 失败，返回 {d}", .{ x, y, ret });

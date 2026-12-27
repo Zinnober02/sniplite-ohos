@@ -245,6 +245,8 @@ snip_size_t snip_core_record_size(const snip_record_bar_t *bar, float scale);
 const char *snip_core_record_hint(const snip_record_bar_t *bar, float scale, bool shortcut, int32_t *center);
 int32_t snip_core_record_bar(const snip_record_bar_t *bar, float scale,
                              int32_t x, int32_t y, uint32_t *pixels);
+int32_t snip_core_record_bar_no_border(const snip_record_bar_t *bar, float scale,
+                                       int32_t x, int32_t y, uint32_t *pixels);
 
 /* Floating pin transforms use separate source and destination BGRA buffers. */
 enum { SNIP_PIN_CW = 1, SNIP_PIN_CCW, SNIP_PIN_FLIP_X, SNIP_PIN_FLIP_Y };
@@ -351,6 +353,7 @@ enum {
     SNIP_LONG_TEXT, SNIP_LONG_EDIT, SNIP_LONG_CANCEL, SNIP_LONG_AUTO,
 };
 int32_t snip_core_stitch_bar(snip_long_bar_t *bar, int32_t x, int32_t y, uint32_t *pixels);
+int32_t snip_core_stitch_bar_no_border(snip_long_bar_t *bar, int32_t x, int32_t y, uint32_t *pixels);
 
 /* Borrow the original pixels until the next feed or cancel. Starting the
  * editor transfers their lifetime to its session. */

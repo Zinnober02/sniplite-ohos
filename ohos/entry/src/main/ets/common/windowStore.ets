@@ -14,6 +14,7 @@ import {
   JsonObject,
   boolField,
   intField,
+  optionalIntField,
   optionalRectField,
   stringField,
 } from './protocol';
@@ -115,7 +116,7 @@ let nextFloatRequest: number = 0;
 // 覆盖窗、贴图、录屏条、长截图都走 FloatAbility 主窗口：覆盖窗最大化并隐藏标题栏与 Dock，
 // 配合 WINDOW_TOPMOST 盖在其他应用和任务栏上方。确认与取色对话框是覆盖窗的子窗。
 function usesTopmostMainWindow(role: string): boolean {
-  return role === 'overlay' || role === 'pin' || role === 'record' || role === 'long';
+  return role === 'overlay' || role === 'pin' || role === 'record' || role === 'long' || role === 'guide';
 }
 
 // 覆盖窗的窗口对象：确认/取色对话框挂在它下面，避免新建顶层窗口时系统挪动覆盖窗。
@@ -338,8 +339,6 @@ interface WindowBuild {
   revealAbility?: boolean;
   // 显示之后的异步操作（例如把覆盖窗最大化到整屏）。
   afterShown?: (win: window.Window, windowId: number) => Promise<void>;
-  // 显示后取消焦点：长截图工具栏与预览条不抢被采集应用的前台焦点。
-  nonFocusable?: boolean;
   // 显示之后的角色专属提示。
   onShown?: (windowId: number) => void;
 }
@@ -415,10 +414,6 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
     // 先让 native 收下 surface 并把首帧画好，再显示窗口：显示时第一帧已经就绪，不闪空白帧。
     const surfaceId: string = await awaitPageSurface(windowId);
     const ready: boolean = sniplite.windowReady(windowId);
-    if (build.nonFocusable === true) {
-      await created.setWindowFocusable(false);
-      hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 显示前取消焦点', windowId);
-    }
     if (!keepHidden) {
       if (build.revealAbility === true && opened.context !== null) {
         await opened.context.showAbility();
@@ -434,10 +429,6 @@ async function buildWindow(build: WindowBuild): Promise<SnipWindow> {
       const afterShown: ((win: window.Window, windowId: number) => Promise<void>) | undefined = build.afterShown;
       if (afterShown !== undefined) {
         await afterShown(created, windowId);
-      }
-      if (build.nonFocusable === true) {
-        await created.setWindowFocusable(false);
-        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d 显示后取消焦点', windowId);
       }
       const onShown: ((windowId: number) => void) | undefined = build.onShown;
       if (onShown !== undefined) {
@@ -605,14 +596,77 @@ export function terminateAuxiliaryAbilities(): void {
 //   标题栏与 Dock，其他角色可以 setWindowTopmost 保持在其他应用上方；
 // - 确认与取色对话框挂在覆盖窗下面做子窗，覆盖窗不存在时挂在主窗口下面。
 // overlay 铺满 displayId 的屏幕；其余角色必须给 rect。
+function borderMask(width: number, height: number, thickness: number): Uint8Array {
+  const mask: Uint8Array = new Uint8Array(width * height);
+  const t: number = thickness > 0 ? thickness : 1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x < t || x >= width - t || y < t || y >= height - t) {
+        mask[y * width + x] = 255;
+      }
+    }
+  }
+  return mask;
+}
+
+export async function setWindowMask(windowId: number, rect: number[], thickness: number): Promise<void> {
+  const entry: SnipWindow | null = windowOf(windowId);
+  if (entry === null) {
+    throw new Error(`setWindowMask：窗口 ${windowId} 不存在`);
+  }
+  await setWindowRect(windowId, rect, 'setWindowMask');
+  const width: number = rect[2] - rect[0];
+  const height: number = rect[3] - rect[1];
+  await entry.win.setWindowMaskWithAlpha(borderMask(width, height, thickness), width, height);
+}
+
 export async function createFloatWindow(role: string, displayId: number, rect: number[] | null,
-  immersive: boolean, topmost: boolean, what: string, hidden: boolean = false): Promise<SnipWindow> {
+  immersive: boolean, topmost: boolean, what: string, hidden: boolean = false, parentWindowId: number = 0, maskThickness: number = 0): Promise<SnipWindow> {
   if (role.length === 0 || role === 'main') {
     throw new Error(`${what}: role 无效（${role}）`);
   }
   // 贴图窗从覆盖窗里创建：等覆盖窗真正消失后再启动它的 Ability，覆盖窗先消失、贴图窗快速出现。
   if (role === 'pin') {
     await waitOverlayHidden();
+  }
+  if (role === 'guide') {
+    const parentEntry: SnipWindow | null = windowOf(parentWindowId);
+    if (parentEntry === null) {
+      throw new Error(`${what}: guide 的父窗口 ${parentWindowId} 不存在`);
+    }
+    if (rect === null) {
+      throw new Error(`${what}: role=guide 必须给出 rect`);
+    }
+    const frame: number[] = rect;
+    const maskWidth: number = frame[2] - frame[0];
+    const maskHeight: number = frame[3] - frame[1];
+    const mask: Uint8Array = borderMask(maskWidth, maskHeight, maskThickness);
+    const options: window.SubWindowOptions = {
+      title: '',
+      decorEnabled: false,
+      isModal: false,
+      maximizeSupported: false,
+      windowRect: { left: frame[0], top: frame[1], width: frame[2] - frame[0], height: frame[3] - frame[1] },
+    };
+    return buildWindow({
+      kind: '窗口',
+      role: role,
+      displayId: displayId,
+      rect: frame,
+      open: async (): Promise<OpenedWindow> => {
+        const win: window.Window = await parentEntry.win.createSubWindowWithOptions(`sniplite-${role}-${nameSequence}`, options);
+        return { win: win, kind: 'sub', context: null };
+      },
+      decorate: async (win: window.Window, _windowId: number): Promise<void> => {
+        win.setWindowBackgroundColor('#00000000');
+        await win.setWindowMaskWithAlpha(mask, maskWidth, maskHeight);
+        await win.setWindowTouchable(false);
+        await win.setWindowFocusable(false);
+      },
+      onShown: (windowId: number): void => {
+        hilog.info(LOG_DOMAIN, LOG_TAG, '窗口 %{public}d（role=%{public}s）是工具条子窗', windowId, role);
+      },
+    });
   }
   let frame: number[];
   if (role === 'overlay') {
@@ -636,7 +690,6 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
       revealAbility: startupHidden,
       keepHidden: hidden,
       hideWithMinimize: role === 'pin' && hidden && !startupHidden,
-      nonFocusable: role === 'long',
       open: async (): Promise<OpenedWindow> => {
         const ready: Promise<FloatReady> = awaitFloatWindow(requestId, what);
         try {
@@ -663,6 +716,9 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
         win.setWindowBackgroundColor('#00000000');
         win.setWindowDecorVisible(false);
         win.setWindowTitleButtonVisible(false, false, false);
+        if (role === 'record' || role === 'long' || role === 'guide') {
+          await win.setWindowShadowEnabled(false);
+        }
         // 结束窗口时的转场动画设为 0，贴图等小窗关闭直接消失。
         const transition: window.TransitionAnimation = {
           config: { curve: window.WindowAnimationCurve.LINEAR, duration: 0 },
@@ -674,6 +730,11 @@ export async function createFloatWindow(role: string, displayId: number, rect: n
           win.setImmersiveModeEnabledState(true);
         }
         await win.setWindowTopmost(topmost);
+        if (role === 'guide') {
+          // 采集区域边框窗只负责画外圈：不接收点击，也不抢焦点。
+          await win.setWindowTouchable(false);
+          await win.setWindowFocusable(false);
+        }
       },
       // 主窗口直接显示，不经过系统窗口状态切换。
       show: async (win: window.Window): Promise<void> => {
@@ -831,13 +892,15 @@ export async function createWindowFromRequest(request: JsonObject, what: string)
   const immersive: boolean = boolField(request, 'immersive', what);
   const topmost: boolean = boolField(request, 'topmost', what);
   const visible: boolean = boolField(request, 'visible', what);
+  const parentWindowId: number | undefined = optionalIntField(request, 'parentWindowId', what);
+  const maskThickness: number | undefined = optionalIntField(request, 'maskThickness', what);
   if (role === 'settings') {
     if (rect === undefined) {
       throw new Error(`${what}: role=settings 必须给出 rect`);
     }
     return createSettingsWindow(displayId, rect, what);
   }
-  return createFloatWindow(role, displayId, rect === undefined ? null : rect, immersive, topmost, what, !visible);
+  return createFloatWindow(role, displayId, rect === undefined ? null : rect, immersive, topmost, what, !visible, parentWindowId === undefined ? 0 : parentWindowId, maskThickness === undefined ? 0 : maskThickness);
 }
 
 export async function destroyWindow(windowId: number, what: string): Promise<void> {
@@ -911,6 +974,15 @@ export async function setWindowVisible(windowId: number, visible: boolean, what:
   }
   entry.visible = visible;
   hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d visible=%{public}s', what, windowId, visible ? 'true' : 'false');
+}
+
+export async function setWindowTouchable(windowId: number, touchable: boolean, what: string): Promise<void> {
+  const entry: SnipWindow = requireWindow(windowId, what);
+  if (entry.kind !== 'float') {
+    throw new Error(`${what}: 只有浮动窗口可以设置点击穿透`);
+  }
+  await entry.win.setWindowTouchable(touchable);
+  hilog.info(LOG_DOMAIN, LOG_TAG, '%{public}s：窗口 %{public}d touchable=%{public}s', what, windowId, touchable ? 'true' : 'false');
 }
 
 // 贴图窗显示时不抢焦点；用户按下指针后恢复可聚焦，让后续键盘快捷键与菜单获得键事件。

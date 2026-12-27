@@ -3,7 +3,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from '../common/log';
 import { focusPinWindow, forgetWindow, noteSurfaceAttached, noteSurfaceFailed } from '../common/windowStore';
-import { setSettingsUiContext } from '../common/appState';
+import { clearWindowUiContext, setSettingsUiContext, setWindowUiContext } from '../common/appState';
 import { ImeCarrier } from '../common/ImeCarrier';
 
 // 所有辅助窗口共用的页面：覆盖窗与 confirm/color 对话框（独立子窗）、贴图窗、录屏条、长截图工具栏/预览条（FloatAbility 主窗口）。
@@ -37,6 +37,8 @@ struct FloatWindow {
     this.role = role;
     this.windowId = windowId;
     this.displayId = displayId;
+    // 这个窗口页面的 UIContext：光标样式按窗口设置，不能落到别的窗口上。
+    setWindowUiContext(this.windowId, this.getUIContext());
     if (this.role === 'settings') {
       // 设置窗是独立 Ability 的窗口：光标样式设到它自己的 UIContext 上。
       setSettingsUiContext(this.getUIContext());
@@ -87,6 +89,9 @@ struct FloatWindow {
     if (this.role === 'settings') {
       setSettingsUiContext(null);
     }
+    if (this.windowId !== 0) {
+      clearWindowUiContext(this.windowId);
+    }
     if (this.surfaceId.length > 0) {
       const detached: boolean = sniplite.detachSurface(this.surfaceId);
       hilog.info(LOG_DOMAIN, LOG_TAG, '浮动窗口 %{public}d detachSurface(%{public}s) → %{public}s',
@@ -109,33 +114,6 @@ struct FloatWindow {
     // 设置窗字段继续由 ArkTS 承载节点接输入法；覆盖窗文字标注走原生输入法客户端。
     if (this.role === 'settings') {
       ImeCarrier({ windowId: this.windowId, displayId: this.displayId, kind: this.role })
-    }
-    if (this.role === 'pin') {
-      // 贴图窗的菜单入口：右上角小按钮；左键点击和按钮上的右键都弹出同一份原生菜单。
-      Button('⋯')
-        .type(ButtonType.Circle)
-        .width(26)
-        .height(26)
-        .fontSize(14)
-        .fontColor(Color.White)
-        .backgroundColor('#99000000')
-        .position({ right: 4, top: 4 })
-        .onClick((event: ClickEvent) => {
-          this.showPinMenuAt(event.windowX, event.windowY);
-        })
-        .onMouse((event: MouseEvent) => {
-          if (event.button === MouseButton.Right && event.action === MouseAction.Press) {
-            this.showPinMenuAt(event.windowX, event.windowY);
-          }
-        })
-    }
-  }
-
-  // 按钮左键与按钮上的右键都从同一个入口显示 native 菜单。
-  private showPinMenuAt(x: number, y: number): void {
-    const shown: boolean = sniplite.showPinMenu(this.windowId, x, y);
-    if (!shown) {
-      hilog.warn(LOG_DOMAIN, LOG_TAG, '贴图窗口 %{public}d 的菜单没有打开', this.windowId);
     }
   }
 

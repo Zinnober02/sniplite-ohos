@@ -34,6 +34,17 @@
         }
       },
       {
+        // 录屏控制条与长截图工具栏是主窗口，关闭系统默认阴影，保留系统圆角。
+        "name": "ohos.permission.SET_WINDOW_TRANSPARENT",
+        "reason": "$string:permission_transparent_reason",
+        "usedScene": {
+          "abilities": [
+            "FloatAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
         "name": "ohos.permission.READ_PASTEBOARD",
         "reason": "$string:permission_pasteboard_reason",
         "usedScene": {

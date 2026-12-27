@@ -18,11 +18,15 @@
     },
     {
       "name": "permission_topmost_reason",
-      "value": "让主窗口保持置顶"
+      "value": "用于窗口悬浮展示"
+    },
+    {
+      "name": "permission_transparent_reason",
+      "value": "用于窗口悬浮展示"
     },
     {
       "name": "permission_float_reason",
-      "value": "在桌面之上显示截图覆盖窗口与贴图窗口"
+      "value": "用于窗口悬浮展示"
     },
     {
       "name": "permission_control_reason",

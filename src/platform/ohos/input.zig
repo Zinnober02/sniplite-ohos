@@ -155,9 +155,12 @@ extern "c" fn OH_ArkUI_NodeEvent_GetUserData(event: ?*anyopaque) ?*anyopaque;
 extern "c" fn OH_ArkUI_UIInputEvent_GetType(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_UIInputEvent_GetSourceType(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_UIInputEvent_GetAction(event: ?*anyopaque) c_int;
+extern "c" fn OH_ArkUI_UIInputEvent_GetTargetDisplayId(event: ?*anyopaque) c_int;
 extern "c" fn OH_ArkUI_PointerEvent_GetWindowX(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetX(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetY(event: ?*anyopaque) f32;
+extern "c" fn OH_ArkUI_PointerEvent_GetDisplayX(event: ?*anyopaque) f32;
+extern "c" fn OH_ArkUI_PointerEvent_GetDisplayY(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetWindowY(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetGlobalDisplayX(event: ?*anyopaque) f32;
 extern "c" fn OH_ArkUI_PointerEvent_GetGlobalDisplayY(event: ?*anyopaque) f32;
@@ -462,6 +465,7 @@ fn keyCodeOf(key_code: c_int) types.KeyCode {
         2023 => .g,
         2028 => .l,
         2031 => .o,
+        2032 => .p,
         2034 => .r,
         2035 => .s,
         2036 => .t,
@@ -484,6 +488,17 @@ fn keyCodeOf(key_code: c_int) types.KeyCode {
 // ArkUI 指针坐标（节点内与屏幕坐标）给的是 vp，核心与各窗口处理器要物理像素。
 fn pxOf(vp: f32) i32 {
     return @intFromFloat(@round(vp * state.uiScale()));
+}
+
+// 指针事件所在显示屏的登记序号；找不到时退回 0。
+fn displayIndex(event: ?*anyopaque) i32 {
+    const display_id = OH_ArkUI_UIInputEvent_GetTargetDisplayId(event);
+    if (display_id < 0) return 0;
+    const target: u64 = @intCast(display_id);
+    for (state.display_infos[0..state.max_session_displays], 0..) |info, i| {
+        if (info.width > 0 and info.height > 0 and info.id == target) return @intCast(i);
+    }
+    return 0;
 }
 
 fn mouseButton(button: c_int) types.Button {
@@ -572,10 +587,13 @@ fn dispatchTouch(index: usize, event: ?*anyopaque) void {
     if (phase == .down) phase = pressKind(index, .left, x, y);
     compositor.onPointer(
         index,
+        displayIndex(event),
         phase,
         .left,
         x,
         y,
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayY(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
@@ -607,10 +625,13 @@ fn dispatchMouse(index: usize, event: ?*anyopaque) void {
     if (phase == .down) phase = pressKind(index, button, press_x, press_y);
     compositor.onPointer(
         index,
+        displayIndex(event),
         phase,
         button,
         pxOf(OH_ArkUI_PointerEvent_GetX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayY(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,
@@ -626,10 +647,13 @@ fn dispatchAxis(index: usize, event: ?*anyopaque) void {
     const delta: f32 = -@as(f32, if (vertical != 0.0) @floatCast(vertical) else @floatCast(horizontal));
     compositor.onPointer(
         index,
+        displayIndex(event),
         .wheel,
         .none,
         pxOf(OH_ArkUI_PointerEvent_GetX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetY(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayX(event)),
+        pxOf(OH_ArkUI_PointerEvent_GetDisplayY(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayX(event)),
         pxOf(OH_ArkUI_PointerEvent_GetGlobalDisplayY(event)),
         modifiers,

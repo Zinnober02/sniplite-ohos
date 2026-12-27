@@ -1116,6 +1116,7 @@ pub const Kind = enum {
     color,
     record,
     long,
+    guide,
     other,
 };
 
@@ -1128,6 +1129,7 @@ fn parseKind(text: []const u8) Kind {
     if (std.mem.eql(u8, text, "color")) return .color;
     if (std.mem.eql(u8, text, "record")) return .record;
     if (std.mem.eql(u8, text, "long")) return .long;
+    if (std.mem.eql(u8, text, "guide")) return .guide;
     return .other;
 }
 
@@ -1164,6 +1166,10 @@ const Surface = struct {
     // 这一帧的像素已经由 present_frame（整帧缓冲）填好，呈现时不要再调一次 paint 回调。
     frame_filled: bool = false,
     present_count: u32 = 0,
+    // 最近一次指针事件在屏幕内的坐标与显示序号（覆盖窗按键后刷新光标用）。
+    pointer_x: i32 = 0,
+    pointer_y: i32 = 0,
+    pointer_display: i32 = -1,
 
     pub fn idSlice(self: *const Surface) []const u8 {
         return self.id[0..self.id_len];
@@ -1204,6 +1210,7 @@ fn kindName(kind: Kind) []const u8 {
         .color => "color",
         .record => "record",
         .long => "long",
+        .guide => "guide",
         .other => "other",
     };
 }
@@ -1337,10 +1344,16 @@ fn longRefresh() callconv(.c) void {
     refreshKind("long");
 }
 
+// 交给采集区域边框窗的重画入口。
+fn guideRefresh() callconv(.c) void {
+    refreshKind("guide");
+}
+
 pub fn init() void {
     state.dialog_refresh = dialogRefresh;
     state.record_refresh = recordRefresh;
     state.long_refresh = longRefresh;
+    state.guide_refresh = guideRefresh;
     state.present_frame = presentFrame;
 }
 
@@ -2522,7 +2535,9 @@ fn presentSurface(surface: *Surface) void {
         }
     }
     const slot = &surface.slots[image_index];
-    const clear = ClearValue{ .color = .{ .float32 = .{ 0.0, 0.0, 0.0, 1.0 } } };
+    // 贴图窗与边框窗按透明度绘制，清屏保留透明通道让系统合成桌面。
+    const clear_alpha: f32 = if (surface.kind == .pin or surface.kind == .guide) 0.0 else 1.0;
+    const clear = ClearValue{ .color = .{ .float32 = .{ 0.0, 0.0, 0.0, clear_alpha } } };
     const pass_begin = RenderPassBeginInfo{
         .s_type = st_render_pass_begin_info,
         .p_next = null,
@@ -2694,7 +2709,7 @@ fn uploadRegion(g: *Gpu, texture: *Texture, pixels: [*]u32, width: i32, rect: ty
 
 // ---- 输入分发 -------------------------------------------------------------
 
-pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.Button, win_x: i32, win_y: i32, global_x: i32, global_y: i32, modifiers: u32, wheel: f32) void {
+pub fn onPointer(surface_index: usize, display_index: i32, phase: types.PointerKind, button: types.Button, win_x: i32, win_y: i32, screen_x: i32, screen_y: i32, global_x: i32, global_y: i32, modifiers: u32, wheel: f32) void {
     if (surface_index >= surfaces.len) return;
     const surface = &surfaces[surface_index];
     if (!surface.used) return;
@@ -2726,14 +2741,21 @@ pub fn onPointer(surface_index: usize, phase: types.PointerKind, button: types.B
         });
     }
     const event = types.PointerEvent{
+        .display_index = display_index,
         .kind = phase,
         .button = button,
-        .x = global_x,
-        .y = global_y,
+        .x = screen_x,
+        .y = screen_y,
         .wheel_delta_y = wheel,
         .modifiers = modifiers,
     };
     platform.onPointer(event);
+    if (surface.kind == .overlay) {
+        surface.pointer_x = screen_x;
+        surface.pointer_y = screen_y;
+        surface.pointer_display = display_index;
+        platform.updateOverlayCursor(surface.window_id, display_index, screen_x, screen_y);
+    }
 }
 
 pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
@@ -2758,6 +2780,10 @@ pub fn onKey(surface_index: usize, event: *const types.KeyEvent) bool {
         kindName(surface.kind), event.virtual_key, @tagName(event.key), event.is_down, event.modifiers,
     });
     platform.onKey(event.*);
+    // 工具切换后指针还停着，按最近的指针位置刷新一次覆盖窗光标。
+    if (surface.kind == .overlay and surface.pointer_display >= 0) {
+        platform.updateOverlayCursor(surface.window_id, surface.pointer_display, surface.pointer_x, surface.pointer_y);
+    }
     return true;
 }
 

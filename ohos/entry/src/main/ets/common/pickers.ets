@@ -15,10 +15,29 @@ const FOLDER_AUTHORIZATION: string = 'SystemCapability.FileManagement.AppFileSer
 // 持久化授权要应用自己记下 URI 与模式，应用或设备重启后逐个激活才能继续访问。
 const GRANT_STORE: string = 'sniplite_grants';
 const GRANT_KEY: string = 'policies';
+const LAST_SAVE_DIR_KEY: string = 'last_save_dir';
 
 interface StoredPolicy {
   uri: string;
   operationMode: number;
+}
+
+// savePath 的答复在 fd/uri 之外带上 native 需要的后缀与目录信息。
+interface SavePathResultWithSuffix extends SavePathResult {
+  suffixIndex: number;
+  suffix: string;
+  directory: string;
+}
+
+async function readLastSaveDir(context: common.UIAbilityContext): Promise<string> {
+  const store = await preferences.getPreferences(context, { name: GRANT_STORE });
+  return await store.get(LAST_SAVE_DIR_KEY, '') as string;
+}
+
+async function saveLastSaveDir(context: common.UIAbilityContext, directory: string): Promise<void> {
+  const store = await preferences.getPreferences(context, { name: GRANT_STORE });
+  await store.put(LAST_SAVE_DIR_KEY, directory);
+  await store.flush();
 }
 
 async function readStoredPolicies(context: common.UIAbilityContext): Promise<StoredPolicy[]> {
@@ -108,19 +127,15 @@ function makePicker(context: common.UIAbilityContext, windowId: number): picker.
   return new picker.DocumentViewPicker(context, own);
 }
 
-// 保存对话框只允许 suggestedName 的那个扩展名：native 按 suggestedName 的扩展名编码，
-// 用户在对话框里把后缀改掉以后，编码格式与文件后缀就对不上了。
+// 图片另存为给出 PNG/JPEG 两个选项，其它类型保持 suggestedName 的单个后缀。
 function suffixChoicesOf(suggestedName: string): string[] {
   const dot: number = suggestedName.lastIndexOf('.');
   if (dot <= 0 || dot === suggestedName.length - 1) {
     return [];
   }
   const lower: string = suggestedName.substring(dot).toLowerCase();
-  if (lower === '.png') {
-    return ['图片(.png)|.png'];
-  }
-  if (lower === '.jpg' || lower === '.jpeg') {
-    return ['图片(.jpg)|.jpg'];
+  if (lower === '.png' || lower === '.jpg' || lower === '.jpeg') {
+    return ['图片(.png)|.png', '图片(.jpg)|.jpg'];
   }
   if (lower === '.bmp') {
     return ['图片(.bmp)|.bmp'];
@@ -134,20 +149,65 @@ function suffixChoicesOf(suggestedName: string): string[] {
   return [lower];
 }
 
+function suffixFromChoice(choice: string): string {
+  const bar: number = choice.lastIndexOf('|');
+  const raw: string = bar >= 0 ? choice.substring(bar + 1) : choice;
+  const dot: number = raw.lastIndexOf('.');
+  return (dot >= 0 ? raw.substring(dot + 1) : raw).toLowerCase();
+}
+
+function suffixFromUri(uri: string): string {
+  const tail: string = uri.split('?')[0].split('#')[0];
+  const slash: number = tail.lastIndexOf('/');
+  const base: string = slash >= 0 ? tail.substring(slash + 1) : tail;
+  const dot: number = base.lastIndexOf('.');
+  return dot >= 0 ? base.substring(dot + 1).toLowerCase() : '';
+}
+
+// 把文件 URI 换算成目录路径；非文档 URI 换算失败时返回空串。
+function directoryOfUri(uri: string): string {
+  try {
+    const path: string = new fileUri.FileUri(uri).path;
+    const slash: number = path.lastIndexOf('/');
+    return slash > 0 ? path.substring(0, slash) : '';
+  } catch (error) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'savePath：%{public}s 换算不出目录：%{public}s', uri, describeError(error));
+    return '';
+  }
+}
+
 // savePath：用保存 picker 建出目标文件，打开成可读写的 fd 交给 native；用户取消抛 CancelledError。
 export async function savePath(suggestedName: string, windowId: number): Promise<SavePathResult> {
   const context: common.UIAbilityContext = abilityContext();
   const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+  let lastDir: string = '';
+  try {
+    lastDir = await readLastSaveDir(context);
+  } catch (error) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, 'savePath：读取上次保存目录失败：%{public}s', describeError(error));
+  }
+  if (lastDir.length > 0) {
+    try {
+      const lastUri: string = fileUri.getUriFromPath(lastDir);
+      if (lastUri.startsWith('file://docs')) {
+        options.defaultFilePathUri = lastUri;
+      }
+    } catch (error) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'savePath：上次保存目录 %{public}s 不能换成 URI：%{public}s', lastDir, describeError(error));
+    }
+  }
+  let choices: string[] = [];
   if (suggestedName.length > 0) {
     options.newFileNames = [suggestedName];
-    const choices: string[] = suffixChoicesOf(suggestedName);
+    choices = suffixChoicesOf(suggestedName);
     if (choices.length > 0) {
       options.fileSuffixChoices = choices;
     }
   }
   let uris: string[] = [];
+  const chooser: picker.DocumentViewPicker = makePicker(context, windowId);
   try {
-    uris = await makePicker(context, windowId).save(options);
+    uris = await chooser.save(options);
   } catch (error) {
     throw new Error(`保存对话框失败：${describeError(error)}`);
   }
@@ -155,10 +215,32 @@ export async function savePath(suggestedName: string, windowId: number): Promise
     throw new CancelledError('用户取消了保存对话框');
   }
   const uri: string = uris[0];
+  const selected: number = choices.length > 0 ? chooser.getSelectedIndex() : -1;
+  let suffix: string = '';
+  if (selected >= 0 && selected < choices.length) {
+    suffix = suffixFromChoice(choices[selected]);
+  } else {
+    suffix = suffixFromUri(uri);
+  }
   // 目标文件可能还没被文档提供方创建，打开时带 CREATE；写与关闭归 native。
   const file: fs.File = fs.openSync(uri, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
-  const result: SavePathResult = { fd: file.fd, uri: uri };
-  hilog.info(LOG_DOMAIN, LOG_TAG, 'savePath：%{public}s → fd=%{public}d', uri, file.fd);
+  const directory: string = directoryOfUri(uri);
+  if (directory.length > 0) {
+    try {
+      await saveLastSaveDir(context, directory);
+    } catch (error) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, 'savePath：记录上次保存目录失败：%{public}s', describeError(error));
+    }
+  }
+  const result: SavePathResultWithSuffix = {
+    fd: file.fd,
+    uri: uri,
+    suffixIndex: selected,
+    suffix: suffix,
+    directory: directory,
+  };
+  hilog.info(LOG_DOMAIN, LOG_TAG, 'savePath：%{public}s → fd=%{public}d 后缀=%{public}s 目录=%{public}s',
+    uri, file.fd, suffix, directory);
   return result;
 }
 
