@@ -8,3 +8,4 @@ ohos/build/
 ohos/entry/.preview/
 .secrets/
 ohos/.sign/
+ohos/.secrets/

@@ -53,7 +53,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 
-受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `.secrets/sign-config.json5`（已忽略），`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `.secrets/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `.secrets` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CUSTOM_SCREEN_RECORDING` 已在 AGC 提交 ACL 申请（审批中），批准后再声明进 `module.json5`。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
+受限 ACL 调试 profile 为 `shiying-debug-acl`（证书 `shiying-debug-acl`，证书 ID 2107402056959554176，profile ID 2107402190111928960），`allowed-acls` 包含 `ohos.permission.READ_PASTEBOARD`；签名配置写在 `ohos/.secrets/sign-config.json5`（已忽略），`default` 方案指向 `~/.ohos/config/shiying-debug-acl.cer` 与 `.p7b`；`build-profile.json5` 只保留产品的 `signingConfig: "default"`，不保留旧位置的 `signingConfigs`。鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`，本机用 `.local/hmos-clt/hvigor` 的 hvigor 副本：`hvigor-ohos-plugin` 的 `project-build-profile-loader.js` 调用 `sign-config-loader.js`，把 `ohos/.secrets/sign-config.json5` 的 `signingConfigs` 按名称并入 `build-profile.json5` 的方案，同名方案以 `ohos/.secrets` 为准；`.local/workflows/build-hap.sh` 直接调用该副本的 `hvigorw.js`，构建产出签名包。`ohos/scripts/profile-acls.sh` 打印 profile 里的 `allowed-acls` 与 `restricted-permissions` 供人工核对。`module.json5` 声明了 `CUSTOM_SCREEN_CAPTURE`、`READ_PASTEBOARD`、`WINDOW_TOPMOST`、`FILE_ACCESS_PERSIST`，其中 `READ_PASTEBOARD` 启动时申请一次；`CUSTOM_SCREEN_RECORDING` 已在 AGC 提交 ACL 申请（审批中），批准后再声明进 `module.json5`。`ohos.permission.SYSTEM_FLOAT_WINDOW` 不申请：它只批给 2in1 设备上的多人视频通话与屏幕共享场景，辅助窗口改用 `FloatAbility` 主窗口与子窗承载。
 
 ### 窗口策略
 
@@ -168,7 +168,7 @@ $PY /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 "
 | 动作 | 命令（经桥） |
 | --- | --- |
 | 核心 + 平台库 | `zig build ohos`（产物 `zig-out/lib/libsniplite.so`） |
-| HAP | `bash .local/workflows/build-hap.sh`（用 `.local/hmos-clt/hvigor` 副本的 `hvigorw.js` 执行 `assembleHap --mode module -p product=default -p buildMode=debug`，签名方案由副本的 `sign-config-loader.js` 从 `.secrets/sign-config.json5` 并入） |
+| HAP | `bash .local/workflows/build-hap.sh`（用 `.local/hmos-clt/hvigor` 副本的 `hvigorw.js` 执行 `assembleHap --mode module -p product=default -p buildMode=debug`，签名方案由副本的 `sign-config-loader.js` 从 `ohos/.secrets/sign-config.json5` 并入） |
 | 安装 | `hdc install -r <hap>` |
 | 启动 | `hdc shell aa start -a EntryAbility -b com.zinnober.shiying` |
 | 截图验收 | `hdc shell snapshot_display -f /data/local/tmp/x.png` + `hdc file recv`，再用像素脚本核对 |
