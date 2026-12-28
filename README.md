@@ -16,7 +16,7 @@
 
 拾影是开源截图工具 [sniplite](https://github.com/MrTangLuyao/sniplite) 的 HarmonyOS PC（2in1）移植版本，面向 aarch64 设备，使用 HarmonyOS API 26.0.1。
 
-本仓库是独立维护的移植仓库，不是 GitHub fork，也不是 sniplite 官方主仓库。核心逻辑来自上游 sniplite 2.0.0，本仓库维护 OHOS 平台层、ArkTS 外壳、构建配置、签名接入和发布配置。
+本仓库是独立维护的移植仓库，核心逻辑来自上游 sniplite，本仓库维护 OHOS 平台层、ArkTS 外壳、构建配置、签名接入和发布配置。
 
 上游项目：[MrTangLuyao/sniplite](https://github.com/MrTangLuyao/sniplite)
 
@@ -84,7 +84,7 @@ hdc install -r ohos/entry/build/default/outputs/default/entry-default-signed.hap
 hdc shell aa start -a EntryAbility -b com.zinnober.shiying
 ```
 
-签名配置放在 `ohos/.secrets/sign-config.json5`，该文件已忽略，不进入仓库。标准 hvigor 7.26.18 不读取这个文件；本机使用补丁后的 hvigor 副本把签名方案并入 `build-profile.json5`，具体流程见 [docs/ohos-port-plan.md](docs/ohos-port-plan.md)。仓库不包含签名证书、keystore、密码或 `.local` 构建脚本。
+签名配置放在 `ohos/.secrets/sign-config.json5`。仓库不包含签名证书、keystore、密码。
 
 ## 文档
 
