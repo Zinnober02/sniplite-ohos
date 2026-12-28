@@ -1081,8 +1081,8 @@ fn handleImeSelection(window: u32, start: i32, end: i32) void {
 
 // ---- 画布动作 --------------------------------------------------------------
 
-// 设置页的项目主页与更新页面地址（与 macOS、Windows 的平台层一致）。
-const repo_url = "https://github.com/MrTangLuyao/sniplite";
+// 设置页的项目主页与更新页面地址。
+const repo_url = "https://github.com/Zinnober02/sniplite-ohos";
 const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
 
 // 权限页状态：抓屏与剪贴板由 ArkTS 查询，输入注入由这一侧直接查询。
