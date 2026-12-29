@@ -441,10 +441,29 @@ fn pin_ocr_result(text: [*]const u8, len: usize, ok: bool, _: ?*anyopaque) callc
     _ = copy(state.platform.context, text, len);
 }
 
+fn pin_qr_result(text: [*]const u8, len: usize, ok: bool, _: ?*anyopaque) callconv(.c) void {
+    const state = &(core_state orelse return);
+    if (ok and len > 0) {
+        if (state.platform.clipboard_write_text) |copy| {
+            if (copy(state.platform.context, text, len)) {
+                if (state.platform.notify) |notify| notify(state.platform.context, true, "Link copied");
+                return;
+            }
+        }
+    }
+    if (state.platform.notify) |notify| notify(state.platform.context, false, "No QR code found");
+}
+
 pub export fn snip_core_pin_ocr(pixels: [*]const u32, w: i32, h: i32) callconv(.c) bool {
     const state = &(core_state orelse return false);
     const recognize = state.platform.ocr_recognize_async orelse return false;
     return state.session.has_ocr() and recognize(state.platform.context, pixels, w, h, w, pin_ocr_result, null);
+}
+
+pub export fn snip_core_pin_qr(pixels: [*]const u32, w: i32, h: i32) callconv(.c) bool {
+    const state = &(core_state orelse return false);
+    const recognize = state.platform.qr_recognize_async orelse return false;
+    return recognize(state.platform.context, pixels, w, h, w, pin_qr_result, null);
 }
 
 // Resolve per-user preferences without exposing internal Config storage to C.

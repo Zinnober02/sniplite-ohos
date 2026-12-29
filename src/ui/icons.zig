@@ -27,6 +27,7 @@ pub const IconKind = enum(u8) {
     long_shot,
     ocr,
     ocr_copy,
+    qr,
     rec,
     gif,
     pin,
@@ -172,6 +173,13 @@ const PROG_OCR_COPY = [_]IconOp{
     .{ .kind = .polyline, .pts = &.{ 5.5, 3.0, 5.5, 11.5 } },
     .{ .kind = .polyline, .pts = &.{ 9.0, 8.5, 17.5, 8.5, 17.5, 17.5, 9.0, 17.5, 9.0, 8.5 } },
     .{ .kind = .polygon, .pts = &.{ 11.25, 6.5, 15.25, 6.5, 15.25, 10.0, 11.25, 10.0 } },
+};
+
+const PROG_QR = [_]IconOp{
+    .{ .kind = .polyline, .pts = &.{ 3.0, 3.0, 8.5, 3.0, 8.5, 8.5, 3.0, 8.5, 3.0, 3.0 } },
+    .{ .kind = .polyline, .pts = &.{ 11.5, 3.0, 17.0, 3.0, 17.0, 8.5, 11.5, 8.5, 11.5, 3.0 } },
+    .{ .kind = .polyline, .pts = &.{ 3.0, 11.5, 8.5, 11.5, 8.5, 17.0, 3.0, 17.0, 3.0, 11.5 } },
+    .{ .kind = .polyline, .pts = &.{ 11.5, 11.5, 17.0, 11.5, 17.0, 17.0, 11.5, 17.0, 11.5, 11.5 } },
 };
 
 const PROG_REC = [_]IconOp{
@@ -327,6 +335,7 @@ fn program_for(kind: IconKind) []const IconOp {
         .long_shot => &PROG_LONG,
         .ocr => &PROG_OCR,
         .ocr_copy => &PROG_OCR_COPY,
+        .qr => &PROG_QR,
         .rec => &PROG_REC,
         .gif => &PROG_GIF,
         .pin => &PROG_PIN,

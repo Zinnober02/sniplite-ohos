@@ -4,6 +4,7 @@
 import { common, OpenLinkOptions, Want, wantConstant } from '@kit.AbilityKit';
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit';
 import { textRecognition } from '@kit.CoreVisionKit';
+import { detectBarcode, scanBarcode, scanCore } from '@kit.ScanKit';
 import { UIContext, promptAction } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { pointer } from '@kit.InputKit';
@@ -136,14 +137,22 @@ function emptyResult(): EmptyResult {
   return done;
 }
 
-function showToast(text: string): void {
-  if (!hasUiContext()) {
+function showToast(text: string, windowId?: number): void {
+  let context: UIContext | null = windowId === undefined ? null : cursorUiContextFor(windowId);
+  if (context === null && hasUiContext()) {
+    context = uiContext();
+  }
+  if (context === null) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, 'notify：UIContext 还没有就绪，提示只写进 hilog');
     return;
   }
-  const options: promptAction.ShowToastOptions = { message: text, duration: 1500 };
+  const options: promptAction.ShowToastOptions = {
+    message: text,
+    duration: 1500,
+    showMode: promptAction.ToastShowMode.TOP_MOST,
+  };
   try {
-    uiContext().getPromptAction().showToast(options);
+    context.getPromptAction().showToast(options);
   } catch (error) {
     hilog.error(LOG_DOMAIN, LOG_TAG, 'notify：显示提示失败：%{public}s', describeError(error));
   }
@@ -189,7 +198,8 @@ function handleNotification(op: string, json: string): void {
     } else {
       throw new Error(`notify.level: 只能是 info 或 error，收到 ${level}`);
     }
-    showToast(text);
+    const windowId: number | undefined = optionalIntField(request, 'windowId', op);
+    showToast(text, windowId);
     return;
   }
   if (op === 'quit') {
@@ -452,6 +462,67 @@ async function runOcr(json: string): Promise<string> {
   }
 }
 
+// qr：把 native 交来的 RGBA_8888 图像转成 NV21，交给 Scan Kit 图片识码。
+let qrBusy: boolean = false;
+
+function rgbaToNv21(pixels: ArrayBuffer, width: number, height: number): Uint8Array {
+  const rgba: Uint8Array = new Uint8Array(pixels);
+  const frame: number = width * height;
+  const nv21: Uint8Array = new Uint8Array(frame + frame / 2);
+  const uvWidth: number = width / 2;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i: number = (y * width + x) * 4;
+      const r: number = rgba[i];
+      const g: number = rgba[i + 1];
+      const b: number = rgba[i + 2];
+      nv21[y * width + x] = Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+      if (y % 2 === 0 && x % 2 === 0) {
+        const uvIndex: number = frame + (y / 2) * uvWidth + x / 2;
+        nv21[uvIndex] = Math.max(0, Math.min(255, Math.round(-0.169 * r - 0.331 * g + 0.5 * b + 128)));
+        nv21[uvIndex + frame / 4] = Math.max(0, Math.min(255, Math.round(0.5 * r - 0.419 * g - 0.081 * b + 128)));
+      }
+    }
+  }
+  return nv21;
+}
+
+async function runQr(json: string): Promise<string> {
+  const request: JsonObject = parseJsonObject(json, 'qr');
+  const token: number = intField(request, 'token', 'qr');
+  const width: number = intField(request, 'width', 'qr');
+  const height: number = intField(request, 'height', 'qr');
+  if (width <= 0 || height <= 0) {
+    throw new Error(`qr: 图像尺寸无效 ${width}x${height}`);
+  }
+  if (qrBusy) {
+    throw new Error('qr: 上一张图片还在识别');
+  }
+  qrBusy = true;
+  try {
+    const pixels: ArrayBuffer = sniplite.ocrPixels(token);
+    const nv21: Uint8Array = rgbaToNv21(pixels, width, height);
+    const image: detectBarcode.ByteImage = {
+      byteBuffer: nv21.buffer as ArrayBuffer,
+      width: width,
+      height: height,
+      format: detectBarcode.ImageFormat.NV21,
+    };
+    const options: scanBarcode.ScanOptions = {
+      scanTypes: [scanCore.ScanType.ALL],
+      enableMultiMode: true,
+    };
+    const result: detectBarcode.DetectResult = await detectBarcode.decodeImage(image, options);
+    if (result.scanResults.length === 0) {
+      throw new Error('qr: 没有识别到二维码');
+    }
+    hilog.info(LOG_DOMAIN, LOG_TAG, 'qr：识别到 %{public}d 个码', result.scanResults.length);
+    return result.scanResults[0].originalValue;
+  } finally {
+    qrBusy = false;
+  }
+}
+
 // 交给 native 的 host 对象调用的入口。请求编号 0 表示发起方不需要结果（通知类 op，或
 // 不关心成败的窗口操作）；正整数表示异步 op，完成或失败时用 hostResult 回复。
 export function dispatchHostOp(op: string, json: string, id: number): void {
@@ -475,6 +546,20 @@ export function dispatchHostOp(op: string, json: string, id: number): void {
     }).catch((error: Object): void => {
       const text: string = describeError(error);
       hilog.error(LOG_DOMAIN, LOG_TAG, 'op ocr（id=%{public}d）失败：%{public}s', id, text);
+      if (id > 0) {
+        answer(id, false, text);
+      }
+    });
+    return;
+  }
+  if (op === 'qr') {
+    runQr(json).then((text: string): void => {
+      if (id > 0) {
+        answer(id, true, text);
+      }
+    }).catch((error: Object): void => {
+      const text: string = describeError(error);
+      hilog.error(LOG_DOMAIN, LOG_TAG, 'op qr（id=%{public}d）失败：%{public}s', id, text);
       if (id > 0) {
         answer(id, false, text);
       }

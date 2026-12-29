@@ -258,6 +258,7 @@ uint32_t snip_core_pin_key(uint32_t key, uint32_t modifiers);
 void snip_core_pin_label(uint32_t command, char label[32]);
 void snip_core_pin_default(bool top);
 bool snip_core_pin_ocr(const uint32_t *pixels, int32_t width, int32_t height);
+bool snip_core_pin_qr(const uint32_t *pixels, int32_t width, int32_t height);
 
 /* Shared live settings for native OS integration. */
 #define SNIP_HOTKEY_CAPTURE 0

@@ -44,6 +44,35 @@ pub const Recognition = struct {
     }
 };
 
+pub const Qr = struct {
+    job: ?struct { platform: *const types.Platform } = null,
+
+    pub fn submit(self: *Qr, platform: *const types.Platform, px: [*]const u32, width: i32, height: i32) bool {
+        const run = platform.qr_recognize_async orelse return false;
+        if (self.job != null) return false;
+        self.job = .{ .platform = platform };
+        if (run(platform.context, px, width, height, width, qr_done, self)) return true;
+        self.job = null;
+        return false;
+    }
+
+    fn qr_done(text: [*]const u8, len: usize, ok: bool, ctx: ?*anyopaque) callconv(.c) void {
+        const self: *Qr = @ptrCast(@alignCast(ctx orelse return));
+        const job = self.job orelse return;
+        self.job = null;
+        const p = job.platform;
+        if (ok and len > 0) {
+            if (p.clipboard_write_text) |write| {
+                if (write(p.context, text, len)) {
+                    if (p.notify) |notify| notify(p.context, true, "Link copied");
+                    return;
+                }
+            }
+        }
+        if (p.notify) |notify| notify(p.context, false, "No QR code found");
+    }
+};
+
 pub const Panel = struct {
     open: bool = false,
     busy: bool = false,

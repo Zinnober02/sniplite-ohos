@@ -152,6 +152,11 @@ fn captureRead(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) c
     return capture.read(display, rect, pixels);
 }
 
+fn notify(_: ?*anyopaque, ok: bool, message: [*:0]const u8) callconv(.c) void {
+    const translated = std.mem.span(snip_core_translate(message));
+    _ = state.sendNotifyWindow(state.activeOverlayWindow(), if (ok) "info" else "error", translated);
+}
+
 fn pickerSample(_: ?*anyopaque, display: i32, rect: types.Rect, pixels: [*]u32) callconv(.c) bool {
     return capture.pickerSample(display, rect, pixels);
 }
@@ -227,6 +232,8 @@ pub fn start() bool {
         .pin_clipboard = pins.pinClipboard,
         .pin_close_all = pins.pinCloseAll,
         .ocr_recognize_async = pins.ocrRecognizeAsync,
+        .qr_recognize_async = pins.qrRecognizeAsync,
+        .notify = notify,
         .quick_save = pins.quickSave,
         .default_hotkey = defaultHotkey,
         .config_path = config.configPathHook,

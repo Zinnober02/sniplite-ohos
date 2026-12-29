@@ -31,7 +31,7 @@ const DIM_PREMUL_BGRA: u32 = 0x70000000;
 
 // An entry point chooses one purpose before the host presents frame one.
 // Committing a selection consumes it. Interrupting a drag keeps it.
-pub const Intent = enum { edit, picker, copy, record, gif, long, ocr_show, ocr_copy };
+pub const Intent = enum { edit, picker, copy, record, gif, long, ocr_show, ocr_copy, qr };
 
 const Phase = enum {
     idle,
@@ -72,6 +72,7 @@ pub const OverlaySession = struct {
     // Only completed module installations are exposed to the editor.
     modules: struct { ocr: bool = false } = .{},
     ocr: recognition.Panel = .{},
+    qr: recognition.Qr = .{},
     sampling_color: bool = false,
 
     displays: types.DisplayList = .{},
@@ -276,6 +277,10 @@ pub const OverlaySession = struct {
         return self.modules.ocr and self.cfg.ocr_enabled and self.platform.ocr_recognize_async != null;
     }
 
+    pub fn has_qr(self: *const OverlaySession) bool {
+        return self.platform.qr_recognize_async != null;
+    }
+
     pub fn set_ocr_installed(self: *OverlaySession, ready_now: bool) void {
         if (self.modules.ocr == ready_now) return;
         self.modules.ocr = ready_now;
@@ -302,6 +307,7 @@ pub const OverlaySession = struct {
                     .groups = self.groups,
                     .pin_edit = self.pin_edit,
                     .show_ocr = self.has_ocr(),
+                    .show_qr = self.has_qr(),
                     .custom_size = a.custom_size,
                     .zoom = a.lens_zoom_milli,
                     .zoom_limit = if (a.tool == .lens) a.lens(self.selection).limit else 6000,
@@ -330,6 +336,7 @@ pub const OverlaySession = struct {
             .groups = self.groups,
             .pin_edit = self.pin_edit,
             .show_ocr = self.has_ocr(),
+            .show_qr = self.has_qr(),
             .custom_size = self.custom_sizes[@backingInt(self.active_tool)],
             .zoom = self.lens_zoom_milli,
             .size_index = self.size_index,
@@ -364,6 +371,7 @@ pub const OverlaySession = struct {
     pub fn begin(self: *OverlaySession, intent: Intent) bool {
         if (self.phase != .idle) return false;
         if ((intent == .ocr_show or intent == .ocr_copy) and !self.has_ocr()) return false;
+        if (intent == .qr and !self.has_qr()) return false;
         const cap_begin = self.platform.capture_begin orelse return false;
 
         // The native host can now choose a small live tile instead of a full capture.
@@ -934,6 +942,7 @@ pub const OverlaySession = struct {
             .gif, .record => self.finish_record(intent == .gif or self.cfg.rec_format == .gif),
             .long => self.finish_long_capture(),
             .ocr_show, .ocr_copy => self.finish_ocr(intent == .ocr_copy),
+            .qr => self.finish_qr(),
         }
     }
 
@@ -1011,7 +1020,7 @@ pub const OverlaySession = struct {
     }
 
     pub fn accepts(self: *const OverlaySession, id: toolbar.ToolbarButtonId) bool {
-        if (!toolbar.Actions.visible(id, self.pin_edit, self.has_ocr())) return false;
+        if (!toolbar.Actions.visible(id, self.pin_edit, self.has_ocr(), self.has_qr())) return false;
         // Grouped tools and hosts without layers may have no button rectangle.
         return toolbar.button_to_tool(id) != null or self.actions().enabled(id);
     }
@@ -1315,6 +1324,7 @@ pub const OverlaySession = struct {
                 else => {
                     if ((binding == .undo or binding == .redo) and self.phase != .editing) return;
                     if ((binding == .ocr or binding == .ocr_copy) and !self.has_ocr()) return;
+                    if (binding == .qr and !self.has_qr()) return;
                     if ((binding == .record or binding == .gif) and !self.platform.can_record()) return;
                     if (!self.accept_preview(true)) return;
                     if (binding == .copy) {
@@ -2653,6 +2663,7 @@ pub const OverlaySession = struct {
             .action_save => self.finish_save(),
             .action_ocr => self.run_selection(.ocr_show),
             .action_ocr_copy => self.run_selection(.ocr_copy),
+            .action_qr => self.run_selection(.qr),
             .action_rec => self.run_selection(.record),
             .action_long => self.run_selection(.long),
             .action_close => self.leave(.close),
@@ -2981,6 +2992,13 @@ pub const OverlaySession = struct {
         const img = self.build_output_image() orelse return;
         defer self.allocator.free(img.pixels);
         if (self.recognize_output(img.pixels.ptr, img.width, img.height, copy_only, self.stitch_canvas.len != 0)) self.cancel();
+    }
+
+    fn finish_qr(self: *OverlaySession) void {
+        if (!self.has_qr()) return;
+        const img = self.build_output_image() orelse return;
+        defer self.allocator.free(img.pixels);
+        _ = self.qr.submit(self.platform, img.pixels.ptr, img.width, img.height);
     }
 
     pub fn ocr_copied(self: *OverlaySession) void {

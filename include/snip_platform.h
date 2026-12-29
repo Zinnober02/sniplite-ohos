@@ -162,6 +162,18 @@ typedef struct {
                                 snip_ocr_callback_t callback,
                                 void *user_data);
 
+    /* Decode a QR code from a cropped BGRA region. */
+    bool (*qr_recognize_async)(void *context,
+                               const uint32_t *pixels_bgra,
+                               int32_t width,
+                               int32_t height,
+                               int32_t stride_pixels,
+                               snip_ocr_callback_t callback,
+                               void *user_data);
+
+    /* Show a short result message to the user. */
+    void (*notify)(void *context, bool ok, const char *text_utf8);
+
     /* Native views can request a snapshot with snip_core_get_pref_schema. */
     void (*settings_show)(void *context);
 

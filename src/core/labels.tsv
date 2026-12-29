@@ -66,6 +66,7 @@ color_picker	Color picker	取色器	取色器	カラーピッカー	색상 추�
 record_screen	Screen recording	录屏	螢幕錄影	画面録画	화면 녹화	Filmer l'écran	Bildschirmaufnahme	Grabar pantalla
 ocr_text	Read text	识别文字	辨識文字	文字認識	텍스트 인식	Lire le texte	Text erkennen	Leer texto
 ocr_copy	Copy text	复制文字	複製文字	文字コピー	텍스트 복사	Copier le texte	Text kopieren	Copiar texto
+recognize_qr	Recognize QR code	识别二维码	辨識二維碼	QRコードを読み取る	QR 코드 인식	Reconnaître le code QR	QR-Code erkennen	Reconocer código QR
 long_screenshot	Scrolling capture	长截图	長截圖	スクロールキャプチャ	스크롤 캡처	Capture défilante	Scrollaufnahme	Captura con desplazamiento
 save_active_window	Save active window	快存当前窗口	快存目前視窗	現在の窓を保存	활성 창 저장	Sauver la fenêtre	Aktives Fenster	Guardar ventana
 copied	Copied	已复制	已複製	コピーしました	복사됨	Copié	Kopiert	Copiado

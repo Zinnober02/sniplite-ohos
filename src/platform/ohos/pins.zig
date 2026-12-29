@@ -38,6 +38,7 @@ extern "c" fn snip_core_pin_key(key: u32, modifiers: u32) u32;
 extern "c" fn snip_core_pin_label(command: u32, label: *[32]u8) void;
 extern "c" fn snip_core_pin_default(top: bool) void;
 extern "c" fn snip_core_pin_ocr(pixels: [*]const u32, width: i32, height: i32) bool;
+extern "c" fn snip_core_pin_qr(pixels: [*]const u32, width: i32, height: i32) bool;
 extern "c" fn snip_core_quick_save_display(display_id: i32, area: ?*const types.Rect) bool;
 extern "c" fn snip_core_is_capturing() bool;
 extern "c" fn snip_core_on_action(action: c_int) void;
@@ -1411,6 +1412,7 @@ const menu_defs = [_]MenuDef{
     .{ .id = 2, .key = "Save as..." },
     .{ .id = 3, .key = "Edit\tSpace" },
     .{ .id = 4, .key = "Recognize and copy" },
+    .{ .id = 24, .key = "Recognize QR code" },
     .{ .id = transform_menu_id, .key = "Rotate and flip" },
     .{ .id = 5, .key = "Original size" },
     .{ .id = 6, .key = "Keep pins on top by default" },
@@ -1635,6 +1637,7 @@ pub fn command(window_id: u32, code: u32) bool {
             return true;
         },
         4 => return recognizePin(window_id),
+        24 => return recognizePinQr(window_id),
         5 => return resetZoom(window_id),
         6 => {
             setDefaultTopmost(!sys.settings().pin_top);
@@ -1672,6 +1675,15 @@ fn recognizePin(window_id: u32) bool {
     if (accepted) return true;
     std.log.err("贴图 {d} 识别文字：识别请求没有发出", .{slot});
     setBadge(slot, tr(snip_core_translate("OCR unavailable")));
+    return false;
+}
+
+fn recognizePinQr(window_id: u32) bool {
+    const slot = findSlotByWindow(window_id) orelse return false;
+    const pin = if (pins[slot]) |*p| p else return false;
+    if (snip_core_pin_qr(pin.image.ptr, pin.width, pin.height)) return true;
+    std.log.err("贴图 {d} 识别二维码：识别请求没有发出", .{slot});
+    setBadge(slot, tr(snip_core_translate("No QR code found")));
     return false;
 }
 
@@ -1737,7 +1749,7 @@ fn ocrReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 }
 
 // 平台钩子：把 BGRA 预乘图像转成 RGBA_8888，交给 ArkTS 的 Core Vision Kit 识别。
-pub fn ocrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
+fn submitImage(op: []const u8, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) bool {
     if (width <= 0 or height <= 0 or stride_pixels < width) return false;
     const w: usize = @intCast(width);
     const h: usize = @intCast(height);
@@ -1788,12 +1800,20 @@ pub fn ocrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, 
         dropOcrImage(token);
         return false;
     };
-    if (!state.callHost("ocr", json, ocrReply, request)) {
+    if (!state.callHost(op, json, ocrReply, request)) {
         allocator.destroy(request);
         dropOcrImage(token);
         return false;
     }
     return true;
+}
+
+pub fn ocrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
+    return submitImage("ocr", pixels_bgra, width, height, stride_pixels, callback, user_data);
+}
+
+pub fn qrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
+    return submitImage("qr", pixels_bgra, width, height, stride_pixels, callback, user_data);
 }
 
 // 贴图默认置顶的开关写回配置（菜单里的「默认置顶」），之后新建的贴图沿用这个设置。

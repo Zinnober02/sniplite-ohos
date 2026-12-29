@@ -432,6 +432,16 @@ pub const Platform = extern struct {
         callback: OcrCallback,
         user_data: ?*anyopaque,
     ) callconv(.c) bool = null,
+    qr_recognize_async: ?*const fn (
+        ctx: ?*anyopaque,
+        pixels_bgra: [*]const u32,
+        width: i32,
+        height: i32,
+        stride_pixels: i32,
+        callback: OcrCallback,
+        user_data: ?*anyopaque,
+    ) callconv(.c) bool = null,
+    notify: ?*const fn (ctx: ?*anyopaque, ok: bool, text_utf8: [*:0]const u8) callconv(.c) void = null,
 
     settings_show: ?*const fn (ctx: ?*anyopaque) callconv(.c) void = null,
     default_hotkey: ?*const fn (ctx: ?*anyopaque, slot: u32, out: *[32]u8) callconv(.c) void = null,

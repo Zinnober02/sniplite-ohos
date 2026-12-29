@@ -523,13 +523,28 @@ pub fn sendRefreshTray() bool {
 }
 
 pub fn sendNotify(level: []const u8, text: []const u8) bool {
+    return sendNotifyWindow(0, level, text);
+}
+
+// 当前覆盖窗编号，用于把提示显示在截图窗口上。
+pub fn activeOverlayWindow() u32 {
+    for (display_infos) |info| {
+        if (info.overlay_window_id != 0) return info.overlay_window_id;
+    }
+    return 0;
+}
+
+pub fn sendNotifyWindow(window_id: u32, level: []const u8, text: []const u8) bool {
     var quoted_buffer: [512]u8 = undefined;
     const quoted = jsonQuote(&quoted_buffer, text) orelse {
         std.log.err("通知文本超出 {d} 字节引号缓冲：{s}", .{ quoted_buffer.len, text });
         return false;
     };
     var buffer: [768]u8 = undefined;
-    const json = std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted, level }) catch return false;
+    const json = if (window_id != 0)
+        std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\",\"windowId\":{d}}}", .{ quoted, level, window_id }) catch return false
+    else
+        std.fmt.bufPrint(&buffer, "{{\"text\":{s},\"level\":\"{s}\"}}", .{ quoted, level }) catch return false;
     return callHost("notify", json, null, null);
 }
 
