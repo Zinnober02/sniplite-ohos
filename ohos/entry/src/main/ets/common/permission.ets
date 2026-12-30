@@ -1,5 +1,6 @@
 // CUSTOM_SCREEN_CAPTURE 是 normal 级、user_grant 权限：启动时先看是否已经授予，没授予就申请一次。
-// READ_PASTEBOARD 由 ACL 调试 profile 放行并在 module.json5 声明；其他受限权限在拿到 ACL 之前不声明。
+// READ_PASTEBOARD 与 CUSTOM_SCREEN_RECORDING 由 ACL profile 放行并在 module.json5 声明；
+// CUSTOM_SCREEN_RECORDING 是 manual_settings，只能在系统设置中由用户授权。
 
 import { PermissionRequestResult, Permissions, Want, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -7,6 +8,7 @@ import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 
 export const SCREEN_CAPTURE_PERMISSION: Permissions = 'ohos.permission.CUSTOM_SCREEN_CAPTURE';
 export const PASTEBOARD_PERMISSION: Permissions = 'ohos.permission.READ_PASTEBOARD';
+export const RECORDING_PERMISSION: Permissions = 'ohos.permission.CUSTOM_SCREEN_RECORDING';
 
 function queryGrant(permission: Permissions): abilityAccessCtrl.GrantStatus {
   const flags: number = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION;
@@ -31,6 +33,16 @@ export function pasteboardGranted(): boolean {
     return queryGrant(PASTEBOARD_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
   } catch (error) {
     hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败：%{public}s', PASTEBOARD_PERMISSION, describeError(error));
+    return false;
+  }
+}
+
+// manual_settings 权限只能由用户在系统设置中打开；查询只读，不弹申请框。
+export function recordingGranted(): boolean {
+  try {
+    return queryGrant(RECORDING_PERMISSION) === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+  } catch (error) {
+    hilog.warn(LOG_DOMAIN, LOG_TAG, '查权限 %{public}s 状态失败：%{public}s', RECORDING_PERMISSION, describeError(error));
     return false;
   }
 }
@@ -68,6 +80,21 @@ export async function requestPermissionOnSetting(context: common.UIAbilityContex
   const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
   const statuses: abilityAccessCtrl.GrantStatus[] = await atManager.requestPermissionOnSetting(context, [permission]);
   return statuses.length > 0 && statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+}
+
+// manual_settings 权限不能通过弹窗取得，只能在首次录屏时把用户送到系统设置页。
+export async function ensureRecordingPermission(context: common.UIAbilityContext): Promise<boolean> {
+  if (recordingGranted()) {
+    return true;
+  }
+  try {
+    const granted: boolean = await requestPermissionOnSetting(context, RECORDING_PERMISSION);
+    hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 结果：%{public}s', RECORDING_PERMISSION, granted ? '已授予' : '未授予');
+    return granted;
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '请求录屏权限 %{public}s 失败：%{public}s', RECORDING_PERMISSION, describeError(error));
+    return false;
+  }
 }
 
 // 打开系统设置里的应用详情页；系统设置不支持按单个 user_grant 权限直达。

@@ -43,6 +43,7 @@ const act_reset_field: u32 = 17;
 const act_permission_screen: u32 = 18;
 const act_permission_pasteboard: u32 = 19;
 const act_permission_injection: u32 = 20;
+const act_permission_recording: u32 = 21;
 
 // 字段编号：核心 snip_core_prefs_field 给出的是画布动作编号。
 const field_save_dir: u32 = 9;
@@ -1103,7 +1104,7 @@ fn permissionStatusReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
         std.log.warn("设置窗：权限状态查询返回失败：{s}", .{json});
         return;
     }
-    const Status = struct { screen: bool = false, pasteboard: bool = false };
+    const Status = struct { screen: bool = false, pasteboard: bool = false, recording: bool = false };
     const parsed = std.json.parseFromSlice(Status, allocator, json, .{}) catch |err| {
         std.log.warn("设置窗：解析权限状态失败（{s}）：{s}", .{ @errorName(err), json });
         return;
@@ -1111,6 +1112,7 @@ fn permissionStatusReply(ok: bool, json: []const u8, _: ?*anyopaque) void {
     defer parsed.deinit();
     snip_core_prefs_set_permission_status(0, true, parsed.value.screen);
     snip_core_prefs_set_permission_status(1, true, parsed.value.pasteboard);
+    snip_core_prefs_set_permission_status(3, true, parsed.value.recording);
     refresh();
 }
 
@@ -1188,6 +1190,7 @@ fn handleAction(action: u32) void {
         act_permission_screen => requestPermission(0, "screen"),
         act_permission_pasteboard => requestPermission(1, "pasteboard"),
         act_permission_injection => requestInjection(),
+        act_permission_recording => requestPermission(3, "recording"),
         act_open_github => sendOpenLink(repo_url),
         act_manual_update => sendOpenLink(releases_url),
         act_open_config_dir => {

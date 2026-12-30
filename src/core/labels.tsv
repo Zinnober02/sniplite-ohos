@@ -15,6 +15,8 @@ perm_clipboard	Clipboard	剪贴板	剪貼簿	クリップボード	클립보드	
 perm_clipboard_desc	Used when reading clipboard images and text.	读取剪贴板图片和文字时需要此权限。	讀取剪貼簿圖片和文字時需要此權限。	クリップボードの画像とテキストを読み取るために使用します。	클립보드 이미지와 텍스트를 읽을 때 사용합니다.	Utilisé pour lire les images et le texte du presse-papiers.	Wird zum Lesen von Bildern und Text aus der Zwischenablage verwendet.	Se usa para leer imágenes y texto del portapapeles.
 perm_injection	Input Injection	输入注入	輸入注入	入力注入	입력 주입	Injection d’entrée	Eingabeinjektion	Inyección de entrada
 perm_injection_desc	Optional for automatic scrolling in scrolling capture.	长截图自动滚动需要此授权。	長截圖自動捲動需要此授權。	スクロールキャプチャの自動スクロールに使用します。	스크롤 캡처 자동 스크롤에 사용합니다.	Facultatif pour le défilement automatique des captures défilantes.	Optional für automatisches Scrollen bei Scrollaufnahmen.	Opcional para el desplazamiento automático en capturas largas.
+perm_recording	Quiet screen recording	录屏免提示	錄屏免提示	通知なしの画面収録	알림 없는 화면 녹화	Enregistrement sans alerte	Aufnahme ohne Hinweis	Grabación sin aviso
+perm_recording_desc	Grant this in system settings to avoid a privacy prompt every time you record.	在系统设置中授权后，录屏不再每次弹出隐私提示。	在系統設定中授權後，錄影不再每次顯示隱私提示。	システム設定で許可すると、画面収録のたびにプライバシー通知が表示されなくなります。	시스템 설정에서 허용하면 화면 녹화 시마다 개인정보 알림이 표시되지 않습니다.	Autorisez-la dans les paramètres système pour éviter une alerte de confidentialité à chaque enregistrement.	In den Systemeinstellungen erlauben, um bei jeder Aufnahme einen Datenschutzhinweis zu vermeiden.	Concédela en los ajustes del sistema para evitar un aviso de privacidad en cada grabación.
 perm_allowed	Allowed	已授权	已授權	許可済み	허용됨	Autorisé	Erlaubt	Permitido
 perm_inactive	Inactive	未授权	未授權	未有効	비활성	Inactif	Inaktiv	Inactivo
 perm_allow	Allow…	前往授权…	前往授權…	許可…	허용…	Autoriser…	Erlauben…	Permitir…

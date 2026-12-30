@@ -48,6 +48,7 @@ pub const HostAction = enum(u32) {
     permission_screen = 18,
     permission_pasteboard = 19,
     permission_injection = 20,
+    permission_recording = 21,
 };
 
 const WidgetKind = enum(u8) {
@@ -77,6 +78,7 @@ const WidgetId = enum(u16) {
     perm_screen = 800,
     perm_pasteboard = 801,
     perm_injection = 802,
+    perm_recording = 803,
     nav_update = 18,
     nav_about = 19,
     // General
@@ -227,8 +229,8 @@ pub const PrefsUi = struct {
     ripple: RippleState = .{},
     ocr_state: c_int = 0,
     include_permissions_page: bool = (builtin.os.tag == .macos or is_ohos),
-    permission_known: [3]bool = .{ false, false, false },
-    permission_granted: [3]bool = .{ false, false, false },
+    permission_known: [4]bool = .{ false, false, false, false },
+    permission_granted: [4]bool = .{ false, false, false, false },
     // 采集引擎（DXGI/GDI）是 Windows 专属选项。
     include_engine_choice: bool = (builtin.os.tag == .windows),
     // 鸿蒙只能查询开机启动状态（autoStartupManager 没有公开的设置接口），该行不显示。
@@ -576,6 +578,7 @@ pub const PrefsUi = struct {
                         .{ .id = .perm_screen, .title = .perm_screen, .desc = .perm_screen_desc, .index = 0 },
                         .{ .id = .perm_pasteboard, .title = .perm_clipboard, .desc = .perm_clipboard_desc, .index = 1 },
                         .{ .id = .perm_injection, .title = .perm_injection, .desc = .perm_injection_desc, .index = 2 },
+                        .{ .id = .perm_recording, .title = .perm_recording, .desc = .perm_recording_desc, .index = 3 },
                     };
                     for (rows) |row| {
                         self.add_heading(x0, &y, pane_w, scale, locale.tr(row.title));
@@ -1202,6 +1205,7 @@ pub const PrefsUi = struct {
             .perm_screen => return .permission_screen,
             .perm_pasteboard => return .permission_pasteboard,
             .perm_injection => return .permission_injection,
+            .perm_recording => return .permission_recording,
             .restore_defaults => {
                 cfg.restore_page_defaults(self.active_page, platform);
                 out_changed.* = true;

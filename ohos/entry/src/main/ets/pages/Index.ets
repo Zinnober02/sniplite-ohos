@@ -17,7 +17,7 @@ import {
   uiContext,
 } from '../common/appState';
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
-import { ensurePasteboardPermission, ensureScreenCapturePermission, pasteboardGranted, screenCaptureGranted } from '../common/permission';
+import { ensurePasteboardPermission, ensureRecordingPermission, ensureScreenCapturePermission, pasteboardGranted, recordingGranted, screenCaptureGranted } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { unregisterAllHotkeys } from '../common/hotkeys';
 import { activatePersistedGrants } from '../common/pickers';
@@ -120,16 +120,28 @@ struct Index {
     noteCoreStarted();
     // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
     setActionSink((command: number): void => {
-      const dispatched: boolean = sniplite.action(command);
-      if (dispatched) {
-        hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
-      } else {
-        hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
+      if ((command === 11 || command === 12) && !recordingGranted()) {
+        void ensureRecordingPermission(context).then((granted: boolean): void => {
+          if (granted) {
+            this.dispatchAction(command);
+          }
+        });
+        return;
       }
+      this.dispatchAction(command);
     });
     // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。
     wireTrayListeners();
     refreshTrayMenu();
+  }
+
+  private dispatchAction(command: number): void {
+    const dispatched: boolean = sniplite.action(command);
+    if (dispatched) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 已派发给核心', command);
+    } else {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '托盘动作 %{public}d 没有派发（核心未启动或动作越界）', command);
+    }
   }
 
   // 启动顺序：抓屏权限还没授予时，入口 Ability 让常驻主窗口可见地启动，这里在可见窗口上申请权限；

@@ -49,7 +49,7 @@ sniplite Zig 核心（原样复用：session、ui、editor、graphics、record�
 | --- | --- | --- |
 | `ohos.permission.CUSTOM_SCREEN_CAPTURE` | 抓屏（`screenshot.capture` / `OH_NativeDisplayManager_CaptureScreenPixelmap`） | normal，user_grant |
 | `ohos.permission.READ_PASTEBOARD` | 读剪贴板（贴剪贴板、F3 贴图） | system_basic，user_grant，受限 ACL；PC/2in1 所有应用可申请，首次默认允许 |
-| `ohos.permission.CUSTOM_SCREEN_RECORDING` | 录屏免每次隐私弹窗 | system_basic，manual_settings，PC/2in1 |
+| `ohos.permission.CUSTOM_SCREEN_RECORDING` | 录屏免每次隐私弹窗 | system_basic，manual_settings，PC/2in1；需用户在系统设置中授权，设置窗系统权限页提供入口 |
 | `ohos.permission.FILE_ACCESS_PERSIST` | 目录 picker 的持久化权限 | normal，system_grant（module.json5 已声明） |
 | `ohos.permission.WINDOW_TOPMOST` | 主窗置顶（辅助） | normal，system_grant，PC/2in1 |
 

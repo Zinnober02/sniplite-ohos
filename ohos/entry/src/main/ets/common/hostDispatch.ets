@@ -54,6 +54,7 @@ import { ImeRect, setImeCaret } from './ime';
 import { applyStatusBar, refreshTrayMenu } from './statusbar';
 import {
   PASTEBOARD_PERMISSION,
+  RECORDING_PERMISSION,
   SCREEN_CAPTURE_PERMISSION,
   ensurePasteboardPermission,
   ensureScreenCapturePermission,
@@ -61,11 +62,13 @@ import {
   pasteboardGranted,
   requestPermissionOnSetting,
   screenCaptureGranted,
+  recordingGranted,
 } from './permission';
 
 interface PermissionStatusResult {
   screen: boolean;
   pasteboard: boolean;
+  recording: boolean;
 }
 
 interface PermissionGrantResult {
@@ -260,7 +263,7 @@ async function runRequest(op: string, json: string): Promise<Object> {
   if (op === 'permission') {
     const action: string = stringField(request, 'action', op);
     if (action === 'status') {
-      const status: PermissionStatusResult = { screen: screenCaptureGranted(), pasteboard: pasteboardGranted() };
+      const status: PermissionStatusResult = { screen: screenCaptureGranted(), pasteboard: pasteboardGranted(), recording: recordingGranted() };
       return status;
     }
     if (action === 'request') {
@@ -291,6 +294,16 @@ async function runRequest(op: string, json: string): Promise<Object> {
           return granted;
         }
         const granted: PermissionGrantResult = { granted: await requestPermissionOnSetting(context, PASTEBOARD_PERMISSION) };
+        return granted;
+      }
+      if (name === 'recording') {
+        if (recordingGranted()) {
+          await openAppPermissionPage(context);
+          const granted: PermissionGrantResult = { granted: true };
+          return granted;
+        }
+        // manual_settings：requestPermissionsFromUser 不适用，只能交给系统设置页让用户打开。
+        const granted: PermissionGrantResult = { granted: await requestPermissionOnSetting(context, RECORDING_PERMISSION) };
         return granted;
       }
       throw new Error(`permission.name: 不认识的权限 ${name}`);
