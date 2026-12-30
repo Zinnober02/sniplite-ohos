@@ -54,9 +54,9 @@ import { ImeRect, setImeCaret } from './ime';
 import { applyStatusBar, refreshTrayMenu } from './statusbar';
 import {
   PASTEBOARD_PERMISSION,
-  RECORDING_PERMISSION,
   SCREEN_CAPTURE_PERMISSION,
   ensurePasteboardPermission,
+  ensureRecordingPermission,
   ensureScreenCapturePermission,
   openAppPermissionPage,
   pasteboardGranted,
@@ -302,8 +302,8 @@ async function runRequest(op: string, json: string): Promise<Object> {
           const granted: PermissionGrantResult = { granted: true };
           return granted;
         }
-        // manual_settings：requestPermissionsFromUser 不适用，只能交给系统设置页让用户打开。
-        const granted: PermissionGrantResult = { granted: await requestPermissionOnSetting(context, RECORDING_PERMISSION) };
+        // manual_settings：requestPermissionsFromUser 不适用，走 openPermissionOnSetting 引导到系统设置页。
+        const granted: PermissionGrantResult = { granted: await ensureRecordingPermission(context) };
         return granted;
       }
       throw new Error(`permission.name: 不认识的权限 ${name}`);
@@ -478,26 +478,41 @@ async function runOcr(json: string): Promise<string> {
 // qr：把 native 交来的 RGBA_8888 图像转成 NV21，交给 Scan Kit 图片识码。
 let qrBusy: boolean = false;
 
-function rgbaToNv21(pixels: ArrayBuffer, width: number, height: number): Uint8Array {
+interface Nv21Frame {
+  data: Uint8Array;
+  width: number;
+  height: number;
+}
+
+function rgbaToNv21(pixels: ArrayBuffer, width: number, height: number): Nv21Frame {
+  const evenWidth: number = width - (width % 2);
+  const evenHeight: number = height - (height % 2);
+  if (evenWidth <= 0 || evenHeight <= 0) {
+    throw new Error(`qr: 图像尺寸无效 ${width}x${height}`);
+  }
   const rgba: Uint8Array = new Uint8Array(pixels);
-  const frame: number = width * height;
+  const required: number = width * height * 4;
+  if (rgba.length < required) {
+    throw new Error(`qr: RGBA 缓冲区长度 ${rgba.length} 小于 ${width}x${height} 所需的 ${required}`);
+  }
+  const frame: number = evenWidth * evenHeight;
   const nv21: Uint8Array = new Uint8Array(frame + frame / 2);
-  const uvWidth: number = width / 2;
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+  for (let y = 0; y < evenHeight; y++) {
+    for (let x = 0; x < evenWidth; x++) {
       const i: number = (y * width + x) * 4;
       const r: number = rgba[i];
       const g: number = rgba[i + 1];
       const b: number = rgba[i + 2];
-      nv21[y * width + x] = Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
+      nv21[y * evenWidth + x] = Math.max(0, Math.min(255, Math.round(0.299 * r + 0.587 * g + 0.114 * b)));
       if (y % 2 === 0 && x % 2 === 0) {
-        const uvIndex: number = frame + (y / 2) * uvWidth + x / 2;
-        nv21[uvIndex] = Math.max(0, Math.min(255, Math.round(-0.169 * r - 0.331 * g + 0.5 * b + 128)));
-        nv21[uvIndex + frame / 4] = Math.max(0, Math.min(255, Math.round(0.5 * r - 0.419 * g - 0.081 * b + 128)));
+        const uvIndex: number = frame + (y / 2) * evenWidth + x;
+        nv21[uvIndex] = Math.max(0, Math.min(255, Math.round(0.5 * r - 0.419 * g - 0.081 * b + 128)));
+        nv21[uvIndex + 1] = Math.max(0, Math.min(255, Math.round(-0.169 * r - 0.331 * g + 0.5 * b + 128)));
       }
     }
   }
-  return nv21;
+  const frameResult: Nv21Frame = { data: nv21, width: evenWidth, height: evenHeight };
+  return frameResult;
 }
 
 async function runQr(json: string): Promise<string> {
@@ -514,11 +529,11 @@ async function runQr(json: string): Promise<string> {
   qrBusy = true;
   try {
     const pixels: ArrayBuffer = sniplite.ocrPixels(token);
-    const nv21: Uint8Array = rgbaToNv21(pixels, width, height);
+    const frame: Nv21Frame = rgbaToNv21(pixels, width, height);
     const image: detectBarcode.ByteImage = {
-      byteBuffer: nv21.buffer as ArrayBuffer,
-      width: width,
-      height: height,
+      byteBuffer: frame.data.buffer as ArrayBuffer,
+      width: frame.width,
+      height: frame.height,
       format: detectBarcode.ImageFormat.NV21,
     };
     const options: scanBarcode.ScanOptions = {

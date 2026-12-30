@@ -169,7 +169,7 @@ interface Host {
 | fonts | 异步 | `{}` | `{"families":["HarmonyOS Sans", ...]}` | T3 `list_fonts`（启动时发一次，缓存后同步枚举） |
 | hotkeys | 异步 | `{"bindings":[{"slot":N,"combo":"Ctrl+Shift+A"}]}` | `{"conflicts":[{"slot":N,"combo":"...","owners":["..."]}]}` | T4、T6 |
 | imeCaret | 通知 | `{"displayId":N,"rect":[l,t,r,b],"visible":bool,"windowId":N}` | 无 | 设置窗字段（覆盖窗文字标注走原生输入法客户端） |
-| notify | 通知 | `{"text":"...","level":"info"\|"error"}` | 无 | 设置窗、贴图、录屏条、自动保存结果 |
+| notify | 通知 | `{"text":"...","level":"info"\|"error","windowId":N}`（`windowId` 可省略） | 无 | 设置窗、贴图、录屏条、自动保存结果、核心 `notify` 钩子 |
 | quit | 通知 | `{}` | 无 | `request_quit` 钩子 |
 | confirm | 异步 | `{"title":"...","message":"...","confirmText":"...","cancelText":"...","source":"esc"\|"right"\|"close","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`confirm_exit`） |
 | chooseColor | 异步 | `{"initial":"#RRGGBB","displayId":N,"rect":[l,t,r,b]}` | `{"windowId":N,"surfaceId":"..."}` | T3 `dialogs.zig`（`choose_color`） |
@@ -178,6 +178,8 @@ interface Host {
 | refreshTray | 通知 | `{}` | 无 | 录屏开始、暂停/继续与结束时由平台层发出，ArkTS 按 `recordState()` 重建托盘菜单 |
 | openLink | 异步 | `{"url":"https://..."}` | `{}` | T6 设置窗「项目主页」「手动检查更新」 |
 | openPath | 异步 | `{"path":"/data/storage/..."}` | `{}` | T6 设置窗「打开所在文件夹」「打开配置文件」 |
+| permission | 异步 | `{"action":"status"}` 或 `{"action":"request","name":"screen"\|"pasteboard"\|"recording"}` | `status`：`{"screen":bool,"pasteboard":bool,"recording":bool}`；`request`：`{"granted":bool}` | 设置窗系统权限页：状态查询与画布动作 18（screen）、19（pasteboard）、21（recording）；动作 20（输入注入）由平台层本地处理 |
+| qr | 异步 | `{"token":N,"width":N,"height":N}` | 成功：识别出的文本（纯文本，原样作为 hostResult 的 json）；失败：错误文本 | 核心 `qr_recognize_async`：截图工具栏「识别二维码」（`recognition.zig` 的 `Qr`）与贴图菜单 24（`pins.zig` 的 `recognizePinQr`）；ArkTS 用 `sniplite.ocrPixels(token)` 取 RGBA_8888 图像 |
 
 各 op 的细节：
 
@@ -192,7 +194,9 @@ interface Host {
 - `hotkeys`：ArkTS 先注销上一批注册，再用 `getAllSystemHotkeys()` 查系统占用，随后逐个 `inputConsumer.on('hotkeyChange')` 订阅，按下时调 `sniplite.hotkey(slot)`。组合键形如 `Ctrl+Shift+A`（修饰键只支持 Ctrl/Shift/Alt，主键按 core/action.zig 的名字表映射到 OHOS 键码）；空串、`None`、`off` 表示不绑定并跳过。`conflicts` 为空表示全部注册成功，否则每项带 `owners`：`system`（系统占用 4200002）、`another application`（其他应用占用 4200003）、`sniplite 槽位 N`（同一批重复）、`不支持的组合键（OHOS 全局快捷键需要 1 到 4 个 Ctrl/Shift/Alt 修饰键加一个主键）`（解析不出或用了 Cmd）、`注册失败：<错误>`（订阅时抛出的其他错误）。平台层收到冲突后把槽位掩码交给 `snip_core_hotkey_errors`，设置页把失败槽位标红。启动时与每次配置写回、切换配置目录后唯一的注册入口是平台层的 `sendHotkeys()`。鸿蒙默认组合键由平台在核心初始化配置时通过 `default_hotkey` 钩子给出（抓图 Ctrl+Shift+A 槽位 0、贴图 Ctrl+Shift+V 槽位 3、隐藏/显示贴图 Ctrl+Shift+H 槽位 4、取色 Ctrl+Shift+C 槽位 5、录屏 Ctrl+Shift+R 槽位 6、长截图 Ctrl+Shift+L 槽位 9；OCR 槽位 7、8 不绑定）；配置 INI 里的用户设置覆盖这些默认值，用户把槽位设为 `None` 或保留内置组合时不会被再次改写。
 - `imeCaret`：设置窗字段使用，请求里必带 `windowId` 与 `displayId`（设置窗带自己的窗口编号），ArkTS 只把光标交给这个窗口页面里的承载节点；找不到就返回失败并写 WARN。把可编辑节点按 `rect`（屏幕物理像素，换算成相对窗口的 vp）定位并交焦点；`visible=false` 时收起点与焦点。节点只在光标可见时渲染，提交的文本按增量调 `textInput(text, false)`，预编辑文本调 `textInput(text, true)`（核心返回 false，不看返回值）。覆盖窗文字标注由原生输入法客户端处理：平台 `ime_set_caret` 取覆盖窗编号，经 `OH_InputMethodController_Attach` 与 `ShowTextInput` 绑定当前焦点窗口，`TextEditorProxy` 的提交文本、预上屏结束、退格、回车与方向键回调经 UI 线程交给核心的 `snip_core_on_text_input` / `snip_core_on_key`。
 - `confirm` / `chooseColor`：只建窗，不承载用户答案。ArkTS 按请求里的 `displayId` 与 `rect` 建覆盖窗的子窗（role 分别是 `confirm` 与 `color`，无装饰；覆盖窗不存在时挂在常驻主窗口下），页面 XComponent 走通常的 `attachSurface(surfaceId, windowId, displayId, role)` 与 `setNode`，成功后回 `{"windowId":N,"surfaceId":"..."}`。界面由 native 的 `dialogs.zig` 在这个 surface 上自绘；用户点击由 native 处理，native 判定后发 `destroyWindow` 关窗并自己置位、重放核心动作，不再回任何 hostResult。窗口被系统或用户直接关掉时页面 `detachSurface`，native 侧按取消处理。
-- `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 toast。
+- `notify`：写 hilog（`info` 记 INFO、`error` 记 ERROR）并在有 UIContext 时弹一条 1500 毫秒 toast。`windowId` 可选，指明提示显示在哪个窗口：使用该窗口页面登记的 UIContext；省略、窗口不在窗口表或该窗口还没有登记 UIContext 时改用主窗口页面的 UIContext；连主窗口 UIContext 都没有时只写 hilog。核心 `notify` 钩子（`platform.zig`）带当前覆盖窗编号（`state.activeOverlayWindow()`，没有覆盖窗时为 0，不带该字段），其余调用不带 `windowId`。
+- `permission`：`{"action":"status"}` 返回三项权限的当前授予状态：`screen`（`CUSTOM_SCREEN_CAPTURE`）、`pasteboard`（`READ_PASTEBOARD`）、`recording`（`CUSTOM_SCREEN_RECORDING`），ArkTS 用 `abilityAccessCtrl.checkAccessTokenSync` 同步查询。`{"action":"request","name":...}` 必须带 `name`：`screen`、`pasteboard` 在已授予时打开系统应用详情页并回 `{"granted":true}`，未授予时先用 `requestPermissionsFromUser` 申请，仍未授予再调 `requestPermissionOnSetting`；`recording` 是 manual_settings 权限，已授予时打开系统应用详情页并回 `{"granted":true}`，未授予时调用 `ensureRecordingPermission`：先调 `abilityAccessCtrl.openPermissionOnSetting(context, RECORDING_PERMISSION)` 打开系统授权界面；返回 `GRANTED` 时直接回 `{"granted":true}`，返回 `REJECTED`（用户拒绝前往）时回 `{"granted":false}`，其他结果在 `ApplicationContext.on('applicationStateChange')` 收到应用回到前台（`onApplicationForeground`）后重新用 `checkAccessTokenSync` 查询实际状态；不使用 `requestPermissionsFromUser`。`request` 优先用当前设置窗 Ability 的上下文，设置窗不存在时用常驻 Ability 的上下文。设置窗「系统权限」页的状态刷新发 `status`，结果写入核心的 `snip_core_prefs_set_permission_status`（索引 0 为 screen、1 为 pasteboard、3 为 recording；索引 2 为输入注入，由平台层直接查询），设置窗获得焦点时（`onWindowFocus` 的 `focused=true` 分支）也会重新发 `status` 并刷新权限状态；画布动作 18 发 `screen`、19 发 `pasteboard`、20 在平台层调用 `input_inject.requestInjection`、21 发 `recording`。
+- `qr`：native 把 BGRA 预乘图像转成 RGBA_8888（行距等于宽度），按 `token`（从 1 递增，同时最多保留 8 张）存入待识别图像队列；请求字段为 `token`、`width`、`height`，ArkTS 用导出 `ocrPixels(token)` 取走像素（取走后 native 释放该图像）。ArkTS 先检查 `width`、`height` 为正，把宽高裁成偶数（奇数边去掉末尾一行或一列），并检查 `ocrPixels` 返回的 RGBA 缓冲区长度不小于 `width*height*4`；检查失败时回失败（`qr: 图像尺寸无效 <宽>x<高>` 或 `qr: RGBA 缓冲区长度 <实际长度> 小于 <宽>x<高> 所需的 <字节数>`）。随后把 RGBA 转成 NV21，交给 Scan Kit 的 `detectBarcode.decodeImage`（`scanTypes=[ALL]`、`enableMultiMode=true`），成功回 `hostResult(id, true, <第一个 scanResults 的 originalValue>)`，失败回 `hostResult(id, false, <错误文本>)`；识别结果与错误文本都以纯文本原样放在 hostResult 的 json 里。同一时刻只处理一张图，上一张还在识别时新请求回失败（`qr: 上一张图片还在识别`），没有识别到码时回失败（`qr: 没有识别到二维码`）。native 的 `recognitionReply` 把 `ok && json.len>0` 判为成功并交给回调；截图与贴图的回调把文本写入剪贴板并提示 `Link copied`，剪贴板写入失败提示 `Could not copy the QR code link`。截图失败时 `Qr.qr_done` 按原因提示：繁忙为 `Previous image is still being recognized. Try again.`，没有识别到码为 `No QR code found`，其余为 `QR code recognition failed`；请求提交失败或繁忙由 `finish_qr` 提示 `Could not start QR code recognition` 或繁忙文案。贴图菜单 24 调 `snip_core_pin_qr`，识别失败由贴图徽标显示对应文案，请求没有发出时由 `recognizePinQr` 在贴图上显示 `Could not start QR code recognition` 徽标并记 ERROR；回调按贴图槽位与 generation 过滤已关闭或已换图的旧结果。
 - `cursor`：`windowId` 存在时用该窗口页面登记在 `appState` 的 UIContext 设置光标；页面销毁后登记一起清掉，找不到登记写 WARN 并跳过。覆盖窗在指针移动与按键后按 `snip_core_overlay_cursor(display, x, y, &marker_width)` 的意图发送（同一窗口同样式不重复发），贴图窗按抓取角与移动区域发送移动或对角缩放光标，设置窗的旧调用不带 `windowId`。
 - `refreshTray`：`statusbar.ets` 的 `refreshTrayMenu` 按当前 `recordState()` 重建菜单；录制中在基础项之后追加暂停/继续（可继续时显示「继续录屏」，否则「暂停录屏」）与「结束录屏」，点击经 `recordCommand` 交给平台层。
 - `quit`：先结束所有 `FloatAbility` 实例与设置窗的宿主 Ability，再 `UIAbilityContext.terminateSelf()` 结束常驻 Ability；失败记 ERROR。
@@ -202,7 +206,7 @@ interface Host {
 
 - `pin` 与 `settings` 两种窗口的 `attachSurface` 与 `setNode` 由 T6 接住：`pins.zig`、`settings_ui.zig` 记下 surfaceId 文本，画面经 compositor 的 Vulkan 交换链提交（见第 8 节）；页面销毁走 `detachSurface`。
 - 窗口识别没有独立的 host op：`window.getAllMainWindowInfo()` 与 native 的 `OH_WindowManager_GetAllMainWindowInfo` 只给 `displayId`、`windowId`、`showing`、`label`，没有窗口矩形，喂不了吸附查询。`snap.zig` 用 native 的 `OH_WindowManager_GetAllWindowLayoutInfoList`（`libnative_window_manager.so`，API 17+，不要求权限），按窗口层级取指定屏幕上的可见窗口矩形。
-- 贴图窗的菜单由 `pins.zig` 在本进程内创建：右键由 native 的指针事件触发，入口使用同一份 `menu_defs`。菜单项 1 复制、2 另存为、3 编辑、4 识别文字（按 `ocr_enabled` 显示）、19 旋转与翻转子菜单（20 右转 90°、21 左转 90°、22 水平翻转、23 垂直翻转）、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、8 关闭、9 关闭全部、10 首选项。标题走标签表（`Copy`、`Save as...`、`Edit\tSpace`、`Original size`、`Keep pins on top by default`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`、`Preferences`）。点击菜单项后按行号映射到 `menu_defs` 的 id，直接执行 `pins.command`。
+- 贴图窗的菜单由 `pins.zig` 在本进程内创建：右键由 native 的指针事件触发，入口使用同一份 `menu_defs`。菜单项 1 复制、2 另存为、3 编辑、4 识别文字（按 `ocr_enabled` 显示）、24 识别二维码、19 旋转与翻转子菜单（20 右转 90°、21 左转 90°、22 水平翻转、23 垂直翻转）、5 恢复原始尺寸、6 切换默认置顶、7 切换这张贴图的置顶、8 关闭、9 关闭全部、10 首选项。标题走标签表（`Copy`、`Save as...`、`Edit\tSpace`、`Recognize QR code`、`Original size`、`Keep pins on top by default`、`Keep this pin on top`、`Rotate right 90°`、`Rotate left 90°`、`Flip horizontally`、`Flip vertically`、`Close\tEsc`、`Close All Pins`、`Preferences`）。点击菜单项后按行号映射到 `menu_defs` 的 id，直接执行 `pins.command`；24 调 `snip_core_pin_qr` 经 `qr` op 识别贴图二维码，成功把文本写入剪贴板并提示 `Link copied`；识别失败由贴图徽标显示对应原因，请求没有发出时显示 `Could not start QR code recognition`。
 - 启动顺序：主页面 `start(host)` 成功后注册默认热键与状态栏，交出主窗口的 surface 与节点，然后查 `CUSTOM_SCREEN_CAPTURE`：没授予就 `requestPermissionsFromUser`；权限流程结束后最小化主窗口（主窗口只是 native 渲染的宿主，常驻的是托盘与全局快捷键），并弹一条 toast（已授予：标签 `拾影 is ready: Ctrl+Shift+A to capture`；未授予：`拾影 is ready, but screen capture permission is missing`），提示文字经 `translate` 取译文。页面再次显示（用户从任务栏或托盘召回）时重新最小化。
 
 ## 5. 时序
@@ -281,7 +285,7 @@ sequenceDiagram
 
 采集区域边框（`guide.zig`）：`createWindow` 的 `role="guide"` 作为录屏条或长截图工具栏的子窗，窗口矩形是采集区域向外扩一圈边框厚度；子窗用 `setWindowMaskWithAlpha` 裁出外圈，`setWindowTouchable(false)` 与 `setWindowFocusable(false)` 让输入透传并关闭焦点；`paint` 只画外圈（录屏可调整阶段为蓝白斜纹、倒计时与准备为蓝边、录制中红边、暂停为橙黑斜纹，长截图为蓝边），内圈透明。录屏阶段切换时通过 `setWindowMask` 同时更新矩形与遮罩；会话结束时各模块调 `guide.hide()` 销毁子窗。
 
-设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10/11）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求带 `windowId`）、`notify`（对话提示）。打开链接、打开路径、切换配置目录由平台层实现，更新检查与 OCR 安装明确提示不支持。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`，`visible=false` 表示建好后隐藏）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。
+设置窗（`settings_ui.zig`）另外用到的 op：`createWindow`（`role=settings`）、`setWindowVisible`、`pickFolder`（画布动作 9/10/11）、`imeCaret`（字段获得焦点时把输入法承载节点移到字段位置，请求带 `windowId`）、`notify`（对话提示）、`permission`（系统权限页的状态查询与授权申请；画布动作 18 截图、19 剪贴板、21 录屏免提示，动作 20 输入注入由平台层直接查询与申请）。打开链接、打开路径、切换配置目录由平台层实现，更新检查与 OCR 安装明确提示不支持。贴图窗（`pins.zig`）用 `createWindow`（`role=pin`，`visible=false` 表示建好后隐藏）、`setWindowRect`、`setWindowVisible`、`setWindowTopmost`、`destroyWindow`、`notify`。
 
 设置窗的路径字段文字由 `settings_ui.zig` 用钩子表里的 `text_rasterize` 画进画布；该钩子为空（`text.zig` 还没接上）时只提示一次并留空字段文字，不假装成功。
 
@@ -296,7 +300,7 @@ readelf -d zig-out/lib/libsniplite.so | grep NEEDED
 readelf -SW zig-out/lib/libsniplite.so | grep init_array
 nm -D zig-out/lib/libsniplite.so | grep snip_core_init
 
-# HAP（.sign/sign-config.json5 由 .local/hmos-clt 的 hvigor 副本读取，build-profile 的 signingConfig 指向 default）
+# HAP（ohos/.secrets/sign-config.json5 由 .local/hmos-clt 的 hvigor 副本读取并并入 build-profile.json5，signingConfig 指向 default）
 cd ohos && DEVECO_SDK_HOME=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk \
   /data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/node/bin/node \
   ../.local/hmos-clt/hvigor/bin/hvigorw.js assembleHap --mode module -p product=default -p buildMode=debug

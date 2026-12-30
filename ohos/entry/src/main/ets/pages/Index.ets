@@ -17,7 +17,7 @@ import {
   uiContext,
 } from '../common/appState';
 import { label, noteCoreStarted, systemDark, systemLanguageId } from '../common/i18n';
-import { ensurePasteboardPermission, ensureRecordingPermission, ensureScreenCapturePermission, pasteboardGranted, recordingGranted, screenCaptureGranted } from '../common/permission';
+import { ensurePasteboardPermission, ensureScreenCapturePermission, pasteboardGranted, screenCaptureGranted } from '../common/permission';
 import { dispatchHostOp } from '../common/hostDispatch';
 import { unregisterAllHotkeys } from '../common/hotkeys';
 import { activatePersistedGrants } from '../common/pickers';
@@ -99,7 +99,7 @@ struct Index {
     });
     // 核心启动要在授权激活之后，窗口就绪后再交付节点与收尾；启动后立刻截图依赖核心已经启动。
     Promise.all([grantsReady, windowReady]).then((): Promise<void> => {
-      this.startCore(context, host);
+      this.startCore(host);
       this.attach();
       return this.finishStartup(context);
     }).catch((error: Object): void => {
@@ -108,7 +108,7 @@ struct Index {
   }
 
   // 启动核心：装 host op 受理处、语言与主题、托盘监听、动作派发、全局快捷键。
-  private startCore(context: common.UIAbilityContext, host: sniplite.Host): void {
+  private startCore(host: sniplite.Host): void {
     this.coreStarted = sniplite.start(host);
     if (!this.coreStarted) {
       hilog.error(LOG_DOMAIN, LOG_TAG, 'sniplite.start 失败：核心没有初始化');
@@ -120,14 +120,6 @@ struct Index {
     noteCoreStarted();
     // 托盘菜单、状态栏面板交来的动作都在核心启动之后才派发。
     setActionSink((command: number): void => {
-      if ((command === 11 || command === 12) && !recordingGranted()) {
-        void ensureRecordingPermission(context).then((granted: boolean): void => {
-          if (granted) {
-            this.dispatchAction(command);
-          }
-        });
-        return;
-      }
       this.dispatchAction(command);
     });
     // 托盘图标由入口 Ability 在常驻窗口创建前添加；这里挂上事件监听并刷新菜单文字。

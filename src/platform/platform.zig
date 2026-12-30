@@ -322,6 +322,11 @@ pub const OcrCallback = *const fn (
 
 pub const ExitSource = enum(c_int) { esc, right, close };
 
+// QR failure reason codes delivered through OcrCallback text when ok is false.
+pub const QR_FAILURE_NOT_FOUND: []const u8 = "not_found";
+pub const QR_FAILURE_BUSY: []const u8 = "busy";
+pub const QR_FAILURE_FAILED: []const u8 = "failed";
+
 // Virtual table matching snip_platform_t in snip_platform.h.
 pub const Platform = extern struct {
     context: ?*anyopaque = null,

@@ -7,5 +7,4 @@ ohos/entry/oh_modules/
 ohos/build/
 ohos/entry/.preview/
 .secrets/
-ohos/.sign/
 ohos/.secrets/

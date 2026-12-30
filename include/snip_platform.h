@@ -25,6 +25,11 @@ typedef void (*snip_ocr_callback_t)(const char *text_utf8,
                                     bool ok,
                                     void *user_data);
 
+/* Failure reason tokens passed through the callback text when QR recognition fails. */
+#define SNIP_QR_FAILURE_NOT_FOUND "not_found"
+#define SNIP_QR_FAILURE_BUSY "busy"
+#define SNIP_QR_FAILURE_FAILED "failed"
+
 typedef enum {
     SNIP_EXIT_ESC,
     SNIP_EXIT_RIGHT,
@@ -162,7 +167,8 @@ typedef struct {
                                 snip_ocr_callback_t callback,
                                 void *user_data);
 
-    /* Decode a QR code from a cropped BGRA region. */
+    /* Decode a QR code from a cropped BGRA region. On failure the callback
+       text carries one of the SNIP_QR_FAILURE reason codes. */
     bool (*qr_recognize_async)(void *context,
                                const uint32_t *pixels_bgra,
                                int32_t width,
@@ -176,6 +182,9 @@ typedef struct {
 
     /* Native views can request a snapshot with snip_core_get_pref_schema. */
     void (*settings_show)(void *context);
+
+    /* Return the platform default shortcut text for a hotkey slot into out. */
+    void (*default_hotkey)(void *context, uint32_t slot, uint8_t *out);
 
     /* Return the per-user configuration file path into out_path. */
     size_t (*config_path)(void *context, char *out_path, size_t out_cap);

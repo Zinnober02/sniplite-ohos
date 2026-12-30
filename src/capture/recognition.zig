@@ -1,7 +1,9 @@
 // An attached panel follows the latest revision. Detached requests retain
 // their own destination even if another capture replaces the selection.
+const std = @import("std");
 const types = @import("../platform/platform.zig");
 const commands = @import("../core/action.zig");
+const i18n = @import("../core/i18n.zig");
 const CaptureReply = @import("output.zig").CaptureReply;
 
 pub const Recognition = struct {
@@ -44,16 +46,21 @@ pub const Recognition = struct {
     }
 };
 
-pub const Qr = struct {
-    job: ?struct { platform: *const types.Platform } = null,
+pub const QrSubmit = enum { started, busy, failed };
 
-    pub fn submit(self: *Qr, platform: *const types.Platform, px: [*]const u32, width: i32, height: i32) bool {
-        const run = platform.qr_recognize_async orelse return false;
-        if (self.job != null) return false;
-        self.job = .{ .platform = platform };
-        if (run(platform.context, px, width, height, width, qr_done, self)) return true;
+pub const Qr = struct {
+    job: ?struct {
+        platform: *const types.Platform,
+        locale: i18n.Locale,
+    } = null,
+
+    pub fn submit(self: *Qr, platform: *const types.Platform, locale: i18n.Locale, px: [*]const u32, width: i32, height: i32) QrSubmit {
+        const run = platform.qr_recognize_async orelse return .failed;
+        if (self.job != null) return .busy;
+        self.job = .{ .platform = platform, .locale = locale };
+        if (run(platform.context, px, width, height, width, qr_done, self)) return .started;
         self.job = null;
-        return false;
+        return .failed;
     }
 
     fn qr_done(text: [*]const u8, len: usize, ok: bool, ctx: ?*anyopaque) callconv(.c) void {
@@ -61,15 +68,26 @@ pub const Qr = struct {
         const job = self.job orelse return;
         self.job = null;
         const p = job.platform;
+        const locale = job.locale;
         if (ok and len > 0) {
             if (p.clipboard_write_text) |write| {
                 if (write(p.context, text, len)) {
-                    if (p.notify) |notify| notify(p.context, true, "Link copied");
+                    if (p.notify) |notify| notify(p.context, true, locale.qr_notice(.copied).ptr);
                     return;
                 }
             }
+            if (p.notify) |notify| notify(p.context, false, locale.qr_notice(.copy_failed).ptr);
+            return;
         }
-        if (p.notify) |notify| notify(p.context, false, "No QR code found");
+        const failure: i18n.QrNotice = if (len == 0)
+            .not_found
+        else if (std.mem.eql(u8, text[0..len], types.QR_FAILURE_BUSY))
+            .busy
+        else if (std.mem.eql(u8, text[0..len], types.QR_FAILURE_NOT_FOUND))
+            .not_found
+        else
+            .failed;
+        if (p.notify) |notify| notify(p.context, false, locale.qr_notice(failure).ptr);
     }
 };
 

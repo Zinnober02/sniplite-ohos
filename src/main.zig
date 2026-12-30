@@ -443,15 +443,15 @@ fn pin_ocr_result(text: [*]const u8, len: usize, ok: bool, _: ?*anyopaque) callc
 
 fn pin_qr_result(text: [*]const u8, len: usize, ok: bool, _: ?*anyopaque) callconv(.c) void {
     const state = &(core_state orelse return);
-    if (ok and len > 0) {
-        if (state.platform.clipboard_write_text) |copy| {
-            if (copy(state.platform.context, text, len)) {
-                if (state.platform.notify) |notify| notify(state.platform.context, true, "Link copied");
-                return;
-            }
+    if (!ok or len == 0) return;
+    const locale = i18n.Locale{ .language = state.cfg.active_language() };
+    if (state.platform.clipboard_write_text) |copy| {
+        if (copy(state.platform.context, text, len)) {
+            if (state.platform.notify) |notify| notify(state.platform.context, true, locale.qr_notice(.copied).ptr);
+            return;
         }
     }
-    if (state.platform.notify) |notify| notify(state.platform.context, false, "No QR code found");
+    if (state.platform.notify) |notify| notify(state.platform.context, false, locale.qr_notice(.copy_failed).ptr);
 }
 
 pub export fn snip_core_pin_ocr(pixels: [*]const u32, w: i32, h: i32) callconv(.c) bool {
@@ -1060,7 +1060,7 @@ pub export fn snip_core_prefs_permission_rect() callconv(.c) types.Rect {
     return state.prefs.permission_rect;
 }
 
-// Permission page status: 0 screen capture, 1 clipboard, 2 input injection.
+// Permission page status: 0 screen capture, 1 clipboard, 2 input injection, 3 recording.
 pub export fn snip_core_prefs_set_permission_status(kind: u32, known: bool, granted: bool) callconv(.c) void {
     const state = &(core_state orelse return);
     state.prefs.setPermissionStatus(@intCast(kind), known, granted);

@@ -14,6 +14,8 @@ pub fn language(value: anytype) config.Language {
     return if (value > 0 and value <= @backingInt(config.Language.es)) @fromBackingInt(@intCast(value)) else .system;
 }
 
+pub const QrNotice = enum { copied, not_found, busy, copy_failed, start_failed, failed };
+
 pub const Locale = struct {
     language: config.Language,
 
@@ -55,6 +57,17 @@ pub const Locale = struct {
             .lens => self.tr(.magnifier),
             .color => self.tr(.copy_color),
         };
+    }
+
+    pub fn qr_notice(self: Locale, notice: QrNotice) [:0]const u8 {
+        return self.tr(switch (notice) {
+            .copied => .qr_link_copied,
+            .not_found => .qr_not_found,
+            .busy => .qr_busy,
+            .copy_failed => .qr_copy_failed,
+            .start_failed => .qr_start_failed,
+            .failed => .qr_failed,
+        });
     }
 };
 

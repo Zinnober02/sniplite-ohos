@@ -148,6 +148,7 @@ const WidgetId = enum(u16) {
     hk_pin,
     hk_ocr,
     hk_ocr_copy,
+    hk_qr,
     hk_long,
     hk_record,
     hk_gif,

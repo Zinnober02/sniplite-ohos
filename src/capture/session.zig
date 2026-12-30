@@ -20,6 +20,7 @@ const events = @import("../core/events.zig");
 const capture_image = @import("image.zig");
 const hdr_png = @import("../graphics/hdr.zig");
 const config = @import("../core/config.zig");
+const i18n = @import("../core/i18n.zig");
 
 const rotation_ui = @import("rotation.zig");
 const Rotation = rotation_ui.Rotation;
@@ -2303,6 +2304,7 @@ pub const OverlaySession = struct {
             self.dirty_toolbar = true;
             return;
         }
+        if (row >= self.popup.commands.len) return;
         const index: u8 = @intCast(row);
         const command = self.popup.commands[index];
         if (command != .none) {
@@ -2998,7 +3000,16 @@ pub const OverlaySession = struct {
         if (!self.has_qr()) return;
         const img = self.build_output_image() orelse return;
         defer self.allocator.free(img.pixels);
-        _ = self.qr.submit(self.platform, img.pixels.ptr, img.width, img.height);
+        const locale = i18n.Locale{ .language = self.cfg.active_language() };
+        switch (self.qr.submit(self.platform, locale, img.pixels.ptr, img.width, img.height)) {
+            .started => {},
+            .busy => self.notify_qr(locale, .busy),
+            .failed => self.notify_qr(locale, .start_failed),
+        }
+    }
+
+    fn notify_qr(self: *OverlaySession, locale: i18n.Locale, notice: i18n.QrNotice) void {
+        if (self.platform.notify) |notify| notify(self.platform.context, false, locale.qr_notice(notice).ptr);
     }
 
     pub fn ocr_copied(self: *OverlaySession) void {

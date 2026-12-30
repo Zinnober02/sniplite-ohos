@@ -7,8 +7,6 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import sniplite from 'libsniplite.so';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 import { JsonObject } from './protocol';
-import { abilityContext } from './appState';
-import { ensureRecordingPermission, recordingGranted } from './permission';
 
 // OHOS 修饰键键码（@ohos.multimodalInput.keyCode）；inputConsumer 的 preKeys 只收 Ctrl、Shift、Alt。
 const KEY_CTRL: number = 2072;
@@ -290,14 +288,6 @@ export async function registerHotkeys(bindings: HotkeyBinding[]): Promise<Hotkey
     const slot: number = binding.slot;
     const combo: string = binding.combo;
     const callback = (event: inputConsumer.HotkeyOptions): void => {
-      if (slot === 6 && !recordingGranted()) {
-        void ensureRecordingPermission(abilityContext()).then((granted: boolean): void => {
-          if (granted) {
-            sniplite.hotkey(slot);
-          }
-        });
-        return;
-      }
       const dispatched: boolean = sniplite.hotkey(slot);
       if (dispatched) {
         hilog.info(LOG_DOMAIN, LOG_TAG, '全局快捷键 %{public}s 触发槽位 %{public}d', combo, slot);

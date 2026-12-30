@@ -2,7 +2,7 @@
 // READ_PASTEBOARD 与 CUSTOM_SCREEN_RECORDING 由 ACL profile 放行并在 module.json5 声明；
 // CUSTOM_SCREEN_RECORDING 是 manual_settings，只能在系统设置中由用户授权。
 
-import { PermissionRequestResult, Permissions, Want, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
+import { ApplicationStateChangeCallback, PermissionRequestResult, Permissions, Want, abilityAccessCtrl, bundleManager, common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LOG_DOMAIN, LOG_TAG, describeError } from './log';
 
@@ -82,22 +82,99 @@ export async function requestPermissionOnSetting(context: common.UIAbilityContex
   return statuses.length > 0 && statuses[0] === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
 }
 
-// manual_settings 权限不能通过弹窗取得，只能在首次录屏时把用户送到系统设置页。
+// 记录打开系统设置页期间进程是否回到过前台，用来重新查询 manual_settings 权限状态。
+class ForegroundTracker extends ApplicationStateChangeCallback {
+  private appContext: common.ApplicationContext;
+  private active: boolean = true;
+  private backgrounded: boolean = false;
+  private returned: boolean = false;
+  private resolveReturn: (() => void) | null = null;
+
+  constructor(appContext: common.ApplicationContext) {
+    super();
+    this.appContext = appContext;
+  }
+
+  start(): void {
+    this.appContext.on('applicationStateChange', this);
+  }
+
+  onApplicationBackground(): void {
+    this.backgrounded = true;
+  }
+
+  onApplicationForeground(): void {
+    if (!this.backgrounded) {
+      return;
+    }
+    this.returned = true;
+    this.stop();
+    const resolve: (() => void) | null = this.resolveReturn;
+    this.resolveReturn = null;
+    if (resolve !== null) {
+      resolve();
+    }
+  }
+
+  waitReturn(): Promise<void> {
+    if (this.returned || !this.active) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve: () => void): void => {
+      this.resolveReturn = resolve;
+    });
+  }
+
+  stop(): void {
+    if (!this.active) {
+      return;
+    }
+    this.active = false;
+    this.appContext.off('applicationStateChange', this);
+  }
+}
+
+async function openRecordingSettingPage(context: common.UIAbilityContext): Promise<abilityAccessCtrl.SelectedResult> {
+  const atManager: abilityAccessCtrl.AtManager = abilityAccessCtrl.createAtManager();
+  try {
+    return await atManager.openPermissionOnSetting(context, RECORDING_PERMISSION);
+  } catch (error) {
+    hilog.error(LOG_DOMAIN, LOG_TAG, '打开权限设置页 %{public}s 失败：%{public}s', RECORDING_PERMISSION, describeError(error));
+    throw error instanceof Error ? error as Error : new Error(describeError(error));
+  }
+}
+
+// manual_settings 权限不能通过权限弹窗申请：openPermissionOnSetting 引导用户前往系统设置页，
+// 回到应用后重新查询实际授权状态。
 export async function ensureRecordingPermission(context: common.UIAbilityContext): Promise<boolean> {
   if (recordingGranted()) {
     return true;
   }
+  const tracker: ForegroundTracker = new ForegroundTracker(context.getApplicationContext());
+  tracker.start();
   try {
-    const granted: boolean = await requestPermissionOnSetting(context, RECORDING_PERMISSION);
-    hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 结果：%{public}s', RECORDING_PERMISSION, granted ? '已授予' : '未授予');
-    return granted;
-  } catch (error) {
-    hilog.error(LOG_DOMAIN, LOG_TAG, '请求录屏权限 %{public}s 失败：%{public}s', RECORDING_PERMISSION, describeError(error));
-    return false;
+    const selected: abilityAccessCtrl.SelectedResult = await openRecordingSettingPage(context);
+    if (selected === abilityAccessCtrl.SelectedResult.GRANTED) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 已经授予', RECORDING_PERMISSION);
+      return true;
+    }
+    if (selected === abilityAccessCtrl.SelectedResult.REJECTED) {
+      hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 未授予：用户拒绝前往系统设置页', RECORDING_PERMISSION);
+      return false;
+    }
+    if (selected === abilityAccessCtrl.SelectedResult.OPENED) {
+      await tracker.waitReturn();
+      const granted: boolean = recordingGranted();
+      hilog.info(LOG_DOMAIN, LOG_TAG, '权限 %{public}s 结果：%{public}s', RECORDING_PERMISSION, granted ? '已授予' : '未授予');
+      return granted;
+    }
+    throw new Error(`权限 ${RECORDING_PERMISSION}：未知的设置页选择结果 ${selected}`);
+  } finally {
+    tracker.stop();
   }
 }
 
-// 打开系统设置里的应用详情页；系统设置不支持按单个 user_grant 权限直达。
+// 打开系统设置里的应用详情页，已授权时用于进入应用权限管理。
 export async function openAppPermissionPage(context: common.UIAbilityContext): Promise<void> {
   const want: Want = {
     bundleName: 'com.huawei.hmos.settings',

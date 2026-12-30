@@ -56,6 +56,13 @@ pub const ToolbarButtonId = enum(u8) {
     action_ok,
 };
 
+// The compact menu lists every hidden command; the popup array matches this list.
+const more_ids = [_]ToolbarButtonId{
+    .tool_ellipse, .tool_line,  .tool_marker,     .tool_number, .tool_spot,   .tool_lens,
+    .action_redo,  .action_ocr, .action_ocr_copy, .action_qr,   .action_long, .action_rec,
+};
+pub const POPUP_COMMAND_CAPACITY = more_ids.len;
+
 // Visibility changes the layout. Disabled commands keep their place but
 // cannot be invoked by pointer, keyboard or a local integration.
 pub const Actions = struct {
@@ -412,7 +419,7 @@ pub const Popup = struct {
     grab: ?i32 = null,
     opacity: bool = false,
     families: []const [:0]const u8 = &.{},
-    commands: [11]ToolbarButtonId = @splat(.none),
+    commands: [POPUP_COMMAND_CAPACITY]ToolbarButtonId = @splat(.none),
 
     fn edge(self: *const Popup) i32 {
         return self.rect.right - if (self.rows < self.count) @divTrunc(self.row, 2) else @as(i32, 0);
@@ -680,14 +687,10 @@ pub const ToolbarLayout = struct {
 
     // Shift+F10 exposes the 1.x shortcuts without adding a permanent button.
     pub fn more(self: *const ToolbarLayout, bounds: Rect, sel: Rect, state: PropBarState, actions: Actions, cfg: *const config.Config, host: *const types.Platform) Popup {
-        const ids = [_]ToolbarButtonId{
-            .tool_ellipse, .tool_line,  .tool_marker,     .tool_number, .tool_spot,  .tool_lens,
-            .action_redo,  .action_ocr, .action_ocr_copy, .action_qr, .action_long, .action_rec,
-        };
         var menu = Popup{ .hover = 0 };
         var width = self.button * 6;
         const row = @divTrunc(self.button * 4, 5);
-        for (ids) |id| {
+        for (more_ids) |id| {
             if (!Actions.visible(id, state.pin_edit, state.show_ocr, state.show_qr) or !actions.enabled(id)) continue;
             menu.commands[menu.count] = id;
             menu.count += 1;
@@ -923,7 +926,7 @@ pub fn render_popup(pixels: []u32, menu: Popup, state: PropBarState, pal: *const
     for (menu.first..menu.first + menu.rows) |idx| {
         const i: u16 = @intCast(idx);
         const r = menu.item(i);
-        const id = if (menu.commands[0] == .none) ToolbarButtonId.none else menu.commands[i];
+        const id = if (menu.commands[0] == .none or i >= menu.commands.len) ToolbarButtonId.none else menu.commands[i];
         const selected = if (id == .none) i == menu.selected else id == tool_button(state.tool);
         _ = row.paint(&s, r, pal.button_bg(.{ .hovered = menu.hover == i, .selected = selected }));
         if (id != .none) {

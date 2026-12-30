@@ -6,7 +6,7 @@
 #   python3 /storage/Users/currentUser/Develop/zed-ohos/.agent-bridge/bridge.py -t 600 \
 #     "sh /storage/Users/currentUser/Develop/sniplite/sniplite-ohos/ohos/scripts/verify-device.sh"
 #
-# HAP 用本机的 hvigor 副本构建：副本把 .sign/sign-config.json5 的签名方案并入
+# HAP 用本机的 hvigor 副本构建：副本把 ohos/.secrets/sign-config.json5 的签名方案并入
 # build-profile.json5，不需要 devecocli 登录。
 #
 
@@ -49,7 +49,7 @@ step_hap() {
 
 step_sign() {
   echo "== 3/6 签名产物"
-  [ -s "$signed" ] || die "没有 $signed：核对 .sign/sign-config.json5 与 hvigor 副本"
+  [ -s "$signed" ] || die "没有 $signed：核对 ohos/.secrets/sign-config.json5 与 hvigor 副本"
   ls -l "$signed"
 }
 

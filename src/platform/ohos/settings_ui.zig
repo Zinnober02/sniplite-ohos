@@ -779,7 +779,11 @@ fn resetFieldDraft() void {
 
 // 设置窗失去系统焦点时收起字段编辑，避免输入法文本继续写进草稿。
 pub fn onWindowFocus(window: u32, focused: bool) void {
-    if (focused or !ownsWindow(window)) return;
+    if (!ownsWindow(window)) return;
+    if (focused) {
+        refreshPermissions();
+        return;
+    }
     snip_core_prefs_blur();
     blurField();
     hideFieldIme();
@@ -1084,9 +1088,9 @@ fn handleImeSelection(window: u32, start: i32, end: i32) void {
 
 // 设置页的项目主页与更新页面地址。
 const repo_url = "https://github.com/Zinnober02/sniplite-ohos";
-const releases_url = "https://github.com/MrTangLuyao/sniplite/releases/latest";
+const releases_url = "https://github.com/Zinnober02/sniplite-ohos/releases/latest";
 
-// 权限页状态：抓屏与剪贴板由 ArkTS 查询，输入注入由这一侧直接查询。
+// 权限页状态：抓屏、剪贴板与录屏由 ArkTS 查询，输入注入由这一侧直接查询。
 fn refreshPermissions() void {
     var status: i32 = 0;
     if (input_inject.queryAuthorizedStatus(&status) == 0) {
@@ -1095,7 +1099,7 @@ fn refreshPermissions() void {
         snip_core_prefs_set_permission_status(2, true, false);
     }
     if (!state.callHost("permission", "{\"action\":\"status\"}", permissionStatusReply, null)) {
-        std.log.warn("设置窗：查询抓屏与剪贴板权限失败", .{});
+        std.log.warn("设置窗：查询抓屏、剪贴板与录屏权限失败", .{});
     }
 }
 

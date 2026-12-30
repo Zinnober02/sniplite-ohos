@@ -133,6 +133,12 @@ var pins: [max_pins]?Pin = @splat(null);
 var next_generation: u32 = 0;
 var badge_serial_counter: std.atomic.Value(u64) = std.atomic.Value(u64).init(0);
 
+fn nextPinGeneration() u32 {
+    next_generation +%= 1;
+    if (next_generation == 0) next_generation = 1;
+    return next_generation;
+}
+
 // 所有贴图当前是否被 Ctrl+Shift+H 收起来。
 var hidden: bool = false;
 // 正在覆盖窗里编辑的贴图槽位；确认时替换图像，取消时恢复显示。
@@ -608,6 +614,8 @@ pub fn pinCreate(
         const image = copyImage(pixels_bgra, width, height, stride_pixels) orelse return false;
         allocator.free(pin.image);
         pin.image = image;
+        pin.generation = nextPinGeneration();
+        pin.rect_pending = false;
         std.log.info("贴图 {d} 编辑结果已写回原贴图", .{edit_slot});
         return true;
     }
@@ -619,8 +627,7 @@ pub fn pinCreate(
     };
     const display = displayFor(display_index) orelse return false;
     const image = copyImage(pixels_bgra, width, height, stride_pixels) orelse return false;
-    next_generation +%= 1;
-    if (next_generation == 0) next_generation = 1;
+    const generation = nextPinGeneration();
     var pin = Pin{
         .display_id = display.id,
         .display_bounds = display.bounds,
@@ -631,7 +638,7 @@ pub fn pinCreate(
         .width = width,
         .height = height,
         .topmost = sys.settings().pin_top,
-        .generation = next_generation,
+        .generation = generation,
     };
     // 比选区还高（长截图贴上来的情况）或超出屏幕时先缩小到能放下。
     var zoom: f32 = 1.0;
@@ -1360,6 +1367,8 @@ pub fn transformPin(window_id: u32, op: u32) bool {
     const left = center_x - @divTrunc(sized.width(), 2);
     const top = center_y - @divTrunc(sized.height(), 2);
     pin.frame = keepReachable(pin, .{ .left = left, .top = top, .right = left + sized.width(), .bottom = top + sized.height() });
+    pin.generation = nextPinGeneration();
+    pin.rect_pending = false;
     _ = sendRect(slot);
     clearBadge(pin);
     refreshSlot(slot);
@@ -1681,9 +1690,12 @@ fn recognizePin(window_id: u32) bool {
 fn recognizePinQr(window_id: u32) bool {
     const slot = findSlotByWindow(window_id) orelse return false;
     const pin = if (pins[slot]) |*p| p else return false;
-    if (snip_core_pin_qr(pin.image.ptr, pin.width, pin.height)) return true;
+    pin_qr_slot = slot;
+    const accepted = snip_core_pin_qr(pin.image.ptr, pin.width, pin.height);
+    pin_qr_slot = null;
+    if (accepted) return true;
     std.log.err("贴图 {d} 识别二维码：识别请求没有发出", .{slot});
-    setBadge(slot, tr(snip_core_translate("No QR code found")));
+    setBadge(slot, tr(snip_core_translate("Could not start QR code recognition")));
     return false;
 }
 
@@ -1699,16 +1711,20 @@ var ocr_images: [max_ocr_images]?OcrImage = @splat(null);
 var next_ocr_token: u32 = 1;
 
 // 一次识别请求：ArkTS 答复后把文本交回核心，贴图发起的失败要显示徽标。
-const OcrRequest = struct {
+const RecognitionKind = enum { ocr, qr };
+
+const RecognitionRequest = struct {
     token: u32,
     callback: OcrCallback,
     user_data: ?*anyopaque,
     slot: ?usize,
     generation: u32,
+    kind: RecognitionKind,
 };
 
 // 贴图菜单发起的识别正在等结果时记录槽位，供失败时显示徽标。
 var pin_ocr_slot: ?usize = null;
+var pin_qr_slot: ?usize = null;
 
 fn dropOcrImage(token: u32) void {
     for (&ocr_images) |*entry| {
@@ -1731,12 +1747,41 @@ pub fn takeOcrImage(token: u32) ?[]u8 {
     return null;
 }
 
-fn ocrReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
-    const request: *OcrRequest = @ptrCast(@alignCast(ctx orelse return));
+fn qrFailureReason(json: []const u8) []const u8 {
+    if (std.mem.indexOf(u8, json, "上一张图片还在识别") != null) return types.QR_FAILURE_BUSY;
+    if (std.mem.indexOf(u8, json, "没有识别到二维码") != null) return types.QR_FAILURE_NOT_FOUND;
+    return types.QR_FAILURE_FAILED;
+}
+
+fn qrFailureLabel(reason: []const u8) []const u8 {
+    if (std.mem.eql(u8, reason, types.QR_FAILURE_NOT_FOUND)) return tr(snip_core_translate("No QR code found"));
+    if (std.mem.eql(u8, reason, types.QR_FAILURE_BUSY)) return tr(snip_core_translate("Previous image is still being recognized. Try again."));
+    return tr(snip_core_translate("QR code recognition failed"));
+}
+
+fn recognitionReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
+    const request: *RecognitionRequest = @ptrCast(@alignCast(ctx orelse return));
     defer allocator.destroy(request);
     dropOcrImage(request.token);
+    const pin_current = if (request.slot) |slot| blk: {
+        const pin = pins[slot] orelse break :blk false;
+        break :blk pin.generation == request.generation;
+    } else true;
+    if (request.kind == .qr and !pin_current) {
+        std.log.info("贴图二维码结果属于已关闭或已换图的贴图，忽略", .{});
+        return;
+    }
     if (ok and json.len > 0) {
         request.callback(json.ptr, json.len, true, request.user_data);
+        return;
+    }
+    if (request.kind == .qr) {
+        const reason = qrFailureReason(if (ok) "" else json);
+        if (request.slot) |slot| {
+            if (pin_current) setBadge(slot, qrFailureLabel(reason));
+            return;
+        }
+        request.callback(reason.ptr, reason.len, false, request.user_data);
         return;
     }
     std.log.err("贴图文字识别失败：{s}", .{if (json.len > 0) json else "识别没有返回文本"});
@@ -1749,7 +1794,7 @@ fn ocrReply(ok: bool, json: []const u8, ctx: ?*anyopaque) void {
 }
 
 // 平台钩子：把 BGRA 预乘图像转成 RGBA_8888，交给 ArkTS 的 Core Vision Kit 识别。
-fn submitImage(op: []const u8, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) bool {
+fn submitImage(kind: RecognitionKind, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) bool {
     if (width <= 0 or height <= 0 or stride_pixels < width) return false;
     const w: usize = @intCast(width);
     const h: usize = @intCast(height);
@@ -1784,23 +1829,30 @@ fn submitImage(op: []const u8, pixels_bgra: [*]const u32, width: i32, height: i3
         std.log.err("贴图文字识别：等待识别的图像超过 {d} 张", .{max_ocr_images});
         return false;
     }
-    const slot = if (user_data == null) pin_ocr_slot else null;
+    const slot = if (user_data == null) switch (kind) {
+        .ocr => pin_ocr_slot,
+        .qr => pin_qr_slot,
+    } else null;
     var generation: u32 = 0;
     if (slot) |s| {
         if (pins[s]) |*pin| generation = pin.generation;
     }
-    const request = allocator.create(OcrRequest) catch {
+    const request = allocator.create(RecognitionRequest) catch {
         dropOcrImage(token);
         return false;
     };
-    request.* = .{ .token = token, .callback = callback, .user_data = user_data, .slot = slot, .generation = generation };
+    request.* = .{ .token = token, .callback = callback, .user_data = user_data, .slot = slot, .generation = generation, .kind = kind };
     var json_buffer: [128]u8 = undefined;
     const json = std.fmt.bufPrint(&json_buffer, "{{\"token\":{d},\"width\":{d},\"height\":{d}}}", .{ token, width, height }) catch {
         allocator.destroy(request);
         dropOcrImage(token);
         return false;
     };
-    if (!state.callHost(op, json, ocrReply, request)) {
+    const op: []const u8 = switch (kind) {
+        .ocr => "ocr",
+        .qr => "qr",
+    };
+    if (!state.callHost(op, json, recognitionReply, request)) {
         allocator.destroy(request);
         dropOcrImage(token);
         return false;
@@ -1809,11 +1861,11 @@ fn submitImage(op: []const u8, pixels_bgra: [*]const u32, width: i32, height: i3
 }
 
 pub fn ocrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
-    return submitImage("ocr", pixels_bgra, width, height, stride_pixels, callback, user_data);
+    return submitImage(.ocr, pixels_bgra, width, height, stride_pixels, callback, user_data);
 }
 
 pub fn qrRecognizeAsync(_: ?*anyopaque, pixels_bgra: [*]const u32, width: i32, height: i32, stride_pixels: i32, callback: OcrCallback, user_data: ?*anyopaque) callconv(.c) bool {
-    return submitImage("qr", pixels_bgra, width, height, stride_pixels, callback, user_data);
+    return submitImage(.qr, pixels_bgra, width, height, stride_pixels, callback, user_data);
 }
 
 // 贴图默认置顶的开关写回配置（菜单里的「默认置顶」），之后新建的贴图沿用这个设置。

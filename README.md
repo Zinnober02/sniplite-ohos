@@ -25,6 +25,7 @@
 - 全屏截图、区域截图、窗口吸附
 - 标注：矩形、椭圆、箭头、画笔、马赛克、文字、序号、聚光灯、放大镜、取色
 - 贴图：剪贴板图片文件、拖动、缩放、透明度、置顶、旋转与翻转、识别文字
+- 二维码识别：普通截图工具栏识别选区二维码，贴图右键菜单识别贴图二维码，结果复制到剪贴板
 - 长截图：自动滚动、预览、Ctrl+S 保存
 - 录屏与 GIF：区域选择、开始、暂停、继续、停止，结束直接保存到设置目录
 - 设置页、全局快捷键、状态栏托盘与托盘录制菜单
@@ -63,19 +64,26 @@
 zig build ohos
 ```
 
-构建调试 HAP：
+签名配置放在 `ohos/.secrets/sign-config.json5`。仓库不包含签名证书、keystore、密码。
+
+鸿蒙电脑版 hvigor 7.26.18 不读取 `sign-config.json5`；本机签名依赖 `.local/hmos-clt/hvigor` 的 hvigor 副本，副本的 `sign-config-loader.js` 把 `ohos/.secrets/sign-config.json5` 的方案并入 `build-profile.json5`。在当前机器上用脚本构建：
+
+```sh
+bash .local/workflows/build-hap.sh   # 调试 HAP
+bash .local/workflows/build-app.sh   # 发布 .app
+```
+
+也可以直接调用 hvigor 副本构建调试 HAP：
 
 ```sh
 cd ohos
-hvigorw assembleHap --mode module -p product=default -p buildMode=debug
+export PATH=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/node/bin:$PATH
+DEVECO_SDK_HOME=/data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/sdk \
+  /data/service/hnp/hmos-clt.org/hmos-clt_1.0.0/node/bin/node \
+  ../.local/hmos-clt/hvigor/bin/hvigorw.js assembleHap --mode module -p product=default -p buildMode=debug
 ```
 
-构建发布 `.app`：
-
-```sh
-cd ohos
-hvigorw assembleApp --mode project -p product=release -p buildMode=release
-```
+发布 `.app` 用同一个副本执行 `assembleApp --mode project -p product=release -p buildMode=release`。完整的构建环境、签名说明与验收流程见 [docs/ohos-port-plan.md](docs/ohos-port-plan.md) 第 5、8 节。
 
 安装与启动：
 
@@ -83,8 +91,6 @@ hvigorw assembleApp --mode project -p product=release -p buildMode=release
 hdc install -r ohos/entry/build/default/outputs/default/entry-default-signed.hap
 hdc shell aa start -a EntryAbility -b com.zinnober.shiying
 ```
-
-签名配置放在 `ohos/.secrets/sign-config.json5`。仓库不包含签名证书、keystore、密码。
 
 ## 文档
 

@@ -27,6 +27,10 @@ Copied	已复制	已複製	コピーしました	복사됨	Copié	Kopiert	Copiad
 Link copied	已复制链接	已複製連結	リンクをコピーしました	링크 복사됨	Lien copié	Link kopiert	Enlace copiado
 No QR code found	未识别到二维码	未辨識到二維碼	QRコードが見つかりません	QR 코드를 찾을 수 없습니다	Aucun code QR trouvé	Kein QR-Code gefunden	No se encontró código QR
 Recognize QR code	识别二维码	辨識二維碼	QRコードを読み取る	QR 코드 인식	Reconnaître le code QR	QR-Code erkennen	Reconocer código QR
+Previous image is still being recognized. Try again.	上一张图片还在识别，请稍后再试。	上一張圖片還在辨識，請稍後再試。	前の画像をまだ読み取り中です。しばらくしてからお試しください。	이전 이미지를 아직 인식하는 중입니다. 잠시 후 다시 시도하세요.	L’image précédente est encore en cours de reconnaissance. Réessayez.	Das vorherige Bild wird noch erkannt. Bitte erneut versuchen.	La imagen anterior todavía se está reconociendo. Inténtalo de nuevo.
+Could not copy the QR code link	无法复制二维码链接	無法複製二維碼連結	QRコードのリンクをコピーできません	QR 코드 링크를 복사할 수 없습니다	Impossible de copier le lien du code QR	Link des QR-Codes konnte nicht kopiert werden	No se pudo copiar el enlace del código QR
+Could not start QR code recognition	无法开始识别二维码	無法開始辨識二維碼	QRコードの読み取りを開始できません	QR 코드 인식을 시작할 수 없습니다	Impossible de lancer la reconnaissance du code QR	QR-Code-Erkennung konnte nicht gestartet werden	No se pudo iniciar el reconocimiento del código QR
+QR code recognition failed	二维码识别失败	二維碼辨識失敗	QRコードの読み取りに失敗しました	QR 코드 인식에 실패했습니다	Échec de la reconnaissance du code QR	QR-Code-Erkennung fehlgeschlagen	Error al reconocer el código QR
 Capture failed. Try again.	截图失败，请重试。	擷取失敗，請重試。	キャプチャに失敗しました。もう一度お試しください。	캡처하지 못했습니다. 다시 시도하세요.	Échec de la capture. Réessayez.	Aufnahme fehlgeschlagen. Bitte erneut versuchen.	No se pudo capturar. Vuelve a intentarlo.
 Copy failed	复制失败	複製失敗	コピーできません	복사 실패	Échec de la copie	Kopieren fehlgeschlagen	No se pudo copiar
 Saved	已保存	已儲存	保存しました	저장됨	Enregistré	Gespeichert	Guardado
