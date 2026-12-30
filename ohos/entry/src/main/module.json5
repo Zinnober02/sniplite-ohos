@@ -10,8 +10,8 @@
     "deliveryWithInstall": true,
     "installationFree": false,
     "pages": "$profile:main_pages",
-    // READ_PASTEBOARD 已由 AGC 调试 profile 的 acls.allowed-acls 放行；其他受限权限
-    // 仍要等 ACL 批准后再补声明，否则安装报 9568289。申请流程见 docs/ohos-port-plan.md 第 5 节。
+    // READ_PASTEBOARD 与 CUSTOM_SCREEN_RECORDING 已由 debug/release profile 放行。
+    // 其他受限权限仍要等 ACL 批准后再补声明，否则安装报 9568289。流程见 docs/ohos-port-plan.md 第 5 节。
     "requestPermissions": [
       {
         "name": "ohos.permission.CUSTOM_SCREEN_CAPTURE",
@@ -26,6 +26,17 @@
       {
         "name": "ohos.permission.WINDOW_TOPMOST",
         "reason": "$string:permission_topmost_reason",
+        "usedScene": {
+          "abilities": [
+            "EntryAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        // 录屏免每次隐私弹窗，ACL 已批准。
+        "name": "ohos.permission.CUSTOM_SCREEN_RECORDING",
+        "reason": "$string:permission_recording_reason",
         "usedScene": {
           "abilities": [
             "EntryAbility"
