@@ -10,7 +10,7 @@ const types = @import("../platform/platform.zig");
 const editor_tools = @import("../editor/tools.zig");
 
 const is_ohos = builtin.os.tag == .linux and builtin.abi == .ohos;
-pub const version = if (is_ohos) "0.1.0" else "2.0";
+pub const version = if (is_ohos) "0.3.0" else "2.0";
 const product_name: []const u8 = if (is_ohos) "拾影" else "sniplite";
 pub const product = product_name ++ " " ++ version;
 const name_prefix: []const u8 = if (is_ohos) "拾影_" else "sniplite_";
